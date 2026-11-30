@@ -69,6 +69,19 @@ static void null_arguments_are_rejected() {
     kdc_decoder_free(d);
 }
 
+static std::vector<uint8_t> read_file(const char* path) {
+    std::FILE* f = std::fopen(path, "rb");
+    CHECK(f != nullptr);
+    std::vector<uint8_t> bytes;
+    if (f) {
+        uint8_t chunk[4096];
+        size_t n;
+        while ((n = std::fread(chunk, 1, sizeof chunk, f)) > 0) bytes.insert(bytes.end(), chunk, chunk + n);
+        std::fclose(f);
+    }
+    return bytes;
+}
+
 static void push_file(kdc_decoder* d, const char* path) {
     std::FILE* f = std::fopen(path, "rb");
     CHECK(f != nullptr);
@@ -283,6 +296,69 @@ static void reconfigure_redecodes(const char* test_data) {
     kdc_decoder_free(d);
 }
 
+/* JPEG streaming invariant: kdc_info is available as soon as the headers
+ * through SOS have been pushed (BEFORE eof), and feeding the same file in
+ * chunks of 1 byte, 64 KiB or whole produces the same info and the same
+ * decoded pixels as the whole-file run. */
+static void jpeg_streaming_matches_whole(const char* test_data) {
+    for (const char* name : {"images/jpeg.rgb.jpeg", "images/jpeg.progressive.jpeg"}) {
+        const std::string path = std::string(test_data) + "/" + name;
+        const std::vector<uint8_t> file = read_file(path.c_str());
+        CHECK(!file.empty());
+        // Reference: whole file in one push.
+        kdc_decoder* ref = kdc_decoder_new();
+        CHECK(ref != nullptr);
+        CHECK(kdc_decoder_push(ref, file.data(), file.size()) == KDC_NEED_INPUT);
+        kdc_decoder_eof(ref);
+        kdc_info ref_info{};
+        CHECK(kdc_decoder_info(ref, &ref_info) == KDC_INFO_READY);
+        const kdc_output base{0, 0, 0, 0};
+        CHECK(kdc_decoder_configure(ref, &base) == KDC_INFO_READY);
+        const size_t stride = static_cast<size_t>(ref_info.width) * 4;
+        std::vector<uint8_t> ref_pixels(stride * static_cast<size_t>(ref_info.height), 0);
+        int32_t ref_rows = 0;
+        CHECK(kdc_decoder_read(ref, ref_pixels.data(), ref_pixels.size(), stride,
+                               ref_info.height, &ref_rows) == KDC_FRAME_DONE);
+        CHECK(ref_rows == ref_info.height);
+        kdc_decoder_free(ref);
+
+        for (size_t chunk : {size_t(1), size_t(64) * 1024, file.size()}) {
+            kdc_decoder* d = kdc_decoder_new();
+            CHECK(d != nullptr);
+            bool ready_before_eof = false;
+            size_t offset = 0;
+            while (offset < file.size()) {
+                const size_t n = chunk < file.size() - offset ? chunk : file.size() - offset;
+                CHECK(kdc_decoder_push(d, file.data() + offset, n) == KDC_NEED_INPUT);
+                offset += n;
+                kdc_info probe{};
+                if (kdc_decoder_info(d, &probe) == KDC_INFO_READY) ready_before_eof = true;
+            }
+            // THE streaming assertion: headers through SOS are decodable as
+            // they arrive, one byte at a time like in one piece.
+            CHECK(ready_before_eof);
+            kdc_decoder_eof(d);
+            kdc_info info{};
+            CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+            CHECK(info.format == ref_info.format && info.width == ref_info.width &&
+                  info.height == ref_info.height && info.has_alpha == ref_info.has_alpha &&
+                  info.orientation == ref_info.orientation &&
+                  info.profile_kind == ref_info.profile_kind &&
+                  info.profile_size == ref_info.profile_size &&
+                  info.frame_count == ref_info.frame_count &&
+                  info.repetition == ref_info.repetition);
+            CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+            std::vector<uint8_t> pixels(stride * static_cast<size_t>(info.height), 0);
+            int32_t rows = 0;
+            CHECK(kdc_decoder_read(d, pixels.data(), pixels.size(), stride,
+                                   info.height, &rows) == KDC_FRAME_DONE);
+            CHECK(rows == ref_rows);
+            CHECK(pixels == ref_pixels);
+            kdc_decoder_free(d);
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     const char* test_data = argc > 1 ? argv[1] : ".";
     lifetime_is_safe();
@@ -297,6 +373,7 @@ int main(int argc, char** argv) {
     cmyk_writes_nothing(test_data);
     animated_premul_maps_unsupported(test_data);
     reconfigure_redecodes(test_data);
+    jpeg_streaming_matches_whole(test_data);
     if (failures) std::printf("kodec_api: %d failure(s)\n", failures);
     else std::printf("kodec_api: OK\n");
     return failures ? 1 : 0;

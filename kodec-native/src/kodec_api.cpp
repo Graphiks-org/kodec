@@ -1,6 +1,8 @@
 #include "kodec.h"
 
 #include "codec_backend.h"
+#include "jpeg_stream.h"
+#include "ring_buffer.h"
 
 #include <cstring>
 #include <limits>
@@ -63,15 +65,35 @@ int chroma_height_divisor(int chroma) {
     }
 }
 
+/* Metadata -> kdc_info, shared by the streaming and engine paths: engine
+ * format 0/1/2 (PNG/JPEG/WEBP) -> kdc_format 1/2/3; color_kind 0/1/2
+ * (untagged/sRGB/ICC) == kdc_profile_kind numbering. */
+void fill_info(const kodec::Metadata& metadata, int frame_count, int repetition, kdc_info* out) {
+    *out = kdc_info{static_cast<int32_t>(metadata.format) + 1,
+                    metadata.width, metadata.height,
+                    metadata.opaque ? 0 : 1,
+                    metadata.origin,
+                    metadata.color_kind,
+                    static_cast<int32_t>(metadata.icc.size()),
+                    frame_count,
+                    repetition};
+}
+
 }  // namespace
 
-/* "buffer everything" session: the input accumulates, kodec::open is
- * called once at end of stream, and everything else is served from the
- * engine. Lazy open: kodec.h declares info/profile/frame/planes on a const
- * decoder, hence the mutable members. A failed open is sticky: its status
- * is returned by every subsequent function. */
+/* Session core: the input accumulates in a ring buffer, kodec::open runs
+ * once at end of stream, and everything else is served from the engine.
+ * JPEG alone advances before EOF: its headers are parsed as bytes arrive
+ * (JpegHeaderStream, libjpeg's suspension protocol over the ring), so
+ * kdc_info is available as soon as the stream reaches SOS — the engine's
+ * own open_jpeg over the bytes so far issues that verdict. The engines
+ * copy what they need at open, so the ring is released then. Lazy open:
+ * kodec.h declares info/profile/frame/planes on a const decoder, hence
+ * the mutable members. A failed open is sticky: its status is returned
+ * by every subsequent function. */
 struct kdc_decoder {
-    std::vector<uint8_t> input;
+    mutable RingBuffer input;
+    mutable std::unique_ptr<JpegHeaderStream> jpeg;  // JPEG sniffed: FF D8 FF
     bool eof = false;
     mutable bool opened = false;
     mutable kdc_status open_status = KDC_NEED_INPUT;
@@ -86,10 +108,15 @@ namespace {
 
 /* Single open at end of stream; makes the status sticky. `opened` is only
  * set after kodec::open returns: if the call throws, the session stays
- * "not yet open" and the next function retries the open. */
+ * "not yet open" and the next function retries the open. The engines copy
+ * the bytes they need at open (their stable copy), so the accumulated
+ * input is released here — retained memory drops to the engine's. */
 kdc_status ensure_open(const kdc_decoder* decoder) {
     if (decoder->opened) return decoder->open_status;
-    auto result = kodec::open(decoder->input.data(), decoder->input.size());
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    decoder->input.whole(&data, &size);
+    auto result = kodec::open(data, size);
     if (result.decoder) {
         decoder->engine = std::move(result.decoder);
         decoder->open_status = KDC_INFO_READY;
@@ -99,6 +126,8 @@ kdc_status ensure_open(const kdc_decoder* decoder) {
         decoder->open_status = map_open(result.status);
     }
     decoder->opened = true;
+    decoder->input.consume(decoder->input.readable());
+    decoder->input.release(decoder->input.consumed());
     return decoder->open_status;
 }
 
@@ -119,7 +148,17 @@ void kdc_decoder_free(kdc_decoder* decoder) {
 kdc_status kdc_decoder_push(kdc_decoder* decoder, const uint8_t* data, size_t size) {
     if (!decoder || (!data && size > 0) || decoder->eof) return KDC_INVALID_ARGUMENT;
     try {
-        decoder->input.insert(decoder->input.end(), data, data + size);
+        decoder->input.append(data, size);
+        /* JPEG streaming phase, decided once the sniff window is filled:
+         * kodec::open's own dispatch (FF D8 FF). Every other format keeps
+         * the whole-input path (PNG/WebP become progressive in phase 2). */
+        if (!decoder->jpeg && decoder->input.size() >= 3) {
+            const uint8_t* bytes = nullptr;
+            size_t total = 0;
+            decoder->input.whole(&bytes, &total);
+            if (bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff)
+                decoder->jpeg.reset(new JpegHeaderStream(decoder->input));
+        }
     } catch (...) {
         return KDC_OUT_OF_MEMORY;
     }
@@ -133,21 +172,32 @@ void kdc_decoder_eof(kdc_decoder* decoder) {
 
 kdc_status kdc_decoder_info(const kdc_decoder* decoder, kdc_info* out) {
     if (!decoder || !out) return KDC_INVALID_ARGUMENT;
-    if (!decoder->eof) return KDC_NEED_INPUT;
     try {
+        if (!decoder->eof) {
+            if (decoder->opened) return decoder->open_status;  // sticky header verdict
+            /* Streaming JPEG: the headers may be complete before EOF. */
+            if (decoder->jpeg) {
+                if (decoder->jpeg->progress()) {
+                    // A JPEG is a static image: the engine reports 1 frame,
+                    // 0 extra loops (Decoder defaults), same at EOF.
+                    fill_info(decoder->jpeg->metadata(), 1, 0, out);
+                    return KDC_INFO_READY;
+                }
+                const kodec::Status verdict = decoder->jpeg->status();
+                if (verdict == kodec::Status::IncompleteInput) return KDC_NEED_INPUT;
+                if (verdict == kodec::Status::OutOfMemory) return KDC_OUT_OF_MEMORY;
+                /* Definitive header verdict: the same bytes decide the
+                 * end-of-stream open (marker parsing is prefix-stable). */
+                decoder->opened = true;
+                decoder->open_status = map_open(verdict);
+                return decoder->open_status;
+            }
+            return KDC_NEED_INPUT;
+        }
         const kdc_status status = ensure_open(decoder);
         if (!decoder->engine) return status;
-        const auto& metadata = decoder->engine->metadata();
-        // engine format 0/1/2 (PNG/JPEG/WEBP) -> kdc_format 1/2/3 ;
-        // color_kind 0/1/2 (untagged/sRGB/ICC) == kdc_profile_kind numbering.
-        *out = kdc_info{static_cast<int32_t>(metadata.format) + 1,
-                        metadata.width, metadata.height,
-                        metadata.opaque ? 0 : 1,
-                        metadata.origin,
-                        metadata.color_kind,
-                        static_cast<int32_t>(metadata.icc.size()),
-                        decoder->engine->frame_count(),
-                        decoder->engine->repetition_count()};
+        fill_info(decoder->engine->metadata(), decoder->engine->frame_count(),
+                  decoder->engine->repetition_count(), out);
         return KDC_INFO_READY;
     } catch (const std::bad_alloc&) {
         return KDC_OUT_OF_MEMORY;
