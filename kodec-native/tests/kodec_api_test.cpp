@@ -298,8 +298,12 @@ static void reconfigure_redecodes(const char* test_data) {
 
 /* JPEG streaming invariant: kdc_info is available as soon as the headers
  * through SOS have been pushed (BEFORE eof), and feeding the same file in
- * chunks of 1 byte, 64 KiB or whole produces the same info and the same
- * decoded pixels as the whole-file run. */
+ * chunks of 1 byte, 7 bytes (a genuinely distinct split), 64 KiB, whole or
+ * deterministic pseudo-random sizes (LCG seeded 42, cycling 1..17) produces
+ * the same info and the same decoded pixels as the whole-file run.
+ * Asserted TWICE: the PRE-EOF probe — the streaming path's only
+ * user-visible output — must equal the whole-file reference field by field
+ * (all 9 of kdc_info), and the at-EOF decode must be byte-identical. */
 static void jpeg_streaming_matches_whole(const char* test_data) {
     for (const char* name : {"images/jpeg.rgb.jpeg", "images/jpeg.progressive.jpeg"}) {
         const std::string path = std::string(test_data) + "/" + name;
@@ -322,21 +326,49 @@ static void jpeg_streaming_matches_whole(const char* test_data) {
         CHECK(ref_rows == ref_info.height);
         kdc_decoder_free(ref);
 
-        for (size_t chunk : {size_t(1), size_t(64) * 1024, file.size()}) {
+        // Chunk modes: fixed sizes, whole file, then deterministic
+        // pseudo-random (LCG seed 42, sizes cycling 1..17).
+        const size_t fixed[] = {1, 7, 64 * 1024, file.size()};
+        const int modes = 5;
+        for (int mode = 0; mode < modes; ++mode) {
+            const bool random_mode = mode == 4;
+            uint32_t rng = 42;
             kdc_decoder* d = kdc_decoder_new();
             CHECK(d != nullptr);
             bool ready_before_eof = false;
+            kdc_info probe{};
+            bool probed = false;
             size_t offset = 0;
             while (offset < file.size()) {
-                const size_t n = chunk < file.size() - offset ? chunk : file.size() - offset;
+                size_t n;
+                if (random_mode) {
+                    rng = rng * 1664525u + 1013904223u;
+                    n = 1u + rng % 17u;
+                } else {
+                    n = fixed[mode];
+                }
+                if (n > file.size() - offset) n = file.size() - offset;
                 CHECK(kdc_decoder_push(d, file.data() + offset, n) == KDC_NEED_INPUT);
                 offset += n;
-                kdc_info probe{};
-                if (kdc_decoder_info(d, &probe) == KDC_INFO_READY) ready_before_eof = true;
+                kdc_info now{};
+                if (kdc_decoder_info(d, &now) == KDC_INFO_READY) {
+                    if (!probed) { probe = now; probed = true; }  // first pre-EOF info
+                    ready_before_eof = true;
+                }
             }
             // THE streaming assertion: headers through SOS are decodable as
             // they arrive, one byte at a time like in one piece.
             CHECK(ready_before_eof);
+            CHECK(probed);
+            // The PRE-EOF metadata equals the whole-file reference — all
+            // 9 kdc_info fields (this is what a streaming caller sees).
+            CHECK(probe.format == ref_info.format && probe.width == ref_info.width &&
+                  probe.height == ref_info.height && probe.has_alpha == ref_info.has_alpha &&
+                  probe.orientation == ref_info.orientation &&
+                  probe.profile_kind == ref_info.profile_kind &&
+                  probe.profile_size == ref_info.profile_size &&
+                  probe.frame_count == ref_info.frame_count &&
+                  probe.repetition == ref_info.repetition);
             kdc_decoder_eof(d);
             kdc_info info{};
             CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);

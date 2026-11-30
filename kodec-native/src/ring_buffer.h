@@ -33,6 +33,10 @@ public:
     /* Drop count consumed bytes from the front (compacts the storage);
        count must not exceed consumed(). */
     void release(size_t count);
+    /* Rewind the read position to the start of the retained input: the
+       JPEG header reader discards libjpeg's state wholesale after a
+       transient allocation failure and restarts its parse from byte 0. */
+    void rewind() { read_pos_ = 0; }
     size_t consumed() const { return read_pos_; }
     size_t readable() const { return size_ - read_pos_; }
     size_t size() const { return size_; }

@@ -178,13 +178,18 @@ kdc_status kdc_decoder_info(const kdc_decoder* decoder, kdc_info* out) {
             /* Streaming JPEG: the headers may be complete before EOF. */
             if (decoder->jpeg) {
                 if (decoder->jpeg->progress()) {
-                    // A JPEG is a static image: the engine reports 1 frame,
-                    // 0 extra loops (Decoder defaults), same at EOF.
-                    fill_info(decoder->jpeg->metadata(), 1, 0, out);
+                    // Counts as the verdict's decoder reported them (a JPEG
+                    // is static: 1 frame, 0 extra loops — same at EOF).
+                    fill_info(decoder->jpeg->metadata(),
+                              decoder->jpeg->frame_count(),
+                              decoder->jpeg->repetition_count(), out);
                     return KDC_INFO_READY;
                 }
                 const kodec::Status verdict = decoder->jpeg->status();
                 if (verdict == kodec::Status::IncompleteInput) return KDC_NEED_INPUT;
+                /* Transient allocation failure: reported once, retried on
+                 * the next call (the stream's OOM is never sticky); at EOF
+                 * ensure_open re-attempts authoritatively. */
                 if (verdict == kodec::Status::OutOfMemory) return KDC_OUT_OF_MEMORY;
                 /* Definitive header verdict: the same bytes decide the
                  * end-of-stream open (marker parsing is prefix-stable). */

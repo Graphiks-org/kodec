@@ -31,15 +31,32 @@ public:
     /* Advance the parse as far as the ring allows (once per push batch).
        Returns true when the headers through SOS are parsed — status() is
        then Success and metadata() the engine's. Returns false while the
-       parse suspended (status() IncompleteInput: more bytes needed) or
-       failed definitively (status() holds the engine verdict, e.g.
-       InvalidInput for a malformed header). An allocation failure
-       propagates (bad_alloc; the session maps it to KDC_OUT_OF_MEMORY).
-       progress() is idempotent once the parse is complete or failed. */
+       parse suspended (status() IncompleteInput: more bytes needed), on a
+       transient allocation failure (status() OutOfMemory: RETRYABLE, never
+       sticky — see below), or on a definitive engine verdict (status()
+       holds it, e.g. InvalidInput for a malformed header; Failed). An
+       allocation failure in the C++ layer (bad_alloc) propagates; the
+       session maps it to KDC_OUT_OF_MEMORY and the state stays retryable.
+       progress() is idempotent once the parse is complete or definitively
+       failed.
+
+       OutOfMemory is transient BY CONTRACT: progress() then returns false
+       without settling into Failed. In the Parsing phase libjpeg's state
+       is discarded wholesale (owner rebuilt, ring rewound to the start of
+       the retained input) and the next progress() call restarts the parse
+       from byte 0; in the Headers phase the verdict is simply retried.
+       A caller stuck in a genuinely exhausted system keeps getting false
+       (OutOfMemory) until memory frees or the stream ends — retrying is
+       unbounded by design, the feeding caller controls the resources. */
     bool progress();
     kodec::Status status() const { return status_; }
     /* The engine's metadata; valid only after progress() returned true. */
     const kodec::Metadata& metadata() const { return metadata_; }
+    /* Frame count and repetition as the verdict's decoder reports them,
+       captured before it is discarded; valid only after progress()
+       returned true (for a JPEG: the Decoder defaults, 1 and 0). */
+    int frame_count() const { return frame_count_; }
+    int repetition_count() const { return repetition_count_; }
 
 private:
     enum class State { Parsing, Headers, Ready, Failed };
@@ -56,4 +73,6 @@ private:
     State state_ = State::Parsing;
     kodec::Status status_ = kodec::Status::IncompleteInput;
     kodec::Metadata metadata_;
+    int frame_count_ = 1;
+    int repetition_count_ = 0;
 };

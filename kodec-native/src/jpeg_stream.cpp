@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <setjmp.h>
 
 extern "C" {
@@ -142,6 +143,27 @@ bool JpegHeaderStream::progress() {
     if (state_ == State::Ready || state_ == State::Failed) return state_ == State::Ready;
     if (state_ == State::Parsing) {
         const kodec::Status status = resume();
+        if (status == kodec::Status::OutOfMemory) {
+            /* Transient (libjpeg allocation failure longjmp'd out of the
+             * header leaf): the parse state is undefined after the jump —
+             * discard it wholesale and restart from byte 0 on the next
+             * progress call. The replacement owner is allocated BEFORE the
+             * teardown, and if even that allocation fails the old owner is
+             * kept but never re-entered: the next call retries the
+             * allocation first. */
+            JpegHeaderOwner* fresh = nullptr;
+            try {
+                fresh = new JpegHeaderOwner;
+            } catch (const std::bad_alloc&) {
+                status_ = kodec::Status::OutOfMemory;
+                return false;
+            }
+            delete owner_;
+            owner_ = fresh;
+            ring_.rewind();  // parse restarts at the first retained byte
+            status_ = kodec::Status::OutOfMemory;
+            return false;
+        }
         if (status != kodec::Status::Success) {
             status_ = status;
             if (status != kodec::Status::IncompleteInput) state_ = State::Failed;
@@ -158,12 +180,21 @@ bool JpegHeaderStream::progress() {
     ring_.whole(&data, &size);
     const kodec::OpenResult verdict = kodec::open_jpeg(data, size);
     if (!verdict.decoder) {
+        if (verdict.status == kodec::Status::OutOfMemory) {
+            /* Transient: open_jpeg owns its libjpeg state, ours is intact
+             * and the ring is unconsumed — the next progress call simply
+             * retries the verdict. */
+            status_ = kodec::Status::OutOfMemory;
+            return false;
+        }
         status_ = verdict.status;
         state_ = State::Failed;
         return false;
     }
     status_ = kodec::Status::Success;
     metadata_ = verdict.decoder->metadata();  // bad_alloc: retried via Headers
+    frame_count_ = verdict.decoder->frame_count();
+    repetition_count_ = verdict.decoder->repetition_count();
     state_ = State::Ready;
     return true;
 }
