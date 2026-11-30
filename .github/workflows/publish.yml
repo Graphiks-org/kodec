@@ -1,8 +1,10 @@
 name: Publish to Maven Central
 
-# Publication is parked for kodec v0.1: triggers are reduced to workflow_dispatch.
-# Re-enabled by the Publication plan.
+# Snapshots publish on every master push; releases publish on v* tags.
 on:
+  push:
+    branches: [master]
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       version:
