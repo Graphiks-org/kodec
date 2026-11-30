@@ -9,25 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-- Kotlin 2.4.0 → 2.4.10
-- Gradle 9.5.0 → 9.6.1
-- Added blocking pull request policy checks aligned with `CONTRIBUTING.md`.
-
 ### Added
-- KMP project template (Android, iOS, Desktop)
-- Clean Architecture / DDD
-- Maven Central publishing via Vanniktech
-- Multilingual docs (EN/FR) MkDocs + Dokka
-- GitHub templates (issues, PR)
-- Code of Conduct, CONTRIBUTING, SECURITY, SUPPORT, CHANGELOG
+- Repository foundation: `:kodec` module (JVM, JDK 25, kotlinx-io as an API dependency), convention plugins, CI
 
-### Changed
-- Replaced the Dokka GFM and Python post-processing pipeline with Dokka for Material for MkDocs.
-
-### Fixed
-- Default snapshot publication version when no workflow version is provided.
+### Removed
+- The template's app starter
 
 ### Built with
-- Kotlin 2.4.10, Gradle 9.6.1, AGP 9.0.0
-- Koin 4.0.0, Ktor 3.0.3, Compose Multiplatform 1.11.1
+- Kotlin 2.4.20, Gradle 9.6.1, kotlinx-io 0.9.3
