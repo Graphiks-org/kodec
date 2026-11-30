@@ -1,17 +1,11 @@
 # kodec
 
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.4.0-purple?logo=kotlin)](https://kotlinlang.org)
-[![Gradle](https://img.shields.io/badge/Gradle-9.5.0-blue?logo=gradle)](https://gradle.org)
-[![AGP](https://img.shields.io/badge/AGP-9.0.0-green?logo=android)](https://developer.android.com/studio/releases/gradle-plugin)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.4.20-purple?logo=kotlin)](https://kotlinlang.org)
+[![Gradle](https://img.shields.io/badge/Gradle-9.6.1-blue?logo=gradle)](https://gradle.org)
 [![Java](https://img.shields.io/badge/Java-25-red?logo=openjdk)](https://openjdk.org)
-[![CI/CD](https://img.shields.io/badge/CI%2FCD-GitHub%20Actions-blue?logo=github-actions)](https://github.com/features/actions)
+[![CI/CD](https://img.shields.io/badge/CI%2FCD-GitHub%20Actions-blue?logo=github-actions)](https://github.com/Graphiks-org/kodec/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Contributing](https://img.shields.io/badge/Contributing-guide-purple)](CONTRIBUTING.md)
 [![Projet: Planning](https://img.shields.io/badge/Statut-Planning-blue)](https://github.com)
-[![Projet: Incubating](https://img.shields.io/badge/Statut-Incubating-orange)](https://github.com)
-[![Projet: Stable](https://img.shields.io/badge/Statut-Stable-green)](https://github.com)
-[![Projet: Deprecated](https://img.shields.io/badge/Statut-Deprecated-red)](https://github.com)
-[![Projet: Archived](https://img.shields.io/badge/Statut-Archived-lightgrey)](https://github.com)
 
 ---
 
