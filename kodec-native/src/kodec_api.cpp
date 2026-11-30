@@ -2,6 +2,7 @@
 
 #include "codec_backend.h"
 #include "jpeg_stream.h"
+#include "png_stream.h"
 #include "ring_buffer.h"
 
 #include <cstring>
@@ -83,17 +84,25 @@ void fill_info(const kodec::Metadata& metadata, int frame_count, int repetition,
 
 /* Session core: the input accumulates in a ring buffer, kodec::open runs
  * once at end of stream, and everything else is served from the engine.
- * JPEG alone advances before EOF: its headers are parsed as bytes arrive
- * (JpegHeaderStream, libjpeg's suspension protocol over the ring), so
- * kdc_info is available as soon as the stream reaches SOS — the engine's
- * own open_jpeg over the bytes so far issues that verdict. The engines
- * copy what they need at open, so the ring is released then. Lazy open:
- * kodec.h declares info/profile/frame/planes on a const decoder, hence
- * the mutable members. A failed open is sticky: its status is returned
- * by every subsequent function. */
+ * Two formats advance before EOF, each through its own streaming adapter
+ * over the ring:
+ *   - JPEG: JpegHeaderStream parses the headers through SOS with libjpeg's
+ *     suspension protocol, then re-runs the engine's open_jpeg over the
+ *     bytes so far for the verdict; kdc_info is available at SOS.
+ *   - PNG: PngStream feeds libpng's progressive reader from the ring; the
+ *     verdict is the engine's read_header contract (true at the first
+ *     IDAT header), the rows are combined into the stream's staging
+ *     canvas, and the stream itself becomes the decoder at end of stream
+ *     (kdc_info at the first IDAT header [D6], a late eXIf ignored).
+ * The engines copy what they need at open, so the ring is released then
+ * (for JPEG at the end-of-stream open; for PNG when the stream settles).
+ * Lazy open: kodec.h declares info/profile/frame/planes on a const
+ * decoder, hence the mutable members. A failed open is sticky: its
+ * status is returned by every subsequent function. */
 struct kdc_decoder {
     mutable RingBuffer input;
     mutable std::unique_ptr<JpegHeaderStream> jpeg;  // JPEG sniffed: FF D8 FF
+    mutable std::unique_ptr<kodec::PngStream> png;   // PNG sniffed: signature
     bool eof = false;
     mutable bool opened = false;
     mutable kdc_status open_status = KDC_NEED_INPUT;
@@ -113,6 +122,30 @@ namespace {
  * input is released here — retained memory drops to the engine's. */
 kdc_status ensure_open(const kdc_decoder* decoder) {
     if (decoder->opened) return decoder->open_status;
+    if (decoder->png) {
+        /* PNG: the stream IS the decoder. progress() drains the tail and
+         * settles the verdict — the engine's read_header contract (true
+         * at the first IDAT header, whatever the pixels did after). An
+         * allocation failure is transient: the session stays "not yet
+         * open" and the next call replays the parse from byte 0. On the
+         * final verdict the stream moves into the engine seat; the ring
+         * is released (the canvas and metadata own what read needs, and
+         * a settled stream is never driven again). */
+        decoder->png->progress();
+        const kodec::Status verdict = decoder->png->status();
+        if (verdict == kodec::Status::OutOfMemory) return KDC_OUT_OF_MEMORY;
+        if (verdict == kodec::Status::Success) {
+            decoder->engine.reset(decoder->png.release());
+            decoder->open_status = KDC_INFO_READY;
+        } else {
+            decoder->png.reset();
+            decoder->open_status = map_open(verdict);
+        }
+        decoder->opened = true;
+        decoder->input.consume(decoder->input.readable());
+        decoder->input.release(decoder->input.consumed());
+        return decoder->open_status;
+    }
     const uint8_t* data = nullptr;
     size_t size = 0;
     decoder->input.whole(&data, &size);
@@ -149,15 +182,19 @@ kdc_status kdc_decoder_push(kdc_decoder* decoder, const uint8_t* data, size_t si
     if (!decoder || (!data && size > 0) || decoder->eof) return KDC_INVALID_ARGUMENT;
     try {
         decoder->input.append(data, size);
-        /* JPEG streaming phase, decided once the sniff window is filled:
-         * kodec::open's own dispatch (FF D8 FF). Every other format keeps
-         * the whole-input path (PNG/WebP become progressive in phase 2). */
-        if (!decoder->jpeg && decoder->input.size() >= 3) {
+        /* Streaming phases, decided once the sniff windows are filled:
+         * kodec::open's own dispatches (FF D8 FF for JPEG, the 8-byte
+         * signature for PNG). Every other format keeps the whole-input
+         * path (WebP becomes progressive in a later phase). */
+        if (!decoder->jpeg && !decoder->png) {
             const uint8_t* bytes = nullptr;
             size_t total = 0;
             decoder->input.whole(&bytes, &total);
-            if (bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff)
+            if (total >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff) {
                 decoder->jpeg.reset(new JpegHeaderStream(decoder->input));
+            } else if (total >= 8 && std::memcmp(bytes, "\x89PNG\r\n\x1a\n", 8) == 0) {
+                decoder->png.reset(new kodec::PngStream(decoder->input));
+            }
         }
     } catch (...) {
         return KDC_OUT_OF_MEMORY;
@@ -175,6 +212,31 @@ kdc_status kdc_decoder_info(const kdc_decoder* decoder, kdc_info* out) {
     try {
         if (!decoder->eof) {
             if (decoder->opened) return decoder->open_status;  // sticky header verdict
+            /* Streaming PNG: the info is ready as soon as the IDAT
+             * header arrives — the engine's read_header contract [D6]. */
+            if (decoder->png) {
+                if (decoder->png->progress()) {
+                    // Counts as the verdict's decoder reports them (a PNG
+                    // is static: 1 frame, 0 extra loops — same at EOF).
+                    fill_info(decoder->png->metadata(),
+                              decoder->png->frame_count(),
+                              decoder->png->repetition_count(), out);
+                    return KDC_INFO_READY;
+                }
+                const kodec::Status verdict = decoder->png->status();
+                if (verdict == kodec::Status::IncompleteInput) return KDC_NEED_INPUT;
+                /* Transient allocation failure: reported once, retried on
+                 * the next call (the stream's OOM is never sticky — the
+                 * parse replays from byte 0); at EOF ensure_open
+                 * re-attempts authoritatively. */
+                if (verdict == kodec::Status::OutOfMemory) return KDC_OUT_OF_MEMORY;
+                /* Definitive header verdict (APNG scan, dimension
+                 * envelope): the same bytes decide the end-of-stream
+                 * open (chunk scanning is prefix-stable). */
+                decoder->opened = true;
+                decoder->open_status = map_open(verdict);
+                return decoder->open_status;
+            }
             /* Streaming JPEG: the headers may be complete before EOF. */
             if (decoder->jpeg) {
                 if (decoder->jpeg->progress()) {

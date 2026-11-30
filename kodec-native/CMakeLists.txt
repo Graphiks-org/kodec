@@ -38,6 +38,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/codec_backend.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/codec_backend.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/png_backend.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/png_stream.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/png_stream.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/jpeg_backend.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/webp_backend.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ring_buffer.h"
@@ -66,7 +68,7 @@ target_include_directories(kodec_backend PUBLIC include)
 target_link_libraries(kodec_backend PUBLIC codec_png codec_jpeg codec_webp)
 add_dependencies(kodec_backend verify_codec_dependencies)
 
-add_library(kodec SHARED src/kodec_api.cpp src/ring_buffer.cpp src/jpeg_stream.cpp)
+add_library(kodec SHARED src/kodec_api.cpp src/ring_buffer.cpp src/jpeg_stream.cpp src/png_stream.cpp)
 target_include_directories(kodec PUBLIC include)
 target_link_libraries(kodec PRIVATE kodec_backend)
 # Export allowlist: only the twelve kodec entry points leave the binary. Upstream

@@ -1,4 +1,5 @@
 #include "codec_backend.h"
+#include "png_stream.h"
 #include "png.h"
 #include "zlib.h"
 #include <cstdlib>
@@ -7,36 +8,10 @@
 
 namespace kodec {
 namespace {
-uint32_t be32(const uint8_t* p) {
-    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
-}
-struct Chunk {
-    size_t offset, length;
-    const uint8_t* type;
-    bool complete, after_ihdr, before_plte, before_idat;
-    bool is(const char* name) const { return std::memcmp(type, name, 4) == 0; }
-};
-// One bounds/termination rule for all container scans. A partial header/payload
-// cannot advance the cursor into payload bytes. IEND terminates even if partial.
-struct ChunkCursor {
-    const uint8_t* data;
-    size_t size, pos = 8;
-    bool ended = false, ihdr = false, plte = false, idat = false;
-    bool next(Chunk& chunk) {
-        if (ended || pos > size || size - pos < 8) return false;
-        const size_t length = be32(data + pos);
-        const bool complete = length <= size - pos - 8 && size - pos - 8 - length >= 4;
-        chunk = {pos, length, data + pos + 4, complete, ihdr, !plte, !idat};
-        if (pos == 8 && chunk.is("IHDR") && complete && length == 13) ihdr = true;
-        if (chunk.is("PLTE")) plte = true;
-        if (chunk.is("IDAT")) idat = true;
-        if (!complete || chunk.is("IEND")) ended = true;
-        else pos += length + 12;
-        return true;
-    }
-};
-// All libpng jumps terminate in these leaf routines. Only trivial automatic
-// objects live between setjmp and libpng; mutable callback state lives outside.
+/* The chunk-scan primitives (be32, Chunk, ChunkCursor) and the two byte
+ * scanners the streaming adapter reuses (raw_icc, exif_origin) live in
+ * png_stream.{h,cpp}: one bounds rule, one definition, two users — this
+ * engine file and the session's PNG stream. */
 struct ReadState {
     const uint8_t* data;
     size_t size, offset;
@@ -118,8 +93,11 @@ Status read_pixels(png_structp p, png_infop i, ReadState* s) {
     }
     return s->rows_complete ? Status::Success : Status::IncompleteInput;
 }
-// Inflate opaque iCCP bytes independently of libpng's ICC semantic validation.
-// Allocation and container/zlib lengths remain checked; no colour transform.
+} // namespace
+
+/* Inflate opaque iCCP bytes independently of libpng's ICC semantic validation.
+ * Allocation and container/zlib lengths remain checked; no colour transform.
+ * Shared with the streaming adapter (declared in png_stream.h). */
 std::vector<uint8_t> raw_icc(const uint8_t* data, size_t size) {
     std::vector<uint8_t> result;
     bool seen = false;
@@ -161,6 +139,11 @@ std::vector<uint8_t> raw_icc(const uint8_t* data, size_t size) {
     }
     return result;
 }
+
+/* Origin of the first valid eXIf chunk after IHDR in the given span, 1
+ * when absent or malformed. Declared in png_stream.h: the legacy open_png
+ * passes the whole input; the streaming session passes the pre-IDAT
+ * prefix [D6: a late eXIf is ignored]. */
 int exif_origin(const uint8_t* data, size_t size) {
     ChunkCursor cursor{data, size}; Chunk chunk{};
     while (cursor.next(chunk)) {
@@ -195,6 +178,8 @@ int exif_origin(const uint8_t* data, size_t size) {
     }
     return 1;
 }
+namespace {
+
 class PngDecoder final : public Decoder {
     Metadata m_;
     std::vector<uint8_t> input_;
