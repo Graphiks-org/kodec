@@ -1,30 +1,26 @@
-@file:Suppress("UnstableApiUsage")
+@file:OptIn(ExperimentalAbiValidation::class)
+
 package ygdrasil.conventions
 
-import com.android.build.api.variant.KotlinMultiplatformAndroidComponentsExtension
+import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
 
 plugins {
     id("org.jetbrains.kotlin.multiplatform")
-    id("com.android.kotlin.multiplatform.library")
 }
 
 kotlin {
     jvmToolchain(25)
 
-    android {}
-
     jvm()
 
-    iosArm64()
-    iosSimulatorArm64()
+    explicitApi()
+
+    abiValidation()
 }
 
-extensions.configure<KotlinMultiplatformAndroidComponentsExtension> {
-    finalizeDsl(
-        org.gradle.api.Action<com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryExtension> {
-            namespace = "io.ygdrasil.shared"
-            compileSdk = 37
-            minSdk = 24
-        }
-    )
+// KGP ABI validation does not wire updateKotlinAbi/checkKotlinAbi ordering; Gradle 9+ fails
+// with an implicit-dependency validation error when both are requested in one invocation
+// (e.g. `:kodec:updateKotlinAbi :kodec:checkKotlinAbi`). Ordering them is Gradle's own suggested fix.
+tasks.matching { it.name == "checkKotlinAbi" }.configureEach {
+    mustRunAfter(tasks.matching { it.name == "updateKotlinAbi" })
 }
