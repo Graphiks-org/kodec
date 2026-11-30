@@ -1,0 +1,184 @@
+{
+  "api": "original SkPixmap::readPixels",
+  "commands": [
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "pixels",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/pixel-source.rgba",
+      "256",
+      "256",
+      "1028",
+      "OPAQUE",
+      "RGBA",
+      "OPAQUE",
+      "RGBA",
+      "1028"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "pixels",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/pixel-source.rgba",
+      "256",
+      "256",
+      "1028",
+      "OPAQUE",
+      "RGBA",
+      "PREMUL",
+      "RGBA",
+      "1028"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "pixels",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/pixel-source.rgba",
+      "256",
+      "256",
+      "1028",
+      "OPAQUE",
+      "RGBA",
+      "UNPREMUL",
+      "RGBA",
+      "1028"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "pixels",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/pixel-source.rgba",
+      "256",
+      "256",
+      "1028",
+      "PREMUL",
+      "RGBA",
+      "OPAQUE",
+      "RGBA",
+      "1028"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "pixels",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/pixel-source.rgba",
+      "256",
+      "256",
+      "1028",
+      "PREMUL",
+      "RGBA",
+      "PREMUL",
+      "RGBA",
+      "1028"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "pixels",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/pixel-source.rgba",
+      "256",
+      "256",
+      "1028",
+      "PREMUL",
+      "RGBA",
+      "UNPREMUL",
+      "RGBA",
+      "1028"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "pixels",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/pixel-source.rgba",
+      "256",
+      "256",
+      "1028",
+      "UNPREMUL",
+      "RGBA",
+      "OPAQUE",
+      "RGBA",
+      "1028"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "pixels",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/pixel-source.rgba",
+      "256",
+      "256",
+      "1028",
+      "UNPREMUL",
+      "RGBA",
+      "PREMUL",
+      "RGBA",
+      "1028"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "pixels",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/pixel-source.rgba",
+      "256",
+      "256",
+      "1028",
+      "UNPREMUL",
+      "RGBA",
+      "UNPREMUL",
+      "RGBA",
+      "1028"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "pixels",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/pixel-source-compact.rgba",
+      "1",
+      "65536",
+      "4",
+      "PREMUL",
+      "RGBA",
+      "UNPREMUL",
+      "RGBA",
+      "4"
+    ]
+  ],
+  "evidence_sha256": "3827ba8cbd69504034d2d561ffd67a10aafb81544043b537e37af8c3ef2c6d1a",
+  "kotlin_sha256": "a277291476ef33816225aaa04a670f239ee7af318f537c47a894f053b1895372",
+  "license_sha256": "5f787c1dee3c56547f09ccc2906ab5f5293c4d8dd6c8654e573216c38e908dbd",
+  "results_sha256": "eb414e0474b411f44b2f892f95f78903456e3745444c5ce7661f8fae21e1424a",
+  "scalar_tail_source_sha256": "e822588981e420f483a0dde0a24d33d21bc9fd1cd3dfd407a62a3cc3825105c8",
+  "schema_version": 1,
+  "scope": "Exact observations on captured macOS arm64 CPU build; not format capability.",
+  "source_identity": {
+    "archive_sha256": "647775a6bef902408d4e3d40f10653f1638e947b49b3f8168c9699badb9a4610",
+    "dependencies": [
+      {
+        "name": "libpng",
+        "revision": "d5515b5b8be3901aac04e5bd8bd5c89f287bcd33",
+        "url": "https://skia.googlesource.com/third_party/libpng.git"
+      },
+      {
+        "name": "libjpeg-turbo",
+        "revision": "e14cbfaa85529d47f9f55b0f104a579c1061f9ad",
+        "url": "https://chromium.googlesource.com/chromium/deps/libjpeg_turbo.git"
+      },
+      {
+        "name": "libwebp",
+        "revision": "845d5476a866141ba35ac133f856fa62f0b7445f",
+        "url": "https://chromium.googlesource.com/webm/libwebp.git"
+      },
+      {
+        "name": "zlib",
+        "revision": "646b7f569718921d7d4b5b8e22572ff6c76f2596",
+        "url": "https://chromium.googlesource.com/chromium/src/third_party/zlib"
+      }
+    ],
+    "gn_sha256": "76c4542d5ad22fc944a5d50f4db5f2ad2ff3792ac48afb08d4415f0da41ce570",
+    "kind": "immutable-parent-skia-snapshot",
+    "parent_commit": "d6a31f37b1e07fd9e38afc38adf1cf6b4a98209e",
+    "schema_version": 1,
+    "skia_tree": "c711288f0cca1823715887a16cf9744150449e35",
+    "skia_upstream_revision": null,
+    "supplement_evidence_sha256": "26db5a15b2a6dd7a7e8e6cd3c14d43c8674cb8c076a4ed477d656b023cc76fd3",
+    "supplemental_original_inputs": {
+      "gn/skia/BUILD.gn": "4887d0e10570441398f02846f64326b522538b529edc9076978652421075ed99"
+    }
+  },
+  "source_layout": {
+    "formula": "RGBA=(component,255-component,component XOR 85,alpha); all 256x256 pairs; padding=0x5a",
+    "height": 256,
+    "rowBytes": 1028,
+    "width": 256
+  },
+  "source_sha256": "ba890eb47f9e207910e9436b98c58acc9dc719930ac883cb5ca0ecaf2724193f"
+}

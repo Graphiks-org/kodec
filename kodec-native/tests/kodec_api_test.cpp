@@ -1,0 +1,303 @@
+#include "kodec.h"
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+static int failures = 0;
+#define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "%s:%d CHECK(%s)\n", __FILE__, __LINE__, #cond); ++failures; } } while (0)
+
+static void lifetime_is_safe() {
+    kdc_decoder_free(nullptr);
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    kdc_decoder_free(d);
+}
+
+static void arguments_are_validated() {
+    const uint8_t bytes[4] = {0x89, 'P', 'N', 'G'};
+    uint8_t buf[64] = {};
+    kdc_info info{};
+    int32_t rows = 0;
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(kdc_decoder_info(nullptr, &info) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_info(d, nullptr) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_info(d, &info) == KDC_NEED_INPUT);
+    CHECK(kdc_decoder_read(d, buf, sizeof buf, 16, 1, &rows) == KDC_NEED_INPUT);
+    CHECK(kdc_decoder_read(d, buf, 15, 16, 1, &rows) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_read(d, buf, sizeof buf, 16, 0, &rows) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_read(d, buf, sizeof buf, 16, 1, nullptr) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_push(d, nullptr, 1) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_push(nullptr, bytes, 4) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_push(d, bytes, 4) == KDC_NEED_INPUT);
+    kdc_decoder_eof(d);
+    CHECK(kdc_decoder_push(d, bytes, 4) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_info(d, &info) == KDC_TRUNCATED);
+    kdc_decoder_free(d);
+}
+
+/* Deferred task 4: null decoder and null output parameters on all the
+ * functions left uncovered (in order, before any stream state). */
+static void null_arguments_are_rejected() {
+    uint8_t buf[64] = {};
+    size_t written = 0;
+    kdc_frame frame{};
+    kdc_planes planes{};
+    int32_t width = 0, height = 0, rows = 0;
+    const kdc_output output{};
+    CHECK(kdc_decoder_profile(nullptr, buf, sizeof buf, &written) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_frame(nullptr, 0, &frame) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_planes(nullptr, &planes) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_configure(nullptr, &output) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_output_size(nullptr, &width, &height) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_read(nullptr, buf, sizeof buf, 16, 1, &rows) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_read_planes(nullptr, buf, sizeof buf, buf, sizeof buf, buf, sizeof buf) == KDC_INVALID_ARGUMENT);
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    CHECK(kdc_decoder_profile(d, buf, sizeof buf, nullptr) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_frame(d, 0, nullptr) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_planes(d, nullptr) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_configure(d, nullptr) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_output_size(d, nullptr, &height) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_output_size(d, &width, nullptr) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_read(d, nullptr, sizeof buf, 16, 1, &rows) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_read(d, buf, sizeof buf, 16, 1, nullptr) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_read_planes(d, nullptr, sizeof buf, buf, sizeof buf, buf, sizeof buf) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_read_planes(d, buf, sizeof buf, nullptr, sizeof buf, buf, sizeof buf) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_read_planes(d, buf, sizeof buf, buf, sizeof buf, nullptr, sizeof buf) == KDC_INVALID_ARGUMENT);
+    kdc_decoder_free(d);
+}
+
+static void push_file(kdc_decoder* d, const char* path) {
+    std::FILE* f = std::fopen(path, "rb");
+    CHECK(f != nullptr);
+    std::vector<uint8_t> bytes;
+    if (f) {
+        uint8_t chunk[4096];
+        size_t n;
+        while ((n = std::fread(chunk, 1, sizeof chunk, f)) > 0) bytes.insert(bytes.end(), chunk, chunk + n);
+        std::fclose(f);
+    }
+    CHECK(kdc_decoder_push(d, bytes.data(), bytes.size()) == KDC_NEED_INPUT);
+    kdc_decoder_eof(d);
+}
+
+static kdc_decoder* open_image(const char* path) {
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    if (d) push_file(d, path);
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    return d;
+}
+
+static void frame_table_and_configure(const char* test_data) {
+    // <test_data>/images/png.rgba.png: 6 × 2, alpha, orientation 1
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/png.rgba.png").c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.format == KDC_FORMAT_PNG && info.width == 6 && info.height == 2 && info.has_alpha == 1 && info.orientation == 1);
+    kdc_frame frame{};
+    CHECK(kdc_decoder_frame(d, 0, &frame) == KDC_INFO_READY);
+    CHECK(frame.x == 0 && frame.y == 0 && frame.width == 6 && frame.height == 2 && frame.required_frame == -1);
+    CHECK(kdc_decoder_frame(d, 1, &frame) == KDC_INVALID_ARGUMENT);
+    const kdc_output wrong_frame{1, 0, 0, 0}, scaled{0, 3, 0, 0}, bad_premul{0, 0, 0, 2}, base{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &wrong_frame) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_configure(d, &scaled) == KDC_UNSUPPORTED);
+    CHECK(kdc_decoder_configure(d, &bad_premul) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+    int32_t w = 0, h = 0;
+    CHECK(kdc_decoder_output_size(d, &w, &h) == KDC_INFO_READY && w == 6 && h == 2);
+    uint8_t buf[64] = {};
+    int32_t rows = 0;
+    CHECK(kdc_decoder_read(d, buf, sizeof buf, 23, 2, &rows) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_decoder_read(d, buf, sizeof buf, 24, 1, &rows) == KDC_INVALID_ARGUMENT);
+    // Overflow guard: (2−1)×24 + 24 = 48 > 24, refusal without writing
+    // anything — the buffer's 0x5a padding must stay intact.
+    std::vector<uint8_t> guard(24, 0x5a), intact(guard);
+    CHECK(kdc_decoder_read(d, guard.data(), guard.size(), 24, 2, &rows) == KDC_INVALID_ARGUMENT);
+    CHECK(guard == intact);
+    kdc_decoder_free(d);
+}
+
+static void profile_roundtrip(const char* test_data) {
+    // <test_data>/images/png.icc.png: 488-byte profile
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/png.icc.png").c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.profile_kind == KDC_PROFILE_ICC && info.profile_size == 488);
+    uint8_t buf[488] = {};
+    size_t written = 0;
+    CHECK(kdc_decoder_profile(d, buf, 487, &written) == KDC_INVALID_ARGUMENT && written == 488);
+    CHECK(kdc_decoder_profile(d, buf, sizeof buf, &written) == KDC_INFO_READY && written == 488);
+    CHECK(buf[0] == 0 && buf[1] == 0 && buf[2] == 1 && buf[3] == 0xe8);
+    kdc_decoder_free(d);
+}
+
+static void jpeg_planes_are_exposed(const char* test_data) {
+    // <test_data>/images/jpeg.rgb.jpeg: 6 × 2 — the file is actually
+    // 4:2:0 (SOF0 h=2 v=2 on Y), the subsampling comes from the engine.
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str());
+    kdc_planes planes{};
+    CHECK(kdc_decoder_planes(d, &planes) == KDC_INFO_READY);
+    CHECK(planes.chroma == KDC_CHROMA_420 && planes.chroma_width == 3 && planes.chroma_height == 1);
+    CHECK(planes.stride_y >= 6 && planes.stride_u >= 6 && planes.stride_v >= 6);
+    std::vector<uint8_t> y(static_cast<size_t>(planes.stride_y) * 2), u(static_cast<size_t>(planes.stride_u) * 2),
+        v(static_cast<size_t>(planes.stride_v) * 2);
+    CHECK(kdc_decoder_read_planes(d, y.data(), y.size(), u.data(), u.size(), v.data(), v.size()) == KDC_FRAME_DONE);
+    kdc_decoder_free(d);
+}
+
+static void sessions_are_independent(const char* test_data) {
+    // interleaved: A = png.rgba.png, B = jpeg.rgb.jpeg; read B then A
+    std::string root(test_data);
+    kdc_decoder* a = open_image((root + "/images/png.rgba.png").c_str());
+    kdc_decoder* b = open_image((root + "/images/jpeg.rgb.jpeg").c_str());
+    for (kdc_decoder* d : {a, b}) {
+        const kdc_output base{0, 0, 0, 0};
+        CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+    }
+    uint8_t rb[48] = {}, ra[48] = {};
+    int32_t rows = 0;
+    CHECK(kdc_decoder_read(b, rb, sizeof rb, 24, 2, &rows) == KDC_FRAME_DONE && rows == 2);
+    CHECK(kdc_decoder_read(a, ra, sizeof ra, 24, 2, &rows) == KDC_FRAME_DONE && rows == 2);
+    kdc_decoder_free(b);
+    kdc_decoder* solo = open_image((root + "/images/png.rgba.png").c_str());
+    const kdc_output base{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(solo, &base) == KDC_INFO_READY);
+    uint8_t rs[48] = {};
+    CHECK(kdc_decoder_read(solo, rs, sizeof rs, 24, 2, &rows) == KDC_FRAME_DONE);
+    CHECK(std::memcmp(ra, rs, sizeof ra) == 0);
+    kdc_decoder_free(a);
+    kdc_decoder_free(solo);
+}
+
+/* Deferred task 4: a read after the complete frame repeats its terminal
+ * status and delivers no rows anymore. */
+static void read_repeats_terminal_status(const char* test_data) {
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/png.rgba.png").c_str());
+    const kdc_output base{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+    uint8_t buf[64] = {};
+    int32_t rows = 0;
+    const kdc_status first = kdc_decoder_read(d, buf, sizeof buf, 24, 2, &rows);
+    CHECK(first == KDC_FRAME_DONE && rows == 2);
+    rows = -1;
+    CHECK(kdc_decoder_read(d, buf, sizeof buf, 24, 2, &rows) == first && rows == 0);
+    kdc_decoder_free(d);
+}
+
+/* Facade WebP rule, outside the engine: a failing bitstream writes nothing
+ * beyond the already-decoded rows; the buffer keeps its 0x5a fill. */
+static void webp_error_keeps_padding(const char* test_data) {
+    // <test_data>/images/webp.truncated.webp: truncated VP8, bitstream error
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/webp.truncated.webp").c_str());
+    const kdc_output base{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+    uint8_t buf[56];
+    std::memset(buf, 0x5a, sizeof buf);
+    static const uint8_t pad[56] = {
+        0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a,
+        0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a,
+        0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a,
+        0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a,
+        0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a};
+    int32_t rows = 0;
+    CHECK(kdc_decoder_read(d, buf, sizeof buf, 28, 2, &rows) == KDC_CORRUPT);
+    CHECK(std::memcmp(buf, pad, sizeof buf) == 0);
+    kdc_decoder_free(d);
+}
+
+/* Spec §6.5: CMYK is the canonical unmanaged feature —
+ * KDC_UNSUPPORTED, and a refused request writes nothing: *rows = 0 and the
+ * 48 pre-filled 0x5a bytes (6×2 RGBA) must stay intact. */
+static void cmyk_writes_nothing(const char* test_data) {
+    // <test-data>/images/jpeg.cmyk.jpeg: 6 × 2, CMYK/JFIF color space
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/jpeg.cmyk.jpeg").c_str());
+    const kdc_output base{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+    std::vector<uint8_t> buf(48, 0x5a);
+    const std::vector<uint8_t> intact(buf);
+    int32_t rows = 0;
+    CHECK(kdc_decoder_read(d, buf.data(), buf.size(), 24, 2, &rows) == KDC_UNSUPPORTED);
+    CHECK(rows == 0);
+    CHECK(buf == intact);
+    kdc_decoder_free(d);
+}
+
+/* Animated WebP + premultiplication: the engine refuses the combination
+ * (facade rule) → KDC_UNSUPPORTED, never KDC_INTERNAL. */
+static void animated_premul_maps_unsupported(const char* test_data) {
+    // <test-data>/images/webp.animated.webp: 5 × 256, 2 frames
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/webp.animated.webp").c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.frame_count == 2);
+    const kdc_output premul{0, 0, 0, 1};
+    CHECK(kdc_decoder_configure(d, &premul) == KDC_INFO_READY);
+    const size_t stride = static_cast<size_t>(info.width) * 4;
+    std::vector<uint8_t> buf(stride * static_cast<size_t>(info.height), 0);
+    int32_t rows = 0;
+    CHECK(kdc_decoder_read(d, buf.data(), buf.size(), stride, info.height, &rows) == KDC_UNSUPPORTED);
+    kdc_decoder_free(d);
+}
+
+/* Reconfiguration: a successful configure re-arms reading — "any frame
+ * may be requested at any time". The read following a new configure
+ * decodes the newly configured frame; the terminal-status repetition only
+ * holds between a configure and its completion (read_repeats_terminal_status). */
+static void reconfigure_redecodes(const char* test_data) {
+    // <test_data>/images/webp.animated.webp: 2 frames, Success decode
+    const std::string path = std::string(test_data) + "/images/webp.animated.webp";
+    kdc_decoder* d = open_image(path.c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.frame_count == 2);
+    const size_t stride = static_cast<size_t>(info.width) * 4;
+    const size_t size = stride * static_cast<size_t>(info.height);
+    int32_t rows = 0;
+    const kdc_output frame0{0, 0, 0, 0}, frame1{1, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &frame0) == KDC_INFO_READY);
+    std::vector<uint8_t> first(size, 0);
+    CHECK(kdc_decoder_read(d, first.data(), first.size(), stride, info.height, &rows) == KDC_FRAME_DONE);
+    CHECK(rows == info.height);
+    // New configure: the next read does NOT repeat the terminal status;
+    // it decodes frame 1.
+    CHECK(kdc_decoder_configure(d, &frame1) == KDC_INFO_READY);
+    std::vector<uint8_t> second(size, 0);
+    CHECK(kdc_decoder_read(d, second.data(), second.size(), stride, info.height, &rows) == KDC_FRAME_DONE);
+    CHECK(rows == info.height);
+    bool differ = std::memcmp(first.data(), second.data(), size) != 0;
+    if (!differ) {
+        // Identical frames in the fixture: compare frame 1 against a
+        // solo decode of frame 1, separate session.
+        kdc_decoder* solo = open_image(path.c_str());
+        CHECK(kdc_decoder_configure(solo, &frame1) == KDC_INFO_READY);
+        std::vector<uint8_t> solo_bytes(size, 0);
+        CHECK(kdc_decoder_read(solo, solo_bytes.data(), solo_bytes.size(), stride, info.height, &rows) == KDC_FRAME_DONE);
+        differ = std::memcmp(second.data(), solo_bytes.data(), size) == 0;
+        kdc_decoder_free(solo);
+    }
+    CHECK(differ);
+    kdc_decoder_free(d);
+}
+
+int main(int argc, char** argv) {
+    const char* test_data = argc > 1 ? argv[1] : ".";
+    lifetime_is_safe();
+    arguments_are_validated();
+    null_arguments_are_rejected();
+    frame_table_and_configure(test_data);
+    profile_roundtrip(test_data);
+    jpeg_planes_are_exposed(test_data);
+    sessions_are_independent(test_data);
+    read_repeats_terminal_status(test_data);
+    webp_error_keeps_padding(test_data);
+    cmyk_writes_nothing(test_data);
+    animated_premul_maps_unsupported(test_data);
+    reconfigure_redecodes(test_data);
+    if (failures) std::printf("kodec_api: %d failure(s)\n", failures);
+    else std::printf("kodec_api: OK\n");
+    return failures ? 1 : 0;
+}
