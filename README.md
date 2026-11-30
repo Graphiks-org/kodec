@@ -5,6 +5,7 @@
 [![Java](https://img.shields.io/badge/Java-25-red?logo=openjdk)](https://openjdk.org)
 [![CI/CD](https://img.shields.io/badge/CI%2FCD-GitHub%20Actions-blue?logo=github-actions)](https://github.com/Graphiks-org/kodec/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Contributing](https://img.shields.io/badge/Contributing-guide-purple)](CONTRIBUTING.md)
 [![Projet: Planning](https://img.shields.io/badge/Statut-Planning-blue)](https://github.com)
 
 ---
