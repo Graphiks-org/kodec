@@ -12,7 +12,10 @@ namespace {
  * leaf contains only trivial automatic objects, so neither a library
  * longjmp nor our callbacks cross a C++ destructor or escape this file.
  * A memory message maps to OutOfMemory (transient: the stream restarts);
- * anything else is a data error whose meaning the phase decides. */
+ * anything else is a data error whose meaning the phase decides. The
+ * error_fn/warning_fn/ignore_unknown policy block is the same as the
+ * engine's (png_backend.cpp, with its unknown_policy) — keep the copies
+ * identical. */
 void error_fn(png_structp p, png_const_charp message) {
     auto* status = static_cast<Status*>(png_get_error_ptr(p));
     if (status && message && std::strstr(message, "memory")) *status = Status::OutOfMemory;

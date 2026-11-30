@@ -542,31 +542,92 @@ static void png_info_arrives_at_first_idat(const char* test_data) {
  * orientation 6 in an eXIf chunk past IDAT — the streaming verdict, and
  * the end-of-stream verdict alike, expose orientation 1 (the Skia
  * reference behavior; the legacy whole-input scan exposed 6: this is the
- * contractual change ruled by D6). */
+ * contractual change ruled by D6).
+ * The late chunk must REALLY reach the decoder, so the feed is explicit,
+ * in three ranges: through the IDAT header (the info turns ready
+ * pre-EOF), then the ENTIRE remainder — IDAT payload, late eXIf, IEND —
+ * still before eof. The assertion after that second range is the
+ * load-bearing D6 pin: the orientation-6 chunk has then been pushed AND
+ * processed, and the verdict must not have moved (a whole-input scan
+ * over the pushed bytes would expose 6 there). eof settles the same
+ * verdict, and the control run — the whole file in one push — converges:
+ * the same info field by field and byte-identical pixels. */
 static void png_late_exif_is_ignored(const char* test_data) {
     const std::string path = std::string(test_data) + "/png-task5/late-exif.png";
     const std::vector<uint8_t> file = read_file(path.c_str());
     CHECK(!file.empty());
+    // Layout IHDR@sBIT@IDAT+eXIf+IEND: walk the chunks to the IDAT
+    // header (in the fixture [49, 57); the late eXIf sits at 90).
+    size_t idat = 8;
+    while (idat + 8 <= file.size()) {
+        const uint32_t length = uint32_t(file[idat]) << 24 | uint32_t(file[idat + 1]) << 16 |
+                                uint32_t(file[idat + 2]) << 8 | file[idat + 3];
+        if (std::memcmp(file.data() + idat + 4, "IDAT", 4) == 0) break;
+        idat += 12 + length;
+    }
+    CHECK(std::memcmp(file.data() + idat + 4, "IDAT", 4) == 0);
+    const size_t idat_header_end = idat + 8;
     kdc_decoder* d = kdc_decoder_new();
     CHECK(d != nullptr);
-    bool ready_before_eof = false;
+    // (a) Through the IDAT header: the info is ready, pre-EOF,
+    // orientation 1 (no pixel byte consumed yet).
+    CHECK(kdc_decoder_push(d, file.data(), idat_header_end) == KDC_NEED_INPUT);
     kdc_info probe{};
-    for (size_t offset = 0; offset < file.size(); offset += 3) {
-        const size_t n = file.size() - offset < 3 ? file.size() - offset : 3;
-        CHECK(kdc_decoder_push(d, file.data() + offset, n) == KDC_NEED_INPUT);
-        kdc_info now{};
-        if (kdc_decoder_info(d, &now) == KDC_INFO_READY) {
-            probe = now;
-            ready_before_eof = true;
-            break;
-        }
-    }
-    CHECK(ready_before_eof);
+    CHECK(kdc_decoder_info(d, &probe) == KDC_INFO_READY);
     CHECK(probe.orientation == 1);
+    // (b) The ENTIRE remainder, still before eof: the late orientation-6
+    // chunk has now been pushed AND processed, and the verdict must not
+    // have moved — a whole-input scan over the pushed bytes would say 6.
+    CHECK(kdc_decoder_push(d, file.data() + idat_header_end, file.size() - idat_header_end) ==
+          KDC_NEED_INPUT);
+    kdc_info after_late{};
+    CHECK(kdc_decoder_info(d, &after_late) == KDC_INFO_READY);
+    CHECK(after_late.orientation == 1);
+    CHECK(after_late.format == probe.format && after_late.width == probe.width &&
+          after_late.height == probe.height && after_late.has_alpha == probe.has_alpha &&
+          after_late.orientation == probe.orientation &&
+          after_late.profile_kind == probe.profile_kind &&
+          after_late.profile_size == probe.profile_size &&
+          after_late.frame_count == probe.frame_count &&
+          after_late.repetition == probe.repetition);
+    // eof settles the same verdict.
     kdc_decoder_eof(d);
     kdc_info info{};
     CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
     CHECK(info.orientation == 1);
+    const kdc_output base{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+    const size_t stride = static_cast<size_t>(info.width) * 4;
+    std::vector<uint8_t> pixels(stride * static_cast<size_t>(info.height), 0);
+    int32_t rows = 0;
+    CHECK(kdc_decoder_read(d, pixels.data(), pixels.size(), stride, info.height, &rows) ==
+          KDC_FRAME_DONE);
+    CHECK(rows == info.height);
+    kdc_decoder_free(d);
+    // Control: the whole file in one push converges on the pinned data —
+    // the same verdict field by field and byte-identical pixels.
+    kdc_decoder* w = kdc_decoder_new();
+    CHECK(w != nullptr);
+    CHECK(kdc_decoder_push(w, file.data(), file.size()) == KDC_NEED_INPUT);
+    kdc_decoder_eof(w);
+    kdc_info whole{};
+    CHECK(kdc_decoder_info(w, &whole) == KDC_INFO_READY);
+    CHECK(whole.format == info.format && whole.width == info.width &&
+          whole.height == info.height && whole.has_alpha == info.has_alpha &&
+          whole.orientation == info.orientation &&
+          whole.profile_kind == info.profile_kind &&
+          whole.profile_size == info.profile_size &&
+          whole.frame_count == info.frame_count &&
+          whole.repetition == info.repetition);
+    CHECK(whole.orientation == 1);
+    CHECK(kdc_decoder_configure(w, &base) == KDC_INFO_READY);
+    std::vector<uint8_t> whole_pixels(stride * static_cast<size_t>(whole.height), 0);
+    int32_t whole_rows = 0;
+    CHECK(kdc_decoder_read(w, whole_pixels.data(), whole_pixels.size(), stride, whole.height,
+                           &whole_rows) == KDC_FRAME_DONE);
+    CHECK(whole_rows == rows);
+    CHECK(whole_pixels == pixels);
+    kdc_decoder_free(w);
     // A pre-IDAT eXIf keeps driving the orientation.
     const std::vector<uint8_t> early = read_file((std::string(test_data) + "/png-task5/orientation.png").c_str());
     kdc_decoder* e = kdc_decoder_new();
@@ -577,7 +638,6 @@ static void png_late_exif_is_ignored(const char* test_data) {
     CHECK(kdc_decoder_info(e, &early_info) == KDC_INFO_READY);
     CHECK(early_info.orientation == 6);
     kdc_decoder_free(e);
-    kdc_decoder_free(d);
 }
 
 /* Truncation byte-parity: a truncated stream fed 1 byte at a time yields
