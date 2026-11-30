@@ -142,19 +142,35 @@ kodec::Status JpegHeaderStream::resume() {
 bool JpegHeaderStream::progress() {
     if (state_ == State::Ready || state_ == State::Failed) return state_ == State::Ready;
     if (state_ == State::Parsing) {
+        /* After a double allocation fault the owner is null (see below):
+         * the replacement is allocated BEFORE any resume, so resume() is
+         * never entered with a null or poisoned owner; a fresh owner runs
+         * jpeg_create_decompress on its first leaf, a clean restart over
+         * the rewound ring. */
+        if (owner_ == nullptr) {
+            try {
+                owner_ = new JpegHeaderOwner;
+            } catch (const std::bad_alloc&) {
+                status_ = kodec::Status::OutOfMemory;
+                return false;  // ring already rewound, state_ still Parsing
+            }
+        }
         const kodec::Status status = resume();
         if (status == kodec::Status::OutOfMemory) {
             /* Transient (libjpeg allocation failure longjmp'd out of the
              * header leaf): the parse state is undefined after the jump —
              * discard it wholesale and restart from byte 0 on the next
              * progress call. The replacement owner is allocated BEFORE the
-             * teardown, and if even that allocation fails the old owner is
-             * kept but never re-entered: the next call retries the
-             * allocation first. */
+             * teardown; if even that allocation fails, the poisoned owner
+             * is destroyed too (never re-entered) and left null, the ring
+             * is rewound, and the next call retries the allocation first. */
             JpegHeaderOwner* fresh = nullptr;
             try {
                 fresh = new JpegHeaderOwner;
             } catch (const std::bad_alloc&) {
+                delete owner_;   // destructor guards c.mem (jpeg_destroy)
+                owner_ = nullptr;
+                ring_.rewind();  // resume():138 already consumed the digested prefix
                 status_ = kodec::Status::OutOfMemory;
                 return false;
             }
