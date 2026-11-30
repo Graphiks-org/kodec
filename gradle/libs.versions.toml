@@ -7,9 +7,6 @@ maven-publish = "0.36.0"
 # Libraries
 kotlinx-io = "0.9.3"
 
-# API validation
-binary-compatibility-validator = "0.18.2"
-
 # Docs rendering
 dokka-mkdocs = "0.6.3"
 
@@ -20,4 +17,3 @@ kotlinx-io-core = { module = "org.jetbrains.kotlinx:kotlinx-io-core", version.re
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
 kotlin-dokka = { id = "org.jetbrains.dokka", version.ref = "dokka" }
 maven-publish = { id = "com.vanniktech.maven.publish", version.ref = "maven-publish" }
-kotlin-bcv = { id = "org.jetbrains.kotlinx.binary-compatibility-validator", version.ref = "binary-compatibility-validator" }

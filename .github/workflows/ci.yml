@@ -43,7 +43,7 @@ jobs:
       # Runs when neither the PR base nor the current branch is 'master'
       - name: Run JVM Fast-Track Tests
         if: steps.test-strategy.outputs.strategy == 'fast-track'
-        run: ./gradlew :kodec:jvmTest :kodec:apiCheck --no-daemon --stacktrace
+        run: ./gradlew :kodec:jvmTest :kodec:checkKotlinAbi --no-daemon --stacktrace
 
       # Step 3: Run Deep tests (all targets and checks)
       # Runs only for pushes to or pull requests targeting 'master'

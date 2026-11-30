@@ -1,8 +1,11 @@
+@file:OptIn(ExperimentalAbiValidation::class)
+
 package ygdrasil.conventions
+
+import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
 
 plugins {
     id("org.jetbrains.kotlin.multiplatform")
-    id("org.jetbrains.kotlinx.binary-compatibility-validator")
 }
 
 kotlin {
@@ -11,11 +14,13 @@ kotlin {
     jvm()
 
     explicitApi()
+
+    abiValidation()
 }
 
-// binary-compatibility-validator does not wire apiDump/apiCheck ordering; Gradle 9+ fails
+// KGP ABI validation does not wire updateKotlinAbi/checkKotlinAbi ordering; Gradle 9+ fails
 // with an implicit-dependency validation error when both are requested in one invocation
-// (e.g. `:kodec:apiDump :kodec:apiCheck`). Ordering them is the validator's own suggested fix.
-tasks.matching { it.name.endsWith("ApiCheck") }.configureEach {
-    mustRunAfter(tasks.matching { it.name.endsWith("ApiDump") })
+// (e.g. `:kodec:updateKotlinAbi :kodec:checkKotlinAbi`). Ordering them is Gradle's own suggested fix.
+tasks.matching { it.name == "checkKotlinAbi" }.configureEach {
+    mustRunAfter(tasks.matching { it.name == "updateKotlinAbi" })
 }
