@@ -1,0 +1,15 @@
+# Tiny truncated PNG signatures can look like CRLF text to Git; oracle inputs
+# must retain their exact wire bytes on checkout, including 0/1/7-byte files.
+test-data/png-task5/*.png binary
+test-data/png-task5/*.rgba binary
+# Capture oracles: exact bytes at checkout (the regression SHA-256s refer to
+# them).
+test-data/capture-2026-11/** binary
+# The capture README stays diffable despite the rule above; the blanket
+# -text rule below still overrides its end-of-line handling.
+test-data/capture-2026-11/README.md -binary
+# Test-data files are captured oracle data: the SHA-256 inventory
+# (inventory.sha256) must be valid on any checkout, so no file under
+# test-data may go through Git end-of-line normalization. Last rule wins,
+# so this line overrides every attribute above it.
+test-data/** -text

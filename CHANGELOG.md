@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Repository foundation: `:kodec` module (JVM, JDK 25, kotlinx-io as an API dependency), convention plugins, CI
+- Native core `libkodec`: C ABI `kodec.h` without JNI, corpus harness over 4,168 decode observations
 
 ### Removed
 - The template's app starter

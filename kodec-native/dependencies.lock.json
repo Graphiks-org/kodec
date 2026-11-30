@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "recipe_repository_revision": "157567afb1df11c097afa051866b85998602ced4",
+  "skia_upstream_revision": null,
+  "recipe_provenance_note": "Skia sources are vendored in the parent repository; no separate upstream Skia commit is recorded. Recipe hashes identify exact imported content.",
+  "imported_recipe_sha256": {
+    "third_party/libpng/BUILD.gn": "679e8ed77b88bafa087f90e2735748077ac8f845209962fe2fcac822621e9d35",
+    "third_party/libjpeg-turbo/BUILD.gn": "290672c8b233294affac75bee1405fb446031f12614ed875845a09dcfd8bffd3",
+    "third_party/libwebp/BUILD.gn": "10ade0a4ea86ad8a2b2543e3751f14de195e039aa10ad1d80b1b703e36ddda66",
+    "third_party/zlib/BUILD.gn": "7f8accc36d1f560553ad4eb0d0383816ee3b317830ff455c42d85ffe3f7e82b6",
+    "third_party/libpng/pnglibconf.h": "f79289063bb4f241ad2dc40e9cfaea478225566e96e2a8b4e1f93aec80dac041",
+    "third_party/zlib/zlib.gni": "87695bdd2bc6a83944b1575180828d2a0c32bfd74a74929cea573a7a343f2501"
+  },
+  "config_sha256": {
+    "config/pnglibconf.h": "8b580f90504170bcfe1c9f61054d97d78739e3b77f89e7319eef84af91c373c6",
+    "cmake/Dependencies.cmake": "1dc4c76e409a0c7f00fcc6de9b45fdd7b6e02dc5bea6416386df9121fe813853",
+    "CMakeLists.txt": "04a34a949981995f296cb0be0a03a8f03518a2cf671d6e8ad11030f9e4bec9dc",
+    "cmake/SourceManifest.cmake": "e546915bafdf3bc05c35b47e10999c3594ba5027939b1c2e77dc750df193bc04",
+    "config/exported_symbols.txt": "5e81fea131cb2157f9d639d04b414a0f16697184ebafb340fe927641a374aada",
+    "config/exported_symbols.map": "1084ba9b14f20605680b2583141106738d7fa8133080a7405b92e4d9c76e3c5b"
+  },
+  "source_config_sha256": {
+    "libpng/scripts/pnglibconf.h.prebuilt": "78647bc3f3af278f7a579b568e5d9ae536c4c7589c92cf30e295de2ea5787fd8",
+    "libjpeg-turbo/src/jconfig.h": "2093a35fa25a957ce8d1f66b65f0a8fe024450c58a3bfa3e83aeb87a0a2d56e6",
+    "libjpeg-turbo/src/jconfigint.h": "1f9c74a7eaf9919a3d6f371a848e285e73e8887d1e9a07304df8c2782fa519a7",
+    "zlib/chromeconf.h": "52d0220bf96954d07af195a953c46c4568bcf1f85dc196b0175892c44b37f314",
+    "zlib/zconf.h": "79405b41def1cef0f30fa068137aa44075cd4aeb83c8ecf5b3bebd11ef9f35b0"
+  },
+  "dependencies": [
+    {
+      "name": "libpng",
+      "url": "https://skia.googlesource.com/third_party/libpng.git",
+      "revision": "d5515b5b8be3901aac04e5bd8bd5c89f287bcd33"
+    },
+    {
+      "name": "libjpeg-turbo",
+      "url": "https://chromium.googlesource.com/chromium/deps/libjpeg_turbo.git",
+      "revision": "e14cbfaa85529d47f9f55b0f104a579c1061f9ad"
+    },
+    {
+      "name": "libwebp",
+      "url": "https://chromium.googlesource.com/webm/libwebp.git",
+      "revision": "845d5476a866141ba35ac133f856fa62f0b7445f"
+    },
+    {
+      "name": "zlib",
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/zlib",
+      "revision": "646b7f569718921d7d4b5b8e22572ff6c76f2596"
+    }
+  ]
+}

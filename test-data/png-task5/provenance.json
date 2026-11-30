@@ -1,0 +1,1509 @@
+{
+  "api": "original SkCodec/SkPngEncoder",
+  "commands": [
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/gray2.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/gray16.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/rgb16.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/rgba16.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/gray-trns.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/rgb-trns.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/palette-opaque.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/palette-trns-opaque.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/transparent.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/icc-original.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/icc-date.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/icc-opaque.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/orientation.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/orientation-be.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/orientation-malformed.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/suffix-actl.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/late-actl.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/suffix-icc.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/late-icc.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/suffix-exif.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/late-exif.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/suffix-all.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/suffix-on-icc.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/late-critical.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/late-critical-crc.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/early-critical.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/late-ihdr.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/embedded-suffixes.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/icc-malformed-zlib.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/icc-large-opaque.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/icc-after-plte.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/unrelated-short.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/unrelated-long.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/wrong-png-prefix.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/zero-width.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/zero-height.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/oversized-width.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/invalid-depth.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/oversized-chunk.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/invalid-deflate.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-0.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-1.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-2.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-3.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-4.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-5.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-6.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-7.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-8.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-9.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-12.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-16.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-29.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-33.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-37.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-41.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-42.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-43.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-44.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-45.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-46.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-47.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-48.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-49.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-50.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-51.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-52.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-53.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-54.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-55.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-56.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-57.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-58.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-59.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-60.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-61.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-62.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-63.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-64.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-65.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-66.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-67.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-68.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-69.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-70.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-71.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-72.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-73.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-74.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-75.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-76.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-77.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-78.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-79.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-80.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-81.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-82.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-83.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-84.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-85.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-86.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-87.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-88.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-89.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-90.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-91.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-92.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-93.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-94.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-98.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-102.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-106.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/truncate-110.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-41.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-42.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-43.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-44.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-45.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-46.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-47.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-48.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-49.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-50.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-51.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-52.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-53.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-54.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-55.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-56.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-57.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-58.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-59.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-60.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-61.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-62.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-63.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-64.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-65.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-66.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-67.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-68.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-69.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-70.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-71.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-72.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-73.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-74.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-75.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-76.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-77.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-78.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-79.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-80.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-81.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-82.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-83.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-84.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-85.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-86.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-87.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-88.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-89.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-90.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-91.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-92.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-93.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-94.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-95.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-96.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-97.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-98.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-99.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-100.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-101.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-102.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-103.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-104.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-105.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/interlace-truncate-106.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/header-crc.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "decode",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/ancillary-crc.png",
+      "3"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "encode",
+      "PNG",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/encode.rgba",
+      "3",
+      "2",
+      "15",
+      "RGBA",
+      "OPAQUE",
+      "untagged",
+      "100",
+      "420",
+      "0",
+      "248",
+      "6",
+      "0",
+      "100"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "encode",
+      "PNG",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/encode.rgba",
+      "3",
+      "2",
+      "15",
+      "RGBA",
+      "UNPREMUL",
+      "srgb",
+      "100",
+      "420",
+      "0",
+      "248",
+      "6",
+      "0",
+      "100"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "encode",
+      "PNG",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/encode.rgba",
+      "3",
+      "2",
+      "15",
+      "RGBA",
+      "UNPREMUL",
+      "untagged",
+      "100",
+      "420",
+      "0",
+      "0",
+      "6",
+      "0",
+      "100"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "encode",
+      "PNG",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/encode.rgba",
+      "3",
+      "2",
+      "15",
+      "RGBA",
+      "UNPREMUL",
+      "untagged",
+      "100",
+      "420",
+      "0",
+      "8",
+      "6",
+      "0",
+      "100"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "encode",
+      "PNG",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/encode.rgba",
+      "3",
+      "2",
+      "15",
+      "RGBA",
+      "UNPREMUL",
+      "untagged",
+      "100",
+      "420",
+      "0",
+      "16",
+      "6",
+      "0",
+      "100"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "encode",
+      "PNG",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/encode.rgba",
+      "3",
+      "2",
+      "15",
+      "RGBA",
+      "UNPREMUL",
+      "untagged",
+      "100",
+      "420",
+      "0",
+      "32",
+      "6",
+      "0",
+      "100"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "encode",
+      "PNG",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/encode.rgba",
+      "3",
+      "2",
+      "15",
+      "RGBA",
+      "UNPREMUL",
+      "untagged",
+      "100",
+      "420",
+      "0",
+      "64",
+      "6",
+      "0",
+      "100"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "encode",
+      "PNG",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/encode.rgba",
+      "3",
+      "2",
+      "15",
+      "RGBA",
+      "UNPREMUL",
+      "untagged",
+      "100",
+      "420",
+      "0",
+      "128",
+      "6",
+      "0",
+      "100"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "encode",
+      "PNG",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/encode.rgba",
+      "3",
+      "2",
+      "15",
+      "RGBA",
+      "UNPREMUL",
+      "untagged",
+      "100",
+      "420",
+      "0",
+      "24",
+      "6",
+      "0",
+      "100"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "encode",
+      "PNG",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/encode.rgba",
+      "3",
+      "2",
+      "15",
+      "RGBA",
+      "UNPREMUL",
+      "untagged",
+      "100",
+      "420",
+      "0",
+      "248",
+      "6",
+      "0",
+      "100"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "encode",
+      "PNG",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/encode.rgba",
+      "3",
+      "2",
+      "15",
+      "RGBA",
+      "UNPREMUL",
+      "untagged",
+      "100",
+      "420",
+      "0",
+      "248",
+      "0",
+      "0",
+      "100"
+    ],
+    [
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/build/oracle/task4-cpu-complete/codec-oracle",
+      "encode",
+      "PNG",
+      "/Users/chaos/.local/share/opencode/worktree/74e53e703f24cf5901366e4ae0fafade0685ed40/gentle-zebra/codec/test-data/png-task5/encode.rgba",
+      "3",
+      "2",
+      "15",
+      "RGBA",
+      "UNPREMUL",
+      "untagged",
+      "100",
+      "420",
+      "0",
+      "248",
+      "9",
+      "0",
+      "100"
+    ]
+  ],
+  "evidence_path": "../pixel-conversion/build-evidence.json.gz",
+  "evidence_sha256": "3827ba8cbd69504034d2d561ffd67a10aafb81544043b537e37af8c3ef2c6d1a",
+  "kotlin_sha256": "9ab8a49099e788571aa3a628cd2c3d5593813b6dc0ced0423379d0195d0cc669",
+  "note": "Existing verified Task4 consumer used unchanged. No original or candidate rebuild; no candidate observations accepted.",
+  "schema_version": 1,
+  "sha256": {
+    "ancillary-crc.png": "0751563f2588f4f3f7dcc188e2fefc20d2809375be50cbbd8a2bbd0d2f945820",
+    "early-critical.png": "e0ccddb7bd86a9c236941142505e8e45a59142bcb90e34c36756e00db2e416f0",
+    "embedded-suffixes.png": "0c46f471d6312887d36155d803d5a7c22c8389bdccd7b09998101e04ae6f694c",
+    "encode.rgba": "f81fe9bde33ac48550e7617c85bd691f657e3f031b629105eaa4737a93612aad",
+    "gray-trns.png": "a39341cce157f2c38ff0519df4e18fe26af47746f4771b5f96e6d7674cd4395f",
+    "gray16.png": "7f90c4410e00d238e7639a5b71db36c9b4a71cd54d51f4d534eccd7713dcfe35",
+    "gray2.png": "3c7b88578401d154957f54fdd1d9d96d211d7d8a26e6a74482cfcb139b292199",
+    "header-crc.png": "5a5e608541c6cc044c66f3a47c271e1675672eeadc3205387fc8cb7d5806743f",
+    "icc-after-plte.png": "718f0e09d6581e6fc03e67b07e47e4543d6aa09dc89a05e25c0c536501e195f5",
+    "icc-date.png": "219d807f6780fcf3d33e361b1afc467043d3894c2ec54f5760b1d479b36be2d8",
+    "icc-large-opaque.png": "0e13b0da68e66c3d6f50bb9b13fa22c95d60fc633db3e9bbaacf6891c7eb4edd",
+    "icc-malformed-zlib.png": "77896a71f401cbb7e8cc234d1da0bb8e8670f929dcbd514dbe4e2402fd8fea4f",
+    "icc-opaque.png": "26755806ad630e0fe5b093fadbb569ceca7dd8f91717045a031d1a138deccd9d",
+    "icc-original.png": "c4d82dc0fe5f82ec932f86c4ec37207c6beea33be28f6c9198d07548a06dcb44",
+    "interlace-truncate-100.png": "ccf0242ebed2e502a593c052dcc37d095d540ba4dac23c8db257f2ced629ed58",
+    "interlace-truncate-101.png": "34c894590ae4d756709040b711807d7827e8465a2d12b879f7fcb1d47f1fdb3e",
+    "interlace-truncate-102.png": "94ecfa9a40d6333496033b673420616370437b7521a5d60f2135eb74f5308cbc",
+    "interlace-truncate-103.png": "fec1d9a59b8d5ad0be08f641a6252fe7a323c60e372c97c141ce665e63e731f8",
+    "interlace-truncate-104.png": "4a1dcfed32a3d615f1f825a03368ecc64f1460307bc4b2994bd767771b29e3df",
+    "interlace-truncate-105.png": "1e61ed2c1bfd77680e0292eccbf55cdad1f36f8c4ab2b0b71a5d4c01bd61672d",
+    "interlace-truncate-106.png": "3d013c5999623610f71b50683a766aa1455a73e9d21e9c6fc2d57166624ebc2c",
+    "interlace-truncate-41.png": "d8f09dec837cc077cb26c1b50eb7d492834f6ba41badb42605fdc7c8359b4d2e",
+    "interlace-truncate-42.png": "77cecbb509c3acbea2174270267a886b9575493007c2d04ae07cf40f3f6cfb70",
+    "interlace-truncate-43.png": "3f07d65213eea3eed006b1615d654ba6d6915f54164a6f7aaff7ba8dfbd8e32d",
+    "interlace-truncate-44.png": "1f0ed7f986e26a086b14036d9845038dd76f694892b14194e800372dde9c1bf2",
+    "interlace-truncate-45.png": "fc9702589c45ef9812e213fb713f1eb5b78d5c060437031f4368cb397316141d",
+    "interlace-truncate-46.png": "d7e94f2f91f46352d530a6962d6d39f2fd6da17b46dce498d2ec36c5fbb09397",
+    "interlace-truncate-47.png": "8d9f97779ea79856d9947a382083b0c3a0897f6273355e1614b79428ec547f2c",
+    "interlace-truncate-48.png": "46c80640940da2c9460257d2adb80f77f86155dc8f13bf46eebc9240e70912c9",
+    "interlace-truncate-49.png": "bf2e65ddfa4b4628cb62da87530c6d3455b538b972c9d726477b2b38f88dbb0f",
+    "interlace-truncate-50.png": "e4f78ac790f49d980d5a963f92da469eeed41dc1741546f06c0c807de5c5064b",
+    "interlace-truncate-51.png": "676f26d8681778825160f40fc0d7b7728a59b1eaecc77ad797097bbd732def73",
+    "interlace-truncate-52.png": "38949d78f2a8ca02e67e0b549545d6c6c753255e4cb0870a87cd024bfb3eb60c",
+    "interlace-truncate-53.png": "ea8381ed9c246f87879089c42418fbb153cc40f2be5db8f69c2367a549164f30",
+    "interlace-truncate-54.png": "a82fc38ac70e9d2165286696e7e4f75a071089236a8d3aee7be84c930b83423e",
+    "interlace-truncate-55.png": "94ba6cd163095f43d4da2fd7fa84bfdd6dc07e6eba9bad2b8e6b07760179145e",
+    "interlace-truncate-56.png": "1bdf9f7b4fe032b436f8296497759e2ced805dfd5de0cbef48954ff9dbfb7fb8",
+    "interlace-truncate-57.png": "491ca4139b4013bd5fa9fbf8b77d6adb7756881bf4884775eca4133ef6544c4f",
+    "interlace-truncate-58.png": "36d693638b7363dc5adcf1dc28aa7d9ec8901ea693fbef0f9a5a8ef7f4d974a6",
+    "interlace-truncate-59.png": "b982adc209b9dfb58f68a2791cdfa58e535984a062518972cf2d0116593c8173",
+    "interlace-truncate-60.png": "1eac476ade09391013634be129f61838360deb974cb80d5947481cff5cc73884",
+    "interlace-truncate-61.png": "6313d55113090812aa853d6657befa13b5d6268072c3f177e82d9434e635dca9",
+    "interlace-truncate-62.png": "964e8cebd5658ee22de821fbd1317d34d069b7388dba07da2cbf89413a62939c",
+    "interlace-truncate-63.png": "743e9aa43eb5262f3355a726b8c9726427fe776f342046b57f743ed3554da7fe",
+    "interlace-truncate-64.png": "4dc877ba6e99bf59cded8a1cc397fd64bb83219f0cf0ee05f443747697e302c7",
+    "interlace-truncate-65.png": "4c67384194271daac45649d3c20c6fb606744538c76f96836cf9bd790d927221",
+    "interlace-truncate-66.png": "1a366e0ffc97fdf99d0c904e9ea2d650c48343a336fe140b49570171e8068153",
+    "interlace-truncate-67.png": "f7a15f2d557ff3f926c8e8eb9dd20b530c32bd2d7c7b28e3dfe926c370418449",
+    "interlace-truncate-68.png": "a95ca08a3c87e37c6addac75a1bd3c44fb2da11e65e5f6697b1e19f6f4db28d4",
+    "interlace-truncate-69.png": "726752e964244541867cb6430dc956165ac7a75d6d2a42e99bda90f5216bd474",
+    "interlace-truncate-70.png": "8fac09eec61ff0e3ef114a3b730d257acf958d7bf926301973d2227843ab0eb5",
+    "interlace-truncate-71.png": "f49f6a203ba8a9b402c4465de1a36db08fd6a036b96aa1e0f3c15728f5de6a0e",
+    "interlace-truncate-72.png": "aecb3242539d398f431ee345929cc817de4da27829778fc9bf067401c462b442",
+    "interlace-truncate-73.png": "413a15d3c60ed3a6da0117adb8b8ce569b6dc68b63b0341bc58372897d648427",
+    "interlace-truncate-74.png": "8119915f6c19cca4b2884e7528693e88ddfbb2f2d35ecabb0d29afc61b009d31",
+    "interlace-truncate-75.png": "483571a37506e7392b7a6a5508e4c94f1494e461ce4143e2da96f5da3da68ee9",
+    "interlace-truncate-76.png": "7733014198e52819729c82570444f7c8913379d3bd8438a5a7e3fa1d0555a2c3",
+    "interlace-truncate-77.png": "f8e5daa1ccd78fcef6044f62331bfa9dc53d0a38b2ed10a1ceabbc0cf8aa8bf5",
+    "interlace-truncate-78.png": "e6a42d33ee9b965f5a94bb7f07f784450b7593b090d4db019fc5026d7fe429a7",
+    "interlace-truncate-79.png": "5dae221bd389f5538d2c2e137808e95a5105a3192a3d42526ba980b927cbf0b0",
+    "interlace-truncate-80.png": "ed0e903c4ec9aaaf7c9020d221a1124075e755e35c6e4c30ad9a88977b25bfb0",
+    "interlace-truncate-81.png": "e41d497b5862b3e42bf47c62fffb86572d908e03ffa022e3013f7fe2104c76c5",
+    "interlace-truncate-82.png": "4c21e8190f4b5e50c25697001f1334976198339bdddcbe934a5c9d2df7767396",
+    "interlace-truncate-83.png": "723a0ff8264b2160f6041f0ee8da3761417ad01c46d4a4b38c51f9410bdc3976",
+    "interlace-truncate-84.png": "6739567dae374d4f04c977d89dc36be8ff13d6412c5405924c76c115b18a04ef",
+    "interlace-truncate-85.png": "b17e93b725d0dc89da5dc33c35ec30a1b7353225ed5c87e8ac88009a7729f39d",
+    "interlace-truncate-86.png": "79fd423eb4b47b1b61f1abf605e60e4e4987806c79d3a49f1885c825273ee6c3",
+    "interlace-truncate-87.png": "c3ccac154093116f322831701a0cea61c033cc79ace8a7a05679fb76198caf18",
+    "interlace-truncate-88.png": "f91efbe3bf4723e9b508e530ff46a8752f9c797f5604b2e567fba90503253fb4",
+    "interlace-truncate-89.png": "94e53c250b10487c57dff65fcce6bc6ddfc194d782f73b5cf6c7615ecac7f46a",
+    "interlace-truncate-90.png": "7fbc2cf4c3c078973c9dbe5542da55ec5e7e84be8dd85d3b1fe9d5a311a99cc6",
+    "interlace-truncate-91.png": "7b66757a0b2e39f295b9138154f9731567922a8be06b95069cd4d57824872a6a",
+    "interlace-truncate-92.png": "a064d048151be29927ba1e74cf8d90cfcbbe1de79db022afedb8ca86e1a5c092",
+    "interlace-truncate-93.png": "e0ed76de539ddcc0dd861c009ba91a56f7e2d1dedf840c0ca3ab24e3555b9b8f",
+    "interlace-truncate-94.png": "0f6740cbe90e78e95e0a355978182c5bd608f6fd33f4a71f49bad8ae7b0f14d0",
+    "interlace-truncate-95.png": "0781cca91386e1833f041cd6cec08d0e357d49722e1b43b2983f07bcf9a5282b",
+    "interlace-truncate-96.png": "08b17fa2213cc037c5a5385363da5bbc00ed5e3f460787bf2b9cedcb25813fb9",
+    "interlace-truncate-97.png": "6c802a1f05e54fcfefc0cb19a3d486d731ad9625bff01f671008c69c75c18b70",
+    "interlace-truncate-98.png": "b72907a5a3760a5ab55a59898f50056ecdcc1fee6f10a10cba4f1cd95efc938c",
+    "interlace-truncate-99.png": "2294c145c9f1f01c87bed4803623eb8eb3443a479d8e89b5ee9c7e13307b09c8",
+    "invalid-deflate.png": "258a256ac71128020c649fdfc5628cb1286667a97b50a5924204f550d26bbcde",
+    "invalid-depth.png": "abb28e96f0ed4364fcf674f5c0f14a8bea879fdb14d1e6cc466b01264ffbcf4c",
+    "late-actl.png": "6262f5bd8b9f959a1f1b3faa8bac8ffd4f7bf6c382c9b091c849e49137ebae1e",
+    "late-critical-crc.png": "4bb439cbfefc8688684fee61b5c19b1c76ad17afb6f91e8d3fb67bbba28c01ce",
+    "late-critical.png": "b313a6515195d844a8bb998ce3085b40af460bbc04ddddaca183d7065b855b0c",
+    "late-exif.png": "50c7acac6ff27ccd3a9c48b16230fe7b9ee198cfc662bd5bf9af3c33393f3897",
+    "late-icc.png": "1a48602bd37eb5bd2972628583217f6af60ef59a9e0ae1a84366f3bc6c1cd350",
+    "late-ihdr.png": "0a19a4ae0b51de1312dcff50bb8c1536b230b3843ee1b0d2207dbe216b46b6a7",
+    "orientation-be.png": "5046d873f5f53ae1589f5ebbe0898abaa5d9fbb60b0a2e5aa316c25ef7fc4729",
+    "orientation-malformed.png": "3718aa1397c52a06c9d6839fccdf710c8a5bb9971a00ada390dc8624631a8e2b",
+    "orientation.png": "31cefc7602b1d6ef6b8af2f24265c98c5b7700ebc27f8f637b8623f7e0efb70b",
+    "oversized-chunk.png": "0edbe9634f92c9e88224b0815a218f93930dbf159f1b7e1a3ce1e8b002fd5cc1",
+    "oversized-width.png": "9c025214bd199e3a88ee7fe31dbbd614a6a02a81eb9a2997843685005c97c2cb",
+    "palette-opaque.png": "21c1347a73b853860f20b9485b4fd05366d36f7d4a98e5f8b608de7e6911c13c",
+    "palette-trns-opaque.png": "86ea2bb736c354ce885341a7dd6af3082f8487cb01321f7fbbbf3847bf902f5f",
+    "results.json": "af8254658efef4588fae976045ac14f9863af6f54ed0d532a34a9295804b22fe",
+    "rgb-trns.png": "9bf3d6c735ef29eb3e668346dd798868687635995ecb572fc163e4e95d32acf8",
+    "rgb16.png": "3a67e3c976511e1a78f85d0c68de8cb705759da3c467bae14b9af646cddacd0a",
+    "rgba16.png": "aabfc9bb993a1c486162bdfcfb5fba4704e9d415a414a6bba3b144022abdc2d2",
+    "suffix-actl.png": "8768f1f2e2fc28bdb8bad3a7c5d2f8158fc9f959a2c9de5c6bc503777686cd1e",
+    "suffix-all.png": "5f33b400f54c5834b4f4b80f1a3f4363a77c8f5fce89ef084b6431b28872d5aa",
+    "suffix-exif.png": "7ee2f2786ae508327f0b4903ea10bce4daa4857cb57236d4f1fa14a7766bbbfd",
+    "suffix-icc.png": "99b0caf93a7f7bedbd77819714d9b75115936bf08b994bcb706463262d08d909",
+    "suffix-on-icc.png": "f51cf83527f99e8df64e3eea63db6497e42864ae46098e4a1ebdf40b5011d500",
+    "transparent.png": "886722e4a70f00f46605bd0fdb0365a75451960fbbb6622d4cd6e8d4c6b2bd37",
+    "truncate-0.png": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "truncate-1.png": "e9b0c031f0493d3fd6b0b668260c79e7efe734bfd4b4115f9d82bc3be609c294",
+    "truncate-102.png": "58d64fa79bcffa1383d460946dcd49db862207e54d9ac63e2fedfac969b397a4",
+    "truncate-106.png": "02b5c4818f3debe85c11b6991caa57dbe63c164bbfc43c9f5fdd03b3505e6f9a",
+    "truncate-110.png": "46ce730d4e8aaceb6be2be5ec39589e38c72f7d3d2bbaeb026f686df1301836a",
+    "truncate-12.png": "218ad85a233eff829618a6865ab681222b734c62d35a32b3eabd5c37d8945f86",
+    "truncate-16.png": "02a3e298f1533f62558c58e4c70edcab9af5a50d62d925fd5390942020fb0fb8",
+    "truncate-2.png": "ceb31d4697a6ea6c5b1f1c11d5e80712847b7d989d9b337eaaa24eea470708a2",
+    "truncate-29.png": "ede83cd006d4f2a19c2aa45efccf0b04222c764fd65e4267125b1b09cb1263c8",
+    "truncate-3.png": "449ba17f2a44989a58050282f82fec8663b84f57a6a443d3750033a0c02f8be9",
+    "truncate-33.png": "ddc89000bdb763f79e0d98169d0f5c290ae83787695944e3d366d48f984533d1",
+    "truncate-37.png": "9c642067e7cffae7aed7f6a247d4ef0538d963db303f3b99e9f0a1edd41e458b",
+    "truncate-4.png": "0f4636c78f65d3639ece5a064b5ae753e3408614a14fb18ab4d7540d2c248543",
+    "truncate-41.png": "41c0d2058fe26cbb38ecf8604b54f640a77832d9a5b80b3f23326632973734e5",
+    "truncate-42.png": "f95ceb89e9ebfec73f3cd91d41553e5ae27e3a8360e90e41601f83ab694988c3",
+    "truncate-43.png": "5b6fe92ec6fa029c166e265ddf621e2429896827c299431bff6853de9dd26410",
+    "truncate-44.png": "396d28a692effa535efca90be0065d55675161db6cc748d4f4093dfb3843fd19",
+    "truncate-45.png": "9cc3546dcf21ffa13fab152e9dad068295d9b3d67d29ba8e0e062b7c73c0a17a",
+    "truncate-46.png": "bc781bc46564338c253f02829e3ce44abbb1c64dc492ca22457d4b6678558dc3",
+    "truncate-47.png": "6ac217faaf066aba9b591bd19bd9800fd70a2c5ff9d1610a879af42dc8b7dac0",
+    "truncate-48.png": "d53c595ac05140c840158b15c2d1d00de7f9253308670ff7ad6e320847be2594",
+    "truncate-49.png": "509af28e73c261be2749f381f83758f4aa41adb5c5937e2370e02edbd3be28ec",
+    "truncate-5.png": "a8eb710131695aa6b6463346898b51a4d751c1f5771f367f55a0bb52dd9a7e32",
+    "truncate-50.png": "6a4a836b276eb6bdb71124426cfeba2394bd23a91214acd4e5032dfe8ff99dc5",
+    "truncate-51.png": "c0cf45360e0a68f7f3011676a2983c96570bbcf058617b8c0a437b0223bcde87",
+    "truncate-52.png": "f4bae2ed898454075e6961e52bf8827456ed92526bbb7345960e40097d61df5e",
+    "truncate-53.png": "a92b62d64cb507732d59dd32acae20e4f786393513305449e9f1cf6bd333947e",
+    "truncate-54.png": "8e8558e9822a3a7e3b41c85daee4597d6cb910c55ce25daed7a7a543bd0a5048",
+    "truncate-55.png": "10089a55c3825a443c844a74b6ea28a9490f9c11870f87ddb4c8add61d19780b",
+    "truncate-56.png": "c4e83d95f15f905c8caa0695115d5d0f0a496a48a7d046001125b7703e9e2ff3",
+    "truncate-57.png": "3455b6b6d609a5004839c7809686eb54123e3488268480ffcdedc22cac686286",
+    "truncate-58.png": "edb8a8e549690074e0640c245772dbd85d2cd621b8bf4d8abaa879f633b44a28",
+    "truncate-59.png": "5d8cd36f433cece09bd7769d012bd35ed573cbe7cbe6a5804c039683dd7a9833",
+    "truncate-6.png": "823ceb99fcef5252333ede1b2202341c3b287b6d47571963e6b0ddf393a24f82",
+    "truncate-60.png": "f185902ddd73ab37ca8d8d65f4266442722e018021f1294e8f509d17f1deb6ad",
+    "truncate-61.png": "38f8ac7586e9d0015ee01212a616fe909f6afac91397d7a9db205c269b22386a",
+    "truncate-62.png": "83c4a3385ba980954774190a3ad18e24325fdda286568fcaf9207d7e946e6d7e",
+    "truncate-63.png": "9ac654d3bc48254ecbbdf192b39d396161f8010e0b8e9e3bd3e7b9928c135fec",
+    "truncate-64.png": "9116c1cdb78421d57c5cf076aa61864cf9e5219d28858b830a44324e197c566b",
+    "truncate-65.png": "06fbda8ded08a23191fadb27e9735d67fc916b4c9c6467e163759531a167dc9f",
+    "truncate-66.png": "d4a71f822e26f92ea8c03e2bf86ea7862b386d8ce9730fcaed18e9c823400f22",
+    "truncate-67.png": "d838647b2c3297303d9616e5180d6145cc80803458b9e5c27b1e17d967d2e39b",
+    "truncate-68.png": "46ec2e5882655a390bdcedc30e7ef2027ab63e61d2ef8f2d4427e68b5b753f88",
+    "truncate-69.png": "cb20c869c75de48b6a6ed0c9bec0e2c8be95aa229dbfb0ebd16cba4b1a2ce468",
+    "truncate-7.png": "214246cd551e66de7b92c04e55355d0b3751adc15ee8ecc4066e0e9a7c9d3599",
+    "truncate-70.png": "86311f8f2fbf4e262e70f809a690f815d7cb59aa31acc5602590f0227ab8940a",
+    "truncate-71.png": "7c32f444d4b5485bbd25888db1df06042a2948c55dec2cff9ba48fb068c57d9b",
+    "truncate-72.png": "3c9f19f24fc9e9e94f579a6908e0d7843b702b7320a1f5661336f5e3ea170006",
+    "truncate-73.png": "62ac353841bb89f2fe679c6d826512ac7ebbf6aea28dabc5df5e685e6cd0b0c9",
+    "truncate-74.png": "a2b0c2f345e6296288520132d978a3f3a296cc6556666b85e23183a2ffbfd6ee",
+    "truncate-75.png": "48d94e09f69707a22964a983236c218bf9c8ba97ec5ccd25ad4e0b119d88e198",
+    "truncate-76.png": "3a985f998c7f42d43adc83dd4271df9a2e5b25abf9746206aebbb56d68414d00",
+    "truncate-77.png": "36dba39ccaa8f708d345b88cd19c382b1f416f672fa3bdd3a81e2ea8ca2a2c49",
+    "truncate-78.png": "56c878407a49cc00d887e120b54e7f23d32a25aa742346929ab07028b518e98c",
+    "truncate-79.png": "5ecd207ac89cfa6c41d2860adac0ba7cf93600cb9d6774a7a2aaf9df8db5f451",
+    "truncate-8.png": "4c4b6a3be1314ab86138bef4314dde022e600960d8689a2c8f8631802d20dab6",
+    "truncate-80.png": "be163584671b681f9f8f94323203ed9b146fe89191db5665dd0e8212d2cd708e",
+    "truncate-81.png": "64298d1187be553ef1ae6b1f6f515dc873ba66997d7e7b4896f4a0a4175b5ce3",
+    "truncate-82.png": "4a5b1e7ab62a746e816c2cef0ded3e26a5f0b1e4fee298fda00da91014ff57b8",
+    "truncate-83.png": "ec7c0b6ba93e724e588f6d19188026b3d63fdb2fb8d9c08db517a8c9fb0d7a0f",
+    "truncate-84.png": "aaaabfc4f4af7584201b975a59c77b637a74ac3db9c39124ff3fb4ca81588d82",
+    "truncate-85.png": "4e07eca06324b61062d52bdcc98bae9a4483e00e96ca8978224f8b38f40bd4e0",
+    "truncate-86.png": "2628d003002d32fbf88b4d3545bf8564ebcbfb767cac2152afb78d957c602604",
+    "truncate-87.png": "284e115ca2589fdf17e581a9c1baa564e544f678923a3534e73314232fc1e1f3",
+    "truncate-88.png": "0ba6da58516cb9da8832e169226027cc476759659b29021edf0326d1f5108be2",
+    "truncate-89.png": "b9d4e826ee41a926d9ff05c463b978103f220bb054ac664581d616db41a5cd71",
+    "truncate-9.png": "843ac23b1736b4487ec81cf7c07ddd9bb46ae5b7818c2c3843d99d62fa75f3c9",
+    "truncate-90.png": "1182ff2729b375937d39e54b1c288b7574eacb592713b89087c658f20ba26dc3",
+    "truncate-91.png": "541a4e209e1e1883cbdff1e61e9a8d6846d8feceec65e302e01387bf4d322067",
+    "truncate-92.png": "7e10f3d73445e943f4a7e3d5b8f2e13f9ecc9150c7f89f4b8a454bacd0d5ea77",
+    "truncate-93.png": "a4f37f67203e52893a961779cdfb7a3dc708cbb481134ca7a1b02a4887971cd0",
+    "truncate-94.png": "c70638776ea20a86bbd7b4c82063e1ae82c99d00669b9ba4ddc6bb6c8439fe2d",
+    "truncate-98.png": "04e0859c78ef7129968a2022e8218bd8fd41637f37d409d7de5d0bdebcb1e0ae",
+    "unrelated-long.png": "df26f4e5cee77569fb13c285ebcb05f10e12ae34810e69fd08923f07c2c0088e",
+    "unrelated-short.png": "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
+    "wrong-png-prefix.png": "182ea86f62a296a88e9b3dd3166f1c2b8ce27e06553df6aebd06cbf0e04f270b",
+    "zero-height.png": "a727a970e6a053c074bab139494e892eb93f6f3d63a1f5dde2b04ae37fe32644",
+    "zero-width.png": "515c86a352cef57db75b17a2381ce600990d99f9c7618f2470f399d15b60ebdb"
+  }
+}

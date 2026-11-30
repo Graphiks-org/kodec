@@ -1,0 +1,156 @@
+cmake_minimum_required(VERSION 3.24)
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Match original Skia desktop deployment" FORCE)
+    endif()
+    if(NOT CMAKE_OSX_SYSROOT)
+        execute_process(COMMAND xcrun --show-sdk-path OUTPUT_VARIABLE codec_sdk OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+        set(CMAKE_OSX_SYSROOT "${codec_sdk}" CACHE PATH "Explicit desktop SDK" FORCE)
+    endif()
+endif()
+project(kodec LANGUAGES C CXX)
+
+find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(KODEC_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+if(KODEC_SANITIZERS)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        message(FATAL_ERROR "Codec sanitizers require Clang or GCC")
+    endif()
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
+set(KODEC_MODULE "${CMAKE_CURRENT_SOURCE_DIR}")
+set(CODEC_DEPS "${KODEC_MODULE}/build/deps")
+set(KODEC_TEST_DATA "${KODEC_MODULE}/../test-data")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${KODEC_MODULE}/dependencies.lock.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/kodec.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/codec_backend.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/codec_backend.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/png_backend.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/jpeg_backend.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/webp_backend.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/kodec_api.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/config/pnglibconf.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols.map")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${KODEC_MODULE}/tools/prepare_native.py"
+    RESULT_VARIABLE verification)
+if(NOT verification EQUAL 0)
+    message(FATAL_ERROR "Locked dependencies/configurations are missing or modified; run prepareNative explicitly")
+endif()
+# Verify even when invoking cmake --build directly on an existing build tree.
+add_custom_target(verify_codec_dependencies
+    COMMAND "${Python3_EXECUTABLE}" "${KODEC_MODULE}/tools/prepare_native.py"
+    VERBATIM)
+
+include(cmake/SourceManifest.cmake)
+include(cmake/Dependencies.cmake)
+
+add_library(kodec_backend STATIC src/codec_backend.cpp src/png_backend.cpp src/jpeg_backend.cpp src/webp_backend.cpp)
+target_include_directories(kodec_backend PUBLIC include)
+target_link_libraries(kodec_backend PUBLIC codec_png codec_jpeg codec_webp)
+add_dependencies(kodec_backend verify_codec_dependencies)
+
+add_library(kodec SHARED src/kodec_api.cpp)
+target_include_directories(kodec PUBLIC include)
+target_link_libraries(kodec PRIVATE kodec_backend)
+# Export allowlist: only the twelve kodec entry points leave the binary. Upstream
+# libpng/libjpeg/libwebp/zlib symbols stay hidden so they cannot interpose
+# when the library is loaded next to Skia's own codec builds (binding use).
+set(KODEC_EXPORTS "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols.txt")
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_link_options(kodec PRIVATE "-Wl,-exported_symbols_list,${KODEC_EXPORTS}")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols.map"
+        "${CMAKE_CURRENT_BINARY_DIR}/exported_symbols.map" COPYONLY)
+    target_link_options(kodec PRIVATE "-Wl,--version-script,${CMAKE_CURRENT_BINARY_DIR}/exported_symbols.map")
+endif()
+
+enable_testing()
+add_executable(kodec_api_test tests/kodec_api_test.cpp)
+target_link_libraries(kodec_api_test PRIVATE kodec)
+add_test(NAME kodec_api COMMAND kodec_api_test "${KODEC_TEST_DATA}")
+add_executable(malformed_input_test tests/malformed_input_test.cpp)
+target_link_libraries(malformed_input_test PRIVATE kodec_backend)
+add_test(NAME malformed_input COMMAND malformed_input_test "${KODEC_TEST_DATA}/images")
+set_tests_properties(kodec_api malformed_input PROPERTIES TIMEOUT 120)
+
+add_executable(corpus_decode_test tests/corpus_decode_test.cpp)
+target_link_libraries(corpus_decode_test PRIVATE kodec)
+add_test(NAME corpus_extract COMMAND "${Python3_EXECUTABLE}" "${KODEC_MODULE}/tools/extract_corpus.py"
+    --test-data "${KODEC_TEST_DATA}" --out "${CMAKE_BINARY_DIR}/corpus")
+add_test(NAME corpus_decode COMMAND corpus_decode_test "${CMAKE_BINARY_DIR}/corpus" "${KODEC_TEST_DATA}")
+set_tests_properties(corpus_extract PROPERTIES FIXTURES_SETUP CORPUS)
+set_tests_properties(corpus_decode PROPERTIES FIXTURES_REQUIRED CORPUS TIMEOUT 600)
+
+# Record actual source lists/hashes and flags, rather than upstream defaults.
+function(json_array output)
+    set(items "")
+    foreach(item IN LISTS ARGN)
+        string(REPLACE "\\" "\\\\" item "${item}")
+        string(REPLACE "\"" "\\\"" item "${item}")
+        list(APPEND items "\"${item}\"")
+    endforeach()
+    list(JOIN items "," joined)
+    set(${output} "[${joined}]" PARENT_SCOPE)
+endfunction()
+
+file(READ "${KODEC_MODULE}/dependencies.lock.json" dependency_lock)
+set(manifest "{\n\"dependencies\":${dependency_lock},\n")
+string(TOUPPER "${CMAKE_BUILD_TYPE}" configuration)
+json_array(c_flags "${CMAKE_C_FLAGS}" "${CMAKE_C_FLAGS_${configuration}}")
+json_array(cxx_flags "${CMAKE_CXX_FLAGS}" "${CMAKE_CXX_FLAGS_${configuration}}")
+json_array(link_flags "${CMAKE_EXE_LINKER_FLAGS}" "${CMAKE_EXE_LINKER_FLAGS_${configuration}}")
+string(APPEND manifest "\"c_flags\":${c_flags},\"cxx_flags\":${cxx_flags},\"link_flags\":${link_flags},\n")
+string(APPEND manifest "\"compile_commands_file\":\"compile_commands.json\",\n")
+string(APPEND manifest "\"link_command_file\":\"CMakeFiles/kodec.dir/link.txt\",\n")
+string(APPEND manifest "\"architecture\":\"${CMAKE_SYSTEM_PROCESSOR}\",\"system\":\"${CMAKE_SYSTEM_NAME}\",\n")
+string(APPEND manifest "\"c_compiler\":\"${CMAKE_C_COMPILER}\",\"c_compiler_version\":\"${CMAKE_C_COMPILER_VERSION}\",\n")
+string(APPEND manifest "\"cxx_compiler\":\"${CMAKE_CXX_COMPILER}\",\"cxx_compiler_version\":\"${CMAKE_CXX_COMPILER_VERSION}\",\n")
+string(APPEND manifest "\"build_type\":\"${CMAKE_BUILD_TYPE}\",\"sanitizers\":\"${KODEC_SANITIZERS}\",\n")
+string(APPEND manifest "\"pic\":true,\"visibility\":\"hidden\",\"cxx_standard\":17,\n\"targets\":[")
+set(separator "")
+foreach(target IN ITEMS codec_zlib codec_png codec_jpeg16 codec_jpeg12 codec_jpeg codec_webp_sse41 codec_webp kodec_backend kodec)
+    get_target_property(sources ${target} SOURCES)
+    get_target_property(definitions ${target} COMPILE_DEFINITIONS)
+    get_target_property(options ${target} COMPILE_OPTIONS)
+    if(NOT definitions)
+        set(definitions "")
+    endif()
+    if(NOT options)
+        set(options "")
+    endif()
+    json_array(definitions_json ${definitions})
+    json_array(options_json ${options})
+    string(APPEND manifest "${separator}{\"name\":\"${target}\",\"definitions\":${definitions_json},\"options\":${options_json},\"sources\":[")
+    set(source_separator "")
+    foreach(source IN LISTS sources)
+        if(NOT IS_ABSOLUTE "${source}")
+            set(source "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+        endif()
+        file(SHA256 "${source}" hash)
+        file(RELATIVE_PATH relative "${KODEC_MODULE}" "${source}")
+        get_source_file_property(source_options "${source}" COMPILE_OPTIONS)
+        if(NOT source_options)
+            set(source_options "")
+        endif()
+        json_array(source_options_json ${source_options})
+        string(APPEND manifest "${source_separator}{\"path\":\"${relative}\",\"sha256\":\"${hash}\",\"options\":${source_options_json}}")
+        set(source_separator ",")
+    endforeach()
+    string(APPEND manifest "]}")
+    set(separator ",")
+endforeach()
+string(APPEND manifest "]}\n")
+file(WRITE "${CMAKE_BINARY_DIR}/build-manifest.json" "${manifest}")

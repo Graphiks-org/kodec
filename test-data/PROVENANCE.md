@@ -1,0 +1,68 @@
+# Test corpus provenance
+
+This directory is an as-is import of the test corpus of the predecessor
+repository. These are regression oracles: they freeze measured outputs and
+are not regenerated here; any observed difference is a matter for
+investigation.
+
+## Origin
+
+- Source: the predecessor image-codec module of the Skia-harness working repository (private, not publicly accessible).
+- Original path: `codec/test-data`
+- Original branch at import time: `codex/graphite-kotlin-aa-step-5`
+
+The source repository is private; the commit identifiers below are opaque traceability anchors, not public references.
+
+## Relevant history (in the origin repository)
+
+- Last commit touching `codec/test-data` before the capture:
+  `f8072865fd3cf358525d47cafe50db0648f26867` (one line of
+  `audit-manifest.json`). Last commit touching the `codec/` module before
+  the capture: `d82021bf193280eacb7939a3c69f42be42bc7373`; the
+  `codec/test-data` tree stays identical
+  (`d7cf5dc57e040f65fb84174ad87ae75bbe22626b`) up to the capture's parent.
+- Capture of the oracles (task 1):
+  `3b35c884c2dbca8d95268c372225191802bb22c6` — "test(codec): capture the
+  GIF, animated WebP, BMP, ICO and YUV-plane oracles before kodec". The
+  capture README (`capture-2026-11/README.md`) itself records the module
+  commit at capture time: `cbc3b079ad1d2ad4eae159ca99f26f7d090106a2`.
+- Post-capture fixes, limited to the capture README:
+  `3a9764d0e91475755701bf0a9ab9fd8c2efe0930` then
+  `98cc141941febb76ec69dfea75c0451a27ec0517`. Between the capture and the
+  import, no corpus data byte changed.
+- HEAD of the origin repository at import time (verified at copy):
+  `e3e8808a77bb2d0bbf59a7e87fce96124e714415`.
+
+## Content
+
+- common corpus: `images/`, `cases.json`, `expected.json`
+- `png-task5/`, `jpeg-task6/`, `webp-task7/`, `webp-premul-task7/`,
+  `pixel-conversion/`
+- `capture-2026-11/`: capture of the GIF, animated WebP, BMP, ICO and
+  YUV-plane oracles produced before the kodec extraction (see
+  `capture-2026-11/README.md`)
+
+## Predecessor historical evidence
+
+`audit-manifest.json`, `provenance.json`, `compatibility.json` and the
+compressed evidence files `candidate-build-evidence.json.gz` and
+`reference-build-evidence.json.gz` are the predecessor's historical
+evidence: they describe Skia oracle builds (the `codec` module of
+the private Skia-harness repository) and are kept as-is. They document the origin of the data; they
+do not describe this repository's builds.
+
+## Licenses
+
+`Skia-resource-LICENSE.txt` and `Skia-resources-NOTICES.txt` accompany the
+Skia-origin images (complete copies of `skia-custom/resources/images/` in
+`images/` and `capture-2026-11/inputs/`).
+
+## Verification at import
+
+The 3,131 corpus files covered by `audit-manifest.json` (3,137 entries in
+the manifest, minus `dependencies.lock.json` and five Kotlin sources left
+in the private Skia-harness repository) were re-verified byte for byte, by SHA-256, against that
+manifest at import into kodec: `verified 3131`, no mismatch. The 88 files
+not covered by the manifest — the 87 files of `capture-2026-11/` and the
+manifest itself — were verified blob-identical to
+`e3e8808a:codec/test-data`.

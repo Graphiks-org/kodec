@@ -45,8 +45,25 @@ jobs:
         if: steps.test-strategy.outputs.strategy == 'fast-track'
         run: ./gradlew :kodec:jvmTest :kodec:checkKotlinAbi --no-daemon --stacktrace
 
-      # Step 3: Run Deep tests (all targets and checks)
+      # Step 3: Run Deep tests (kodec `check`, which includes the native build
+      # and tests)
       # Runs only for pushes to or pull requests targeting 'master'
       - name: Run Deep Tests
         if: steps.test-strategy.outputs.strategy == 'deep'
-        run: ./gradlew check --no-daemon --stacktrace
+        run: ./gradlew :kodec:prepareNative check --no-daemon --stacktrace
+
+      # Step 3b: Python tooling tests. `check` above has built libkodec, so
+      # the export-allowlist tests can inspect the real binary here.
+      - name: Run Python tooling tests
+        if: steps.test-strategy.outputs.strategy == 'deep'
+        run: python3 -m unittest discover -s kodec-native/tools -p 'test_*.py'
+
+      - name: Check the test data inventory
+        if: steps.test-strategy.outputs.strategy == 'deep'
+        run: python3 kodec-native/tools/inventory.py --root test-data --check
+
+      - name: Native tests under ASan/UBSan
+        if: steps.test-strategy.outputs.strategy == 'deep'
+        run: |
+          python3 kodec-native/tools/prepare_native.py --build --sanitizers
+          ctest --test-dir kodec-native/build/native --output-on-failure

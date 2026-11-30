@@ -1,0 +1,4 @@
+{
+  global: kdc_*;
+  local: *;
+};
