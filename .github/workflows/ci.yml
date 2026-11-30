@@ -1,4 +1,4 @@
-name: KMP Starter Pack CI
+name: kodec CI
 
 on:
   push:
@@ -10,8 +10,8 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: macos-26 # Xcode 26 is required by Compose Multiplatform 1.11.1 for the iOS link
-    
+    runs-on: macos-26 # certified native platform on this runner
+
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -33,7 +33,7 @@ jobs:
         run: |
           if [[ "${{ github.base_ref }}" == "master" || "${{ github.ref }}" == "refs/heads/master" ]]; then
             echo "strategy=deep" >> $GITHUB_OUTPUT
-            echo "Running deep tests (All Targets) for master branch / merge request."
+            echo "Running deep tests (kodec check) for master branch / merge request."
           else
             echo "strategy=fast-track" >> $GITHUB_OUTPUT
             echo "Running JVM Fast-Track tests only."
@@ -43,10 +43,10 @@ jobs:
       # Runs when neither the PR base nor the current branch is 'master'
       - name: Run JVM Fast-Track Tests
         if: steps.test-strategy.outputs.strategy == 'fast-track'
-        run: ./gradlew :shared:jvmTest --no-daemon --stacktrace
+        run: ./gradlew :kodec:jvmTest :kodec:apiCheck --no-daemon --stacktrace
 
-      # Step 3: Run Deep tests (JVM, Android, and iOS Simulator/Link)
+      # Step 3: Run Deep tests (all targets and checks)
       # Runs only for pushes to or pull requests targeting 'master'
-      - name: Run Deep Tests (JVM, Android & iOS Simulator)
+      - name: Run Deep Tests
         if: steps.test-strategy.outputs.strategy == 'deep'
-        run: ./gradlew allTests --no-daemon --stacktrace
+        run: ./gradlew check --no-daemon --stacktrace

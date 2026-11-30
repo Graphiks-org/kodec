@@ -4,7 +4,7 @@ plugins {
     id("com.vanniktech.maven.publish")
 }
 
-group = "io.ygdrasil.shared"
+group = "org.graphiks.kodec"
 version = (project.findProperty("releaseVersion") as? String)
     ?.takeIf { it.isNotBlank() }
     ?: "1.0.0-SNAPSHOT"
@@ -17,17 +17,17 @@ mavenPublishing {
         publishToMavenCentral()
         signAllPublications()
     }
-    coordinates(group.toString(), "shared", version.toString())
+    coordinates(group.toString(), "kodec", version.toString())
 
     pom {
-        name.set("KMP Starter Pack Shared Library")
-        description.set("Shared library logic for KMP Starter Pack")
-        url.set("https://github.com/ygdrasil-io/project-template")
+        name.set("kodec")
+        description.set("Image codecs for Kotlin Multiplatform: read, inspect and write PNG, JPEG, WebP, GIF, BMP, ICO and WBMP images")
+        url.set("https://github.com/Graphiks-org/kodec")
 
         licenses {
             license {
-                name.set("The Apache License, Version 2.0")
-                url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
+                name.set("The MIT License")
+                url.set("https://opensource.org/licenses/MIT")
             }
         }
 
@@ -40,9 +40,9 @@ mavenPublishing {
         }
 
         scm {
-            connection.set("scm:git:git://github.com/ygdrasil-io/project-template.git")
-            developerConnection.set("scm:git:ssh://github.com/ygdrasil-io/project-template.git")
-            url.set("https://github.com/ygdrasil-io/project-template")
+            connection.set("scm:git:https://github.com/Graphiks-org/kodec.git")
+            developerConnection.set("scm:git:ssh://github.com/Graphiks-org/kodec.git")
+            url.set("https://github.com/Graphiks-org/kodec")
         }
     }
 }

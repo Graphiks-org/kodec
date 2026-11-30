@@ -1,30 +1,21 @@
-@file:Suppress("UnstableApiUsage")
 package ygdrasil.conventions
-
-import com.android.build.api.variant.KotlinMultiplatformAndroidComponentsExtension
 
 plugins {
     id("org.jetbrains.kotlin.multiplatform")
-    id("com.android.kotlin.multiplatform.library")
+    id("org.jetbrains.kotlinx.binary-compatibility-validator")
 }
 
 kotlin {
     jvmToolchain(25)
 
-    android {}
-
     jvm()
 
-    iosArm64()
-    iosSimulatorArm64()
+    explicitApi()
 }
 
-extensions.configure<KotlinMultiplatformAndroidComponentsExtension> {
-    finalizeDsl(
-        org.gradle.api.Action<com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryExtension> {
-            namespace = "io.ygdrasil.shared"
-            compileSdk = 37
-            minSdk = 24
-        }
-    )
+// binary-compatibility-validator does not wire apiDump/apiCheck ordering; Gradle 9+ fails
+// with an implicit-dependency validation error when both are requested in one invocation
+// (e.g. `:kodec:apiDump :kodec:apiCheck`). Ordering them is the validator's own suggested fix.
+tasks.matching { it.name.endsWith("ApiCheck") }.configureEach {
+    mustRunAfter(tasks.matching { it.name.endsWith("ApiDump") })
 }
