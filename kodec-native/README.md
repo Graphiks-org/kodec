@@ -157,3 +157,35 @@ recomputing the matching `config_sha256` entries of
 The decode corpus under `../test-data` is an as-is import with a recorded
 provenance — see `test-data/PROVENANCE.md` — and the third-party license
 notices of the pinned dependencies are preserved under `LICENSES/`.
+
+## The fault-hook variant (test-only)
+
+`kodec_fault` is a second shared library built from the SAME session sources
+as `libkodec` plus the shared allocation-fault core
+(`tests/fault_core.{h,cpp}`) — the one implementation the C++ matrix
+(`tests/fault_injection_test.cpp`) also compiles. It exists for the JVM
+allocation-fault matrix (`../kodec/src/jvmTest/.../KodecFaultMatrixTest.kt`)
+and never ships.
+
+- **Hooks** — five test-only C-ABI entry points declared in
+  `include/kodec_fault_hooks.h` (never in the frozen `kodec.h`):
+  `kdc_fault_reset`, `kdc_fault_arm(k)` ("exhausted from allocation k
+  onward"), `kdc_fault_disarm`, `kdc_fault_count`, `kdc_fault_new_tier_at`.
+- **Build** — part of the standard build (any `cmake --build` over this
+  tree, including `tools/prepare_native.py --build`); the dylib lands next
+  to `libkodec` (`build/native/libkodec_fault.dylib|so`).
+- **Exports** — its own allowlists (`config/exported_symbols_fault.txt`,
+  `config/exported_symbols_fault.map`): the twelve `kdc_*` entry points plus
+  the five `kdc_fault_*` hooks, nothing else. The main library's pinned
+  allowlists are untouched and export no `kdc_fault_*` symbol.
+- **Tier** — `KODEC_FAULT_DYLIB` keeps the plain-malloc tier: a dylib-side
+  malloc override would neither see nor safely interpose the engines' C
+  allocators, so the variant sweeps kodec's own C++ (operator-new) sites
+  only. The dylib is passive while disarmed — allocations forward to the
+  real allocator.
+
+**One session library per process**: loading `libkodec` and `libkodec_fault`
+into the same process would leave `kdc_*` symbol resolution ambiguous for
+`SymbolLookup.loaderLookup()`. The JVM side keeps the two apart by running
+the fault matrix in a dedicated Gradle test JVM
+(`:kodec:jvmFaultTest`, `KODEC_NATIVE_LIB` pointed at the variant).

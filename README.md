@@ -50,6 +50,40 @@
 
 ---
 
+## 🔗 The JVM binding
+
+The `kodec` module carries generated Java FFM bindings over the frozen C ABI
+(`kodec-native/include/kodec.h`) and a thin Kotlin session wrapper on top:
+
+- **Codegen** — [kextract](https://github.com/klang-toolkit/kextract) (pinned
+  to the same revision as the ecosystem) parses `kodec.h` inside a canonical
+  `linux/amd64` Docker image (`docker/kodec-codegen/`, driven by
+  `scripts/gen-kodec.sh`); the regenerated Kotlin must come back byte-identical
+  to the tracked sources — CI gates regeneration on the empty diff
+  (`codegen-integrity` job, deep track). The generated file
+  (`kodec/src/jvmMain/kotlin/org/graphiks/kodec/internal/jvm/generated/Kodec_h.kt`)
+  is tracked in git and covered by the module's ABI dump.
+- **Loading** — `KodecLibrary` locates the native library once per process:
+  the `KODEC_NATIVE_LIB` environment variable (absolute path of the built
+  `libkodec` — the developer/CI override the Gradle wiring sets) or, once the
+  packaging plan commits per-platform binaries, the embedded jar resource
+  verified against its SHA-256 sidecar. The generated bindings resolve symbols
+  lazily through `SymbolLookup.loaderLookup()`, so `System.load` must precede
+  the first call — `KodecSession.open()` is the gate.
+- **Session** — `KodecSession` is one confined arena per native decoder:
+  chunked pushes, ICC profile, frames, planes, configure/scale/crop, the
+  streaming RGBA and raw-plane reads, with statuses mapped exactly like the
+  corpus harness (`map_open`/`map_decode`).
+- **Replayed through the binding** — the frozen decode corpus: **4168 cases,
+  0 failures, 347 skipped** (342 BGRA Kotlin-layer rows + 5 spec-§2
+  non-goals), **2645** goldens compared byte-for-byte, **580** Success decodes
+  with the full row count pinned; the allocation-fault matrix replays through
+  the `libkodec_fault` test variant (see `kodec-native/README.md`), ten
+  scenarios across the exhausted-from-k model. The deep CI track runs both and
+  fails on any labelled skip.
+
+---
+
 ## 🤝 Contributing
 
 Contributions are welcome! See the [Contributing Guide](CONTRIBUTING.md).
