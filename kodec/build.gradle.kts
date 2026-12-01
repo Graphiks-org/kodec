@@ -29,6 +29,11 @@ val buildNative = tasks.register<Exec>("buildNative") {
     description = "Builds libkodec offline after verifying the lock."
     workingDir(native)
     commandLine("python3", "tools/prepare_native.py", "--build")
+    // Offline build of the already-fetched dependency sources (prepare_native never
+    // fetches). Skipped when the sources are not prepared yet — a fresh checkout —
+    // so `:kodec:jvmTest` degrades to skipped native coverage instead of failing;
+    // CI wiring for the fetch belongs to the publishing task (plan 5).
+    onlyIf { native.resolve("build/deps").isDirectory }
 }
 val nativeTest = tasks.register<Exec>("nativeTest") {
     dependsOn(buildNative)
@@ -37,3 +42,25 @@ val nativeTest = tasks.register<Exec>("nativeTest") {
     commandLine("ctest", "--test-dir", native.resolve("build/native").absolutePath, "--output-on-failure")
 }
 tasks.named("check") { dependsOn(nativeTest) }
+
+// ── JVM bindings: native library + FFM wiring for the JVM tests ──
+
+val libkodecFileName = when {
+    System.getProperty("os.name").startsWith("Mac", ignoreCase = true) -> "libkodec.dylib"
+    System.getProperty("os.name").startsWith("Linux", ignoreCase = true) -> "libkodec.so"
+    else -> "kodec.dll"
+}
+val libkodecFile = native.resolve("build/native").resolve(libkodecFileName)
+
+tasks.named<Test>("jvmTest") {
+    dependsOn(buildNative)
+    // The generated FFM bindings are restricted native access: the test JVM must allow them.
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // KodecLibrary resolves the library through this override (the embedded-resource
+    // path is the publishing task's — plan 5). Tests skip when the file is absent.
+    environment("KODEC_NATIVE_LIB", libkodecFile.absolutePath)
+    systemProperty("kodec.test.data", rootProject.projectDir.resolve("test-data").absolutePath)
+    // On the deep CI track prepareNative fetches the dependency sources first; build the
+    // library from them, not before.
+    mustRunAfter(tasks.named("prepareNative"))
+}
