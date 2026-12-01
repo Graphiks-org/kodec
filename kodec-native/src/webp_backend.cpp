@@ -85,6 +85,8 @@ class WebpDecoder final : public Decoder {
     size_t pushed_ = 0;                 // fragment size already handed to idec_
     VP8StatusCode last_status_ = VP8_STATUS_SUSPENDED; // retained decoder's status
     bool premul_stage_ = false;         // static: colorspace of the retained decoder
+    int stage_den_ = 1;                 // static: native scale of the retained decoder
+    int stage_out_w_ = 0, stage_out_h_ = 0; // static: its staging geometry (0: none)
     int frame_stage_ = -1;              // -1: static retained; >= 0: frame index mid-decode
     int anim_target_ = -1;              // animation: composition index served by the retained state
     int anim_next_ = 0;                 // animation: first frame index not yet composited
@@ -180,7 +182,105 @@ public:
         *out = frames_[index];
         return true;
     }
+    // Native scale: static images only (the facade refuses a scaled
+    // configure on an animated canvas, so the fragment path stays unscaled).
+    bool supports_scale() const override { return !animated_; }
+    Status decode_scaled_rgba(uint8_t* dst, size_t size, size_t stride,
+                              int num, int den, int out_width, int out_height) override {
+        if (animated_) return decode_frame_rgba(dst, size, stride, 0);
+        return decode(dst, size, stride, MODE_RGBA, den, out_width, out_height);
+    }
+    Status decode_scaled_premul(uint8_t* dst, size_t size, size_t stride,
+                                int num, int den, int out_width, int out_height) override {
+        if (animated_) return Status::Unimplemented;
+        return decode(dst, size, stride, metadata_.opaque ? MODE_RGBA : MODE_rgbA,
+                      den, out_width, out_height);
+    }
+    Status decode_rgba(uint8_t* dst, size_t size, size_t stride) override {
+        if (animated_) return decode_frame_rgba(dst, size, stride, 0);
+        return decode(dst, size, stride, MODE_RGBA, 1, metadata_.width, metadata_.height);
+    }
+    Status decode_premul(uint8_t* dst, size_t size, size_t stride) override {
+        if (animated_) return Status::Unimplemented;
+        return decode(dst, size, stride, metadata_.opaque ? MODE_RGBA : MODE_rgbA,
+                      1, metadata_.width, metadata_.height);
+    }
 private:
+    /* num is always 1 (the facade's enumeration); den 1 = no scaling, where
+     * out_width/out_height are the encoded size — byte-for-byte the decode
+     * this file shipped before scaling existed. */
+    Status decode(uint8_t* dst, size_t size, size_t stride, WEBP_CSP_MODE mode,
+                  int den, int out_width, int out_height) {
+        rows_ = 0;
+        const size_t row = static_cast<size_t>(out_width) * 4;
+        if (!dst || stride < row || stride > INT_MAX ||
+            static_cast<size_t>(out_height - 1) > (SIZE_MAX - row) / stride ||
+            size < static_cast<size_t>(out_height - 1) * stride + row) return Status::InvalidParameters;
+        // Original installs a SkBitmap before libwebp; it refuses unaligned
+        // 8888 rowBytes, leaving the output untouched (not a truncated decode).
+        if (stride % 4) return Status::InvalidInput;
+        Frame frame;
+        if (!WebPDemuxGetFrame(demux_.get(), 1, &frame.value)) return Status::InvalidInput;
+        const bool premul = mode != MODE_RGBA;
+        // A geometry change (colorspace or scale) invalidates the retained
+        // decoder: its staging is bound to one output size.
+        if (frame_stage_ != -1 || premul != premul_stage_ || den != stage_den_ ||
+            out_width != stage_out_w_ || out_height != stage_out_h_) drop_incremental();
+        VP8StatusCode s;
+        if (!idec_) {
+            // Fresh decode. The zeroed staging buffer is the before-snapshot:
+            // libwebp's writes stand out against it, whatever last_y ends
+            // up reporting.
+            stage_.assign(row * static_cast<size_t>(out_height), 0);
+            const Status t = start_incremental(stage_.data(), static_cast<int>(row), stage_.size(), mode,
+                                               den, out_width, out_height);
+            if (t != Status::Success) return t;
+            premul_stage_ = premul;
+            stage_den_ = den;
+            stage_out_w_ = out_width;
+            stage_out_h_ = out_height;
+            s = feed(frame.value.fragment, false);
+        } else {
+            // Resume: continue the SAME fragment where it suspended.
+            s = feed(frame.value.fragment, true);
+        }
+        WebPIDecGetRGB(idec_.get(), &rows_, nullptr, nullptr, nullptr);
+        if (rows_ < 0 || rows_ > out_height) rows_ = 0;
+        if (s == VP8_STATUS_OK) {
+            export_stage(dst, stride, out_height, row);
+            drop_incremental();
+            return Status::Success;
+        }
+        if (s == VP8_STATUS_OUT_OF_MEMORY) {
+            export_stage(dst, stride, rows_, row);
+            drop_incremental();
+            return Status::OutOfMemory;
+        }
+        if (s != VP8_STATUS_SUSPENDED) {
+            // Lossless libwebp can export complete rows then fail before
+            // updating last_y. The staging buffer (zeroed at decode start)
+            // retains those writes: rows differing from it count as
+            // delivered. Padding never participates in detection.
+            int written = 0;
+            for (int y = 0; y < out_height; ++y)
+                if (row_written(y, row)) written = y + 1;
+            if (written) rows_ = written;
+            export_stage(dst, stride, rows_, row);
+            drop_incremental();
+            return Status::InvalidInput;
+        }
+        int rows = 0;
+        if (!WebPIDecGetRGB(idec_.get(), &rows, nullptr, nullptr, nullptr) || rows <= 0) {
+            export_stage(dst, stride, rows_, row);
+            drop_incremental();
+            return Status::InvalidInput;
+        }
+        // Complete rows only: rows beyond stay at the caller's fill, which
+        // the facade zero-initializes (the memset this replaces). The
+        // decoder is retained — resumable mid-frame.
+        export_stage(dst, stride, rows, row);
+        return Status::IncompleteInput;
+    }
     /* Frees the retained incremental decoder: WebPIDelete first, then the
      * DecBuffer — the destruction order of the scoped owners it replaces
      * (external memory is never freed by WebPFreeDecBuffer). */
@@ -191,6 +291,9 @@ private:
         pushed_ = 0;
         frame_stage_ = -1;
         premul_stage_ = false;
+        stage_den_ = 1;
+        stage_out_w_ = 0;
+        stage_out_h_ = 0;
         anim_target_ = -1;
         anim_next_ = 0;
         // Swap-with-empty: the swap is what releases the staging — nothing
@@ -199,13 +302,21 @@ private:
         std::vector<uint8_t>().swap(stage_);
         std::vector<uint8_t>().swap(fbuf_);
     }
-    /* Starts a decoder over engine-owned staging (external memory). */
-    Status start_incremental(uint8_t* memory, int stride, size_t size, WEBP_CSP_MODE mode) {
+    /* Starts a decoder over engine-owned staging (external memory). den > 1
+     * asks libwebp's native scale for the exact facade-resolved output
+     * (ceil(dim/den)); the staging is sized for that output. */
+    Status start_incremental(uint8_t* memory, int stride, size_t size, WEBP_CSP_MODE mode,
+                             int den, int out_width, int out_height) {
         stage_config_ = WebPDecoderConfig{};
         if (!WebPInitDecoderConfig(&stage_config_)) return Status::InternalError;
         stage_config_.output.colorspace = mode;
         stage_config_.output.is_external_memory = 1;
         stage_config_.output.u.RGBA = {memory, stride, size};
+        if (den != 1) {
+            stage_config_.options.use_scaling = 1;
+            stage_config_.options.scaled_width = out_width;
+            stage_config_.options.scaled_height = out_height;
+        }
         idec_.reset(WebPIDecode(nullptr, 0, &stage_config_));
         if (!idec_) return Status::OutOfMemory;
         pushed_ = 0;
@@ -232,16 +343,15 @@ private:
         return last_status_;
     }
     /* Copies the staging rows into the caller's buffer. Only whole pixel
-     * rows cross: the stride padding is never written. */
-    void export_stage(uint8_t* dst, size_t stride, int count) const {
-        const size_t row = static_cast<size_t>(metadata_.width) * 4;
-        for (int y = 0; y < count && y < metadata_.height; ++y)
+     * rows cross: the stride padding is never written. row is the staging
+     * geometry's tight stride (scaled output when a scale is configured). */
+    void export_stage(uint8_t* dst, size_t stride, int count, size_t row) const {
+        for (int y = 0; y < count && y < stage_out_h_; ++y)
             std::memcpy(dst + static_cast<size_t>(y) * stride,
                         stage_.data() + static_cast<size_t>(y) * row, row);
     }
     /* Whether libwebp wrote the staging row: any non-zero byte. */
-    bool row_written(int y) const {
-        const size_t row = static_cast<size_t>(metadata_.width) * 4;
+    bool row_written(int y, size_t row) const {
         const uint8_t* p = stage_.data() + static_cast<size_t>(y) * row;
         return std::any_of(p, p + row, [](uint8_t b) { return b != 0; });
     }
@@ -277,7 +387,10 @@ public:
             VP8StatusCode s;
             if (!idec_) {
                 fbuf_.assign(static_cast<size_t>(fm.w) * fm.h * 4, 0);
-                const Status t = start_incremental(fbuf_.data(), fm.w * 4, fbuf_.size(), MODE_RGBA);
+                // Fragments decode at their encoded size: an animated image
+                // never gets a native scale (the facade refuses the configure).
+                const Status t = start_incremental(fbuf_.data(), fm.w * 4, fbuf_.size(), MODE_RGBA,
+                                                   1, fm.w, fm.h);
                 if (t != Status::Success) return t;
                 frame_stage_ = i;
                 s = feed(f.value.fragment, false);
@@ -343,79 +456,6 @@ public:
         for (int y = 0; y < m.height; ++y)
             std::memcpy(dst + static_cast<size_t>(y) * stride, canvas_.data() + static_cast<size_t>(y) * row, row);
         return Status::Success;
-    }
-    Status decode_rgba(uint8_t* dst, size_t size, size_t stride) override {
-        if (animated_) return decode_frame_rgba(dst, size, stride, 0);
-        return decode(dst, size, stride, MODE_RGBA);
-    }
-    Status decode_premul(uint8_t* dst, size_t size, size_t stride) override {
-        if (animated_) return Status::Unimplemented;
-        return decode(dst, size, stride, metadata_.opaque ? MODE_RGBA : MODE_rgbA);
-    }
-private:
-    Status decode(uint8_t* dst, size_t size, size_t stride, WEBP_CSP_MODE mode) {
-        rows_ = 0;
-        const size_t row = static_cast<size_t>(metadata_.width) * 4;
-        if (!dst || stride < row || stride > INT_MAX ||
-            static_cast<size_t>(metadata_.height - 1) > (SIZE_MAX - row) / stride ||
-            size < static_cast<size_t>(metadata_.height - 1) * stride + row) return Status::InvalidParameters;
-        // Original installs a SkBitmap before libwebp; it refuses unaligned
-        // 8888 rowBytes, leaving the output untouched (not a truncated decode).
-        if (stride % 4) return Status::InvalidInput;
-        Frame frame;
-        if (!WebPDemuxGetFrame(demux_.get(), 1, &frame.value)) return Status::InvalidInput;
-        const bool premul = mode != MODE_RGBA;
-        if (frame_stage_ != -1 || premul != premul_stage_) drop_incremental();
-        VP8StatusCode s;
-        if (!idec_) {
-            // Fresh decode. The zeroed staging buffer is the before-snapshot:
-            // libwebp's writes stand out against it, whatever last_y ends
-            // up reporting.
-            stage_.assign(row * static_cast<size_t>(metadata_.height), 0);
-            const Status t = start_incremental(stage_.data(), static_cast<int>(row), stage_.size(), mode);
-            if (t != Status::Success) return t;
-            premul_stage_ = premul;
-            s = feed(frame.value.fragment, false);
-        } else {
-            // Resume: continue the SAME fragment where it suspended.
-            s = feed(frame.value.fragment, true);
-        }
-        WebPIDecGetRGB(idec_.get(), &rows_, nullptr, nullptr, nullptr);
-        if (rows_ < 0 || rows_ > metadata_.height) rows_ = 0;
-        if (s == VP8_STATUS_OK) {
-            export_stage(dst, stride, metadata_.height);
-            drop_incremental();
-            return Status::Success;
-        }
-        if (s == VP8_STATUS_OUT_OF_MEMORY) {
-            export_stage(dst, stride, rows_);
-            drop_incremental();
-            return Status::OutOfMemory;
-        }
-        if (s != VP8_STATUS_SUSPENDED) {
-            // Lossless libwebp can export complete rows then fail before
-            // updating last_y. The staging buffer (zeroed at decode start)
-            // retains those writes: rows differing from it count as
-            // delivered. Padding never participates in detection.
-            int written = 0;
-            for (int y = 0; y < metadata_.height; ++y)
-                if (row_written(y)) written = y + 1;
-            if (written) rows_ = written;
-            export_stage(dst, stride, rows_);
-            drop_incremental();
-            return Status::InvalidInput;
-        }
-        int rows = 0;
-        if (!WebPIDecGetRGB(idec_.get(), &rows, nullptr, nullptr, nullptr) || rows <= 0) {
-            export_stage(dst, stride, rows_);
-            drop_incremental();
-            return Status::InvalidInput;
-        }
-        // Complete rows only: rows beyond stay at the caller's fill, which
-        // the facade zero-initializes (the memset this replaces). The
-        // decoder is retained — resumable mid-frame.
-        export_stage(dst, stride, rows);
-        return Status::IncompleteInput;
     }
 };
 struct Picture {

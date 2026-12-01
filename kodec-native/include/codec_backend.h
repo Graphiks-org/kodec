@@ -43,6 +43,25 @@ public:
     virtual Status decode_frame_rgba(uint8_t* dst, size_t size, size_t stride, int index) {
         return index == 0 ? decode_rgba(dst, size, stride) : Status::InvalidParameters;
     }
+    // Native downscale (JPEG scale_num/denom between read_header and
+    // start_decompress, WebP use_scaling), static images only. The facade
+    // resolves the request to num/den (num is always 1) and to the exact
+    // output size — ceil(dim*num/den), the libjpeg and libwebp formula —
+    // and sizes dst for it (row = out_width*4). Engines without a native
+    // scale keep these defaults: the facade refuses a scaled configure with
+    // KDC_UNSUPPORTED, never reaching the engine.
+    virtual Status decode_scaled_rgba(uint8_t* dst, size_t size, size_t stride,
+                                      int num, int den, int out_width, int out_height) {
+        return Status::Unimplemented;
+    }
+    virtual Status decode_scaled_premul(uint8_t* dst, size_t size, size_t stride,
+                                        int num, int den, int out_width, int out_height) {
+        return Status::Unimplemented;
+    }
+    // Whether a scaled configure may succeed (static images of engines with
+    // a native scale; false: animated WebP composites at fragment size, PNG
+    // has no engine scale).
+    virtual bool supports_scale() const { return false; }
     // YUVA (JPEG): subsampling 0=444 1=422 2=420 3=440 4=411 5=410 ; -1 = unsupported.
     // rowBytesY/U/V = comp_info[i].width_in_blocks * 8 (DCTSIZE).
     virtual int query_yuva(int* rowBytesY, int* rowBytesU, int* rowBytesV) const { return -1; }

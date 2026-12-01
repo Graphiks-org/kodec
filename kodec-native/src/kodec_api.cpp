@@ -57,6 +57,28 @@ int chroma_width_divisor(int chroma) {
     }
 }
 
+/* Native-scale resolution: the largest supported denominator (num 1,
+ * den 1/2/4/8/16 — the classic decimations libjpeg shares with the
+ * facade's WebP request) whose output ceil(dim/den) — the libjpeg and
+ * libwebp scaling formula, so the facade's numbers ARE the engine's —
+ * fits within max_width/max_height (0: unconstrained). False when even
+ * 1/16 does not fit: the request is refused, never over-delivered. */
+bool choose_scale(int64_t width, int64_t height, int64_t max_width, int64_t max_height,
+                  int32_t* den, int32_t* out_width, int32_t* out_height) {
+    static const int32_t kDenominators[] = {1, 2, 4, 8, 16};
+    for (const int32_t d : kDenominators) {
+        const int64_t w = (width + d - 1) / d;
+        const int64_t h = (height + d - 1) / d;
+        if ((max_width <= 0 || w <= max_width) && (max_height <= 0 || h <= max_height)) {
+            *den = d;
+            *out_width = static_cast<int32_t>(w);
+            *out_height = static_cast<int32_t>(h);
+            return true;
+        }
+    }
+    return false;
+}
+
 int chroma_height_divisor(int chroma) {
     switch (chroma) {
         case KDC_CHROMA_420:
@@ -111,6 +133,20 @@ struct kdc_decoder {
     bool configured = false;
     bool read_done = false;              // one-pass read already served
     kdc_status read_status = KDC_NEED_INPUT;  // terminal status to repeat
+    // Output geometry resolved at configure: the native scale (the engine's
+    // real output, den 1 = none) and the region mapped onto it. The crop is
+    // applied session-side, over the staging buffer before the copy to dst —
+    // for every engine (spec §6.2: the result equals an engine crop).
+    int32_t scale_den = 1;               // native scale denominator (1: none)
+    int32_t out_width = 0, out_height = 0;
+    bool region = false;                 // crop_* fields configured as a rect
+    int32_t region_x = 0, region_y = 0, region_width = 0, region_height = 0;
+    // KDC_LIMIT wiring point: the Kotlin layer (plan 4) sends limits as
+    // decode options; the C ABI has no surface for them, so these stay at
+    // the default guards' level and the check below is inert until then
+    // (KDC_LIMIT remains reserved on the C surface).
+    int32_t limits_max_width = std::numeric_limits<int32_t>::max();
+    int32_t limits_max_height = std::numeric_limits<int32_t>::max();
 };
 
 namespace {
@@ -353,10 +389,56 @@ kdc_status kdc_decoder_configure(kdc_decoder* decoder, const kdc_output* output)
     try {
         const kdc_status status = ensure_open(decoder);
         if (!decoder->engine) return status;
+        const auto& metadata = decoder->engine->metadata();
         if (output->premultiplied != 0 && output->premultiplied != 1) return KDC_INVALID_ARGUMENT;
         if (output->frame < 0 || output->frame >= decoder->engine->frame_count()) return KDC_INVALID_ARGUMENT;
-        // Scaling arrives in phase 2.
-        if (output->max_width != 0 || output->max_height != 0) return KDC_UNSUPPORTED;
+        // Inert until the Kotlin layer wires DecodeLimits (plan 4): the
+        // encoded dimensions always pass the default guards.
+        if (metadata.width > decoder->limits_max_width ||
+            metadata.height > decoder->limits_max_height) return KDC_LIMIT;
+        if (output->max_width < 0 || output->max_height < 0) return KDC_INVALID_ARGUMENT;
+        // Scaling is engine-native where it exists (JPEG scale_num/denom,
+        // WebP use_scaling — static images only) and refused where it does
+        // not (PNG, animated WebP), unchanged from the previous contract.
+        const bool scaling = output->max_width != 0 || output->max_height != 0;
+        int32_t den = 1, out_w = metadata.width, out_h = metadata.height;
+        if (scaling) {
+            if (!decoder->engine->supports_scale()) return KDC_UNSUPPORTED;
+            if (!choose_scale(metadata.width, metadata.height, output->max_width, output->max_height,
+                              &den, &out_w, &out_h)) return KDC_INVALID_ARGUMENT;
+        }
+        // Region: all four fields 0 = the whole image (an origin without a
+        // rect is refused); otherwise a positive rect INSIDE the encoded
+        // image — int64 arithmetic, so crop_x + crop_width cannot wrap.
+        int32_t rx = 0, ry = 0, rw = out_w, rh = out_h;
+        const bool region = output->crop_width != 0 || output->crop_height != 0;
+        if (region) {
+            if (output->crop_x < 0 || output->crop_y < 0 ||
+                output->crop_width <= 0 || output->crop_height <= 0 ||
+                static_cast<int64_t>(output->crop_x) + output->crop_width > metadata.width ||
+                static_cast<int64_t>(output->crop_y) + output->crop_height > metadata.height)
+                return KDC_INVALID_ARGUMENT;
+            // Mapped onto the (possibly scaled) output: floor-proportional,
+            // at least one pixel, clamped — identity without scaling.
+            rx = static_cast<int32_t>(static_cast<int64_t>(output->crop_x) * out_w / metadata.width);
+            ry = static_cast<int32_t>(static_cast<int64_t>(output->crop_y) * out_h / metadata.height);
+            rw = static_cast<int32_t>(static_cast<int64_t>(output->crop_width) * out_w / metadata.width);
+            rh = static_cast<int32_t>(static_cast<int64_t>(output->crop_height) * out_h / metadata.height);
+            if (rw < 1) rw = 1;
+            if (rh < 1) rh = 1;
+            if (rx + rw > out_w) rw = out_w - rx;
+            if (ry + rh > out_h) rh = out_h - ry;
+        } else if (output->crop_x != 0 || output->crop_y != 0) {
+            return KDC_INVALID_ARGUMENT;
+        }
+        decoder->scale_den = den;
+        decoder->out_width = out_w;
+        decoder->out_height = out_h;
+        decoder->region = region;
+        decoder->region_x = rx;
+        decoder->region_y = ry;
+        decoder->region_width = rw;
+        decoder->region_height = rh;
         decoder->output = *output;
         decoder->configured = true;
         // Any frame may be requested at any time: a successful configure
@@ -379,8 +461,15 @@ kdc_status kdc_decoder_output_size(const kdc_decoder* decoder, int32_t* width, i
     try {
         const kdc_status status = ensure_open(decoder);
         if (!decoder->engine) return status;
-        *width = decoder->engine->metadata().width;
-        *height = decoder->engine->metadata().height;
+        if (decoder->configured) {
+            // The delivered geometry: the region when one is configured,
+            // the engine output (native scale) otherwise.
+            *width = decoder->region ? decoder->region_width : decoder->out_width;
+            *height = decoder->region ? decoder->region_height : decoder->out_height;
+        } else {
+            *width = decoder->engine->metadata().width;
+            *height = decoder->engine->metadata().height;
+        }
         return KDC_INFO_READY;
     } catch (const std::bad_alloc&) {
         return KDC_OUT_OF_MEMORY;
@@ -389,9 +478,11 @@ kdc_status kdc_decoder_output_size(const kdc_decoder* decoder, int32_t* width, i
     }
 }
 
-/* One-pass read: temporary buffer of width × 4 × height, whole decode,
- * then copy of all rows. Failure: the buffer is copied as-is (partial rows,
- * Adam7 pixels) and *rows reflects decoded_rows. */
+/* One-pass read: temporary buffer of the engine output (out_width × 4 ×
+ * out_height — the native scale when configured), whole decode, then copy
+ * of the REGION rows that overlap the delivered rows (the whole image
+ * without a region). Failure: the region of the buffer is copied as-is
+ * (partial rows, Adam7 pixels), *rows counts region rows. */
 kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, size_t stride,
                             int32_t max_rows, int32_t* rows) {
     if (!decoder || !dst || !rows || max_rows < 1 || size < stride) return KDC_INVALID_ARGUMENT;
@@ -401,15 +492,24 @@ kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, siz
         if (!decoder->engine) return status;
         if (!decoder->configured) return KDC_INVALID_ARGUMENT;
         const auto& metadata = decoder->engine->metadata();
-        const uint64_t row = static_cast<uint64_t>(metadata.width) * 4u;
+        // The caller's buffer always matches the DELIVERED geometry: the
+        // region when one is configured, the whole (possibly scaled) output
+        // otherwise — identical numbers to the previous contract when no
+        // scale and no region are set (the corpus path).
+        const int32_t out_w = decoder->out_width, out_h = decoder->out_height;
+        const bool region = decoder->region;
+        const int32_t region_x = decoder->region_x, region_y = decoder->region_y;
+        const int32_t region_w = region ? decoder->region_width : out_w;
+        const int32_t region_h = region ? decoder->region_height : out_h;
+        const uint64_t row = static_cast<uint64_t>(region_w) * 4u;
         if (stride < row) return KDC_INVALID_ARGUMENT;
-        if (static_cast<uint64_t>(max_rows) < static_cast<uint64_t>(metadata.height)) return KDC_INVALID_ARGUMENT;
+        if (static_cast<uint64_t>(max_rows) < static_cast<uint64_t>(region_h)) return KDC_INVALID_ARGUMENT;
         const bool webp = metadata.format == 2;
         // Aligned 8888 rowBytes: facade rule outside the engine, nothing is written.
         if (webp && stride % 4 != 0) return KDC_INVALID_ARGUMENT;
         // Overflow-safe shape of the engine (codec_backend.cpp, valid_rgba):
         // the explicit product cannot wrap.
-        const uint64_t height = static_cast<uint64_t>(metadata.height);
+        const uint64_t height = static_cast<uint64_t>(region_h);
         const uint64_t limit = std::numeric_limits<uint64_t>::max();
         if (height - 1 > (limit - row) / stride ||
             (height - 1) * stride + row > size) return KDC_INVALID_ARGUMENT;
@@ -417,17 +517,25 @@ kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, siz
             *rows = 0;
             return decoder->read_status;
         }
-        const size_t tight = static_cast<size_t>(row);
-        std::vector<uint8_t> temp(tight * static_cast<size_t>(metadata.height), 0);
+        // Staging: the full engine output. A scaled frame index cannot
+        // occur — a scaled configure is refused wherever the engine has no
+        // native scale (animated WebP composites per fragment at encoded size).
+        const size_t tight = static_cast<size_t>(out_w) * 4u;
+        std::vector<uint8_t> temp(tight * static_cast<size_t>(out_h), 0);
+        const bool scaled = decoder->scale_den != 1;
         const kodec::Status engine_status =
             webp && decoder->output.premultiplied == 1
-                ? decoder->engine->decode_premul(temp.data(), temp.size(), tight)
+                ? scaled ? decoder->engine->decode_scaled_premul(temp.data(), temp.size(), tight,
+                                                                 1, decoder->scale_den, out_w, out_h)
+                         : decoder->engine->decode_premul(temp.data(), temp.size(), tight)
                 : decoder->output.frame == 0
-                    ? decoder->engine->decode_rgba(temp.data(), temp.size(), tight)
+                    ? scaled ? decoder->engine->decode_scaled_rgba(temp.data(), temp.size(), tight,
+                                                                   1, decoder->scale_den, out_w, out_h)
+                             : decoder->engine->decode_rgba(temp.data(), temp.size(), tight)
                     : decoder->engine->decode_frame_rgba(temp.data(), temp.size(), tight, decoder->output.frame);
         int32_t delivered = decoder->engine->decoded_rows();
         if (delivered < 0) delivered = 0;
-        if (delivered > metadata.height) delivered = metadata.height;
+        if (delivered > out_h) delivered = out_h;
         // Whole-buffer delivery: Success and IncompleteInput — for WebP
         // the zero-init of temp is load-bearing, the engine exporting
         // complete rows only and no longer zero-filling beyond them
@@ -446,14 +554,24 @@ kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, siz
                                      (!webp && (engine_status == kodec::Status::ErrorInInput ||
                                                 engine_status == kodec::Status::InvalidInput));
         const int32_t rows_to_copy = refusal ? 0
-            : complete_buffer ? metadata.height : delivered;
-        for (int32_t y = 0; y < rows_to_copy; ++y)
+            : complete_buffer ? out_h : delivered;
+        // Region delivery: only the region rows overlapping the delivered
+        // rows cross (the zero-filled staging stands in for rows the engine
+        // never wrote); *rows counts REGION rows, engine progress mapped.
+        const int32_t available = rows_to_copy > region_y ? rows_to_copy - region_y : 0;
+        const int32_t copy_rows = available < region_h ? available : region_h;
+        const size_t cell = static_cast<size_t>(region_w) * 4u;
+        for (int32_t y = 0; y < copy_rows; ++y)
             std::memcpy(dst + static_cast<size_t>(y) * stride,
-                        temp.data() + static_cast<size_t>(y) * tight, tight);
+                        temp.data() + static_cast<size_t>(region_y + y) * tight +
+                            static_cast<size_t>(region_x) * 4u,
+                        cell);
         const kdc_status result = map_decode(engine_status);
         decoder->read_done = true;
         decoder->read_status = result;
-        *rows = engine_status == kodec::Status::Success ? metadata.height : delivered;
+        const int32_t region_delivered = delivered > region_y
+            ? (delivered - region_y < region_h ? delivered - region_y : region_h) : 0;
+        *rows = engine_status == kodec::Status::Success ? region_h : region_delivered;
         return result;
     } catch (const std::bad_alloc&) {
         return KDC_OUT_OF_MEMORY;

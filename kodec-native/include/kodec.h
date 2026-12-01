@@ -36,7 +36,10 @@ typedef enum kdc_status {
     KDC_CORRUPT = 5,         /* malformed data */
     KDC_UNSUPPORTED = 6,     /* valid container, unmanaged feature (spec §6.5: e.g. CMYK JPEG) */
     KDC_INVALID_ARGUMENT = 7,
-    KDC_LIMIT = 8,           /* the image exceeds the configured limits */
+    KDC_LIMIT = 8,           /* the image exceeds the configured limits (reserved: the
+                                limits come from the Kotlin layer as decode options —
+                                no C surface sets them yet, so nothing raises this
+                                status; the engines keep their open-time guards) */
     KDC_OUT_OF_MEMORY = 9,
     KDC_INTERNAL = 10
 } kdc_status;
@@ -70,9 +73,25 @@ typedef struct kdc_frame {
 
 typedef struct kdc_output {
     int32_t frame;
-    int32_t max_width;      /* 0: no scaling; non-zero: rejected with KDC_UNSUPPORTED (scaling is not supported yet) */
-    int32_t max_height;
+    int32_t max_width;      /* 0: no scaling; non-zero: downscale so the output fits —
+                               native for JPEG/WebP (largest supported scale whose
+                               output fits), KDC_UNSUPPORTED where no native scale
+                               exists (PNG) */
+    int32_t max_height;     /* 0: unconstrained on the height */
     int32_t premultiplied;  /* 1: natively premultiplied alpha when the codec provides it */
+    /* Region of interest in ENCODED coordinates, before any scaling: the
+     * read delivers exactly the region rows a whole-image read would
+     * deliver (the engine's rows first, the delivery's zero fill beyond),
+     * and *rows counts region rows — the engine's decoded progress mapped
+     * onto the region. All four fields 0: the whole image. Otherwise
+     * crop_width/crop_height must be positive and the rect must lie within
+     * the encoded image (KDC_INVALID_ARGUMENT at configure); a configured
+     * region maps proportionally onto a scaled output. The pixels equal an
+     * engine-applied crop (spec §6.2). */
+    int32_t crop_x;
+    int32_t crop_y;
+    int32_t crop_width;
+    int32_t crop_height;
 } kdc_output;
 
 typedef struct kdc_planes { /* 8-bit Y, U, V planes of a JPEG */
@@ -92,7 +111,7 @@ KODEC_API void kdc_decoder_eof(kdc_decoder* decoder);
 
 KODEC_API kdc_status kdc_decoder_info(const kdc_decoder* decoder, kdc_info* out);
 /* Copy the ICC profile (at most capacity bytes) into dst; *written receives
- * the full profile size. Query the size with kdc_info.profile_size — dst must
+ * the full profile size. Query the size via kdc_info.profile_size — dst must
  * not be NULL, there is no size-query mode through this call. A capacity
  * smaller than the profile returns KDC_INVALID_ARGUMENT with *written still
  * set to the required size and nothing copied; without a profile it returns
@@ -102,6 +121,8 @@ KODEC_API kdc_status kdc_decoder_frame(const kdc_decoder* decoder, int32_t index
 KODEC_API kdc_status kdc_decoder_planes(const kdc_decoder* decoder, kdc_planes* out);
 
 KODEC_API kdc_status kdc_decoder_configure(kdc_decoder* decoder, const kdc_output* output);
+/* Size a successful read delivers: the configured geometry (native scale,
+ * then region), or the encoded size before any configure. */
 KODEC_API kdc_status kdc_decoder_output_size(const kdc_decoder* decoder, int32_t* width, int32_t* height);
 
 /* Read the configured frame into dst as RGBA, in ONE pass.
