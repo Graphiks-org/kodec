@@ -37,12 +37,17 @@ fi
 # The safe.directory entries let the container's root user run git over the
 # runner-owned bind mount without tripping the dubious-ownership check (CI
 # runners checkout as a non-root user; local worktrees as the local user).
+# safe.directory matches EXACT worktree paths (git setup.c), so the
+# superproject (/work) and the submodule worktree (/work/third_party/kextract)
+# each need their own entry.
 docker run --rm --platform "$DOCKER_PLATFORM" "${TTY_ARGS[@]}" \
     -v "$REPO_ROOT:/work" \
     -v "$REPO_ROOT:$REPO_ROOT" \
     -v "$GIT_COMMON_DIR:$GIT_COMMON_DIR:ro" \
     -v kodec-gradle-cache:/root/.gradle \
-    -e GIT_CONFIG_COUNT=1 \
+    -e GIT_CONFIG_COUNT=2 \
     -e GIT_CONFIG_KEY_0=safe.directory \
     -e GIT_CONFIG_VALUE_0=/work \
+    -e GIT_CONFIG_KEY_1=safe.directory \
+    -e GIT_CONFIG_VALUE_1=/work/third_party/kextract \
     "$IMAGE" bash /work/docker/kodec-codegen/generate.sh

@@ -26,16 +26,6 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
-      # Git trusts the checkout for the native build's verification steps
-      # (prepare_native.py drives git over kodec-native and the pinned
-      # dependency checkouts).
-      - name: Trust the checkout for git (safe.directory)
-        if: steps.test-strategy.outputs.strategy == 'deep'
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git config --global --add safe.directory "$GITHUB_WORKSPACE/kodec-native"
-          git config --global --add safe.directory "$GITHUB_WORKSPACE/third_party/kextract"
-
       # Step 1: Determine the test strategy (Deep vs Fast-Track)
       # Check whether the PR targets 'master' or the current branch is 'master'
       - name: Determine Test Strategy
@@ -49,13 +39,24 @@ jobs:
             echo "Running JVM Fast-Track tests only."
           fi
 
-      # Step 2: Run Fast-Track tests (JVM only)
+      # Step 2: Trust the checkout for git (deep only). The native build's
+      # verification steps (prepare_native.py) drive git over the checkout and
+      # the dependency checkouts; a fresh runner owns its own checkout, so
+      # this is insurance — but it must sit AFTER the strategy step it reads
+      # and BEFORE every git-touching Gradle run.
+      - name: Trust the checkout for git (safe.directory)
+        if: steps.test-strategy.outputs.strategy == 'deep'
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/kodec-native"
+
+      # Step 3: Run Fast-Track tests (JVM only)
       # Runs when neither the PR base nor the current branch is 'master'
       - name: Run JVM Fast-Track Tests
         if: steps.test-strategy.outputs.strategy == 'fast-track'
         run: ./gradlew :kodec:jvmTest :kodec:checkKotlinAbi --no-daemon --stacktrace
 
-      # Step 3: Run Deep tests (kodec `check`, which includes the native build
+      # Step 4: Run Deep tests (kodec `check`, which includes the native build
       # and tests, the JVM binding suite (corpus replay + fault matrix), and
       # the ABI dump check)
       # Runs only for pushes to or pull requests targeting 'master'
@@ -63,14 +64,18 @@ jobs:
         if: steps.test-strategy.outputs.strategy == 'deep'
         run: ./gradlew :kodec:prepareNative check --no-daemon --stacktrace
 
-      # Step 3b: Skip policy for the binding tests. The deep track builds both
+      # Step 5: Skip policy for the binding tests. The deep track builds both
       # native libraries, so CorpusJvmTest and KodecFaultMatrixTest must RUN —
-      # a labelled skip can never mask a broken build on the deep track.
+      # a labelled skip can never mask a broken build on the deep track, and
+      # ABSENT results count as skipped: the gate tracks the two expected
+      # suites and fails when either was not seen.
       - name: Fail on skipped binding tests (skip policy)
         if: steps.test-strategy.outputs.strategy == 'deep'
         run: |
           python3 - <<'EOF'
           import glob, sys, xml.etree.ElementTree as ET
+          expected = ("CorpusJvmTest", "KodecFaultMatrixTest")
+          seen = set()
           bad = []
           for path in (glob.glob("kodec/build/test-results/jvmTest/TEST-*.xml") +
                        glob.glob("kodec/build/test-results/jvmFaultTest/TEST-*.xml")):
@@ -78,14 +83,18 @@ jobs:
               root = ET.parse(path).getroot()
               tests, skipped, failures = (int(root.get(name, 0)) for name in ("tests", "skipped", "failures"))
               print(f"{suite}: tests={tests} skipped={skipped} failures={failures}")
-              if "CorpusJvmTest" in suite or "KodecFaultMatrixTest" in suite:
-                  if tests == 0 or skipped != 0 or failures != 0:
-                      bad.append(suite)
+              for gated in expected:
+                  if gated in suite:
+                      seen.add(gated)
+                      if tests == 0 or skipped != 0 or failures != 0:
+                          bad.append(f"{suite} (tests={tests} skipped={skipped} failures={failures})")
+          for gated in sorted(set(expected) - seen):
+              bad.append(f"{gated}: no result file found — the suite did not run")
           if bad:
-              sys.exit(f"skip policy violated (deep track: binding tests must run, not skip): {', '.join(bad)}")
+              sys.exit("skip policy violated (deep track: binding tests must run, not skip):\n  " + "\n  ".join(bad))
           EOF
 
-      # Step 3c: Python tooling tests. `check` above has built libkodec, so
+      # Step 6: Python tooling tests. `check` above has built libkodec, so
       # the export-allowlist tests can inspect the real binary here.
       - name: Run Python tooling tests
         if: steps.test-strategy.outputs.strategy == 'deep'
