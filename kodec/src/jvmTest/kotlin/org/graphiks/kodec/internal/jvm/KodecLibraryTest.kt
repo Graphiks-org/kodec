@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import org.junit.Assume
 import org.graphiks.kodec.internal.jvm.generated.kdc_status
 
 /**
@@ -19,10 +20,12 @@ import org.graphiks.kodec.internal.jvm.generated.kdc_status
 class KodecLibraryTest {
 
     private fun withLibrary(block: () -> Unit) {
-        if (!KodecLibrary.isAvailable()) {
-            println("SKIP: libkodec unavailable; set ${KodecLibrary.LIB_ENV_VAR} to the built library")
-            return
-        }
+        // Explicit JUnit4 assumption: without the library the test reports as SKIPPED in the
+        // results, never as a silent green pass.
+        Assume.assumeTrue(
+            "libkodec unavailable: set ${KodecLibrary.LIB_ENV_VAR} to the built library",
+            KodecLibrary.isAvailable(),
+        )
         block()
     }
 
@@ -132,10 +135,7 @@ class KodecLibraryTest {
     @Test
     fun smokeDecodeRealPng() {
         val dataDir = System.getProperty("kodec.test.data")
-        if (dataDir == null) {
-            println("SKIP: kodec.test.data is not set (wired by the Gradle jvmTest task)")
-            return
-        }
+        Assume.assumeTrue("kodec.test.data is not set (wired by the Gradle jvmTest task)", dataDir != null)
         val bytes = Files.readAllBytes(Path.of(dataDir, "images", "png.gray.png"))
         withLibrary {
             KodecSession.open().use { session ->

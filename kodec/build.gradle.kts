@@ -52,14 +52,32 @@ val libkodecFileName = when {
 }
 val libkodecFile = native.resolve("build/native").resolve(libkodecFileName)
 
+// The frozen decode corpus for the JVM replay (decode.tsv + pixels/), extracted fresh from
+// test-data before every jvmTest run — the corpus test must never replay a stale TSV.
+val corpusDir = layout.buildDirectory.dir("corpus")
+val corpusTsv = tasks.register<Exec>("corpusTsv") {
+    group = "verification"
+    description = "Extracts the decode corpus (decode.tsv + pixels/) from test-data."
+    commandLine(
+        "python3",
+        native.resolve("tools/extract_corpus.py").absolutePath,
+        "--test-data", rootProject.projectDir.resolve("test-data").absolutePath,
+        "--out", corpusDir.get().asFile.absolutePath,
+    )
+    inputs.file(native.resolve("tools/extract_corpus.py"))
+    inputs.dir(rootProject.projectDir.resolve("test-data"))
+    outputs.dir(corpusDir)
+}
+
 tasks.named<Test>("jvmTest") {
-    dependsOn(buildNative)
+    dependsOn(buildNative, corpusTsv)
     // The generated FFM bindings are restricted native access: the test JVM must allow them.
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     // KodecLibrary resolves the library through this override (the embedded-resource
     // path is the publishing task's — plan 5). Tests skip when the file is absent.
     environment("KODEC_NATIVE_LIB", libkodecFile.absolutePath)
     systemProperty("kodec.test.data", rootProject.projectDir.resolve("test-data").absolutePath)
+    systemProperty("kodec.corpus.dir", corpusDir.get().asFile.absolutePath)
     // On the deep CI track prepareNative fetches the dependency sources first; build the
     // library from them, not before.
     mustRunAfter(tasks.named("prepareNative"))

@@ -233,6 +233,13 @@ internal class KodecSession private constructor(
      * Copies the ICC profile (at most `capacity` bytes) into `dst`; the value is the FULL
      * profile size (`*written` of the C call — the size to retry with when the status is
      * `InvalidArgument`). Returns the bytes copied into `dst`.
+     *
+     * Copy-back note (documented divergence from the C call's in-place semantics): the C
+     * call leaves the caller's buffer untouched where it writes nothing, while this wrapper
+     * stages the call in a zero-initialized segment and copies `min(written, capacity)`
+     * bytes back — so on `InvalidArgument` (native writes nothing, `*written` = required
+     * size) the caller's view ends up zeroed, and on success the bytes beyond `written`
+     * are zeroed too. The profile bytes themselves are exactly what native delivered.
      */
     fun profile(dst: ByteArray, offset: Int = 0, capacity: Int = dst.size - offset): Statused<Long> {
         checkOpen()
@@ -325,6 +332,11 @@ internal class KodecSession private constructor(
      * starting at `dst[offset]`): at most one call's worth of rows per call, resuming where
      * the previous call stopped. The whole view is copied back after the call, byte-for-byte
      * with the C harness's buffer semantics (undelivered rows keep their fill).
+     *
+     * Status note: the CORRUPT branch of [mapDecode] splits ErrorInInput (PNG) from
+     * InvalidInput using the format of the last READY `info()`; before any READY info the
+     * flag defaults to non-PNG — irrelevant in practice, because a session whose info never
+     * reached READY answers `NeedInput` here and cannot reach a CORRUPT verdict.
      */
     fun read(dst: ByteArray, stride: Int, maxRows: Int, offset: Int = 0): Statused<Int> {
         checkOpen()
@@ -361,13 +373,17 @@ internal class KodecSession private constructor(
 
     /**
      * Frees the decoder and the arena together. Idempotent: the second close is a no-op
-     * (the native decoder is freed exactly once; methods after close throw).
+     * (the native decoder is freed exactly once; methods after close throw). The arena is
+     * closed in a `finally`, so a failing `kdc_decoder_free` still unwinds the arena.
      */
     override fun close() {
         if (closed) return
         closed = true
-        kdc_decoder_free(decoder)
-        arena.close()
+        try {
+            kdc_decoder_free(decoder)
+        } finally {
+            arena.close()
+        }
     }
 
     internal companion object {
