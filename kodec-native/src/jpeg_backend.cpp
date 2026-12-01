@@ -58,19 +58,30 @@ Status header_leaf(ReadOwner* o) {
     jpeg_save_markers(&o->c, JPEG_APP0 + 2, 0xffff);
     return jpeg_read_header(&o->c, TRUE) == JPEG_HEADER_OK ? Status::Success : Status::IncompleteInput;
 }
-Status pixels_leaf(ReadOwner* o, uint8_t* dst, size_t stride, int* rows, int num, int den) {
+Status pixels_leaf(ReadOwner* o, uint8_t* dst, size_t stride, int* rows, int num, int den,
+                   int expected_width, int expected_height) {
     if (setjmp(o->e.jump)) return failure(o->e);
     auto* c = &o->c;
     if (c->jpeg_color_space != JCS_RGB && c->jpeg_color_space != JCS_YCbCr &&
         c->jpeg_color_space != JCS_GRAYSCALE) return Status::InvalidConversion;
     c->out_color_space = JCS_EXT_RGBA;
     // Native scale: set between read_header and start_decompress; num=den=1
-    // is the library default, so the unscaled path is untouched. 1/1 … 1/16
-    // are all supported M/D decimations.
+    // is the library default, so the unscaled path is untouched. The facade
+    // resolves n/8 (num n 1..8, den 8): libjpeg-turbo CLAMPS every request
+    // with num*8 <= den up to 1/8 (jdmaster.c), so finer denominators would
+    // silently decode at 1/8 — the expected geometry below is authoritative.
     c->scale_num = num; c->scale_denom = den;
     c->dct_method = JDCT_ISLOW; c->do_fancy_upsampling = TRUE;
     c->buffered_image = c->progressive_mode;
     if (!jpeg_start_decompress(c)) return Status::InvalidInput;
+    // The engine's real output must equal the facade's resolved geometry
+    // (ceil(dim*num/den), the jdiv_round_up formula the facade applies). Any
+    // mismatch — a clamped or clamped-away fraction above all — would make
+    // the row loop below overflow the tightly sized staging: refuse before
+    // writing a single byte (the session maps to KDC_INVALID_ARGUMENT,
+    // nothing written).
+    if (c->output_width != expected_width || c->output_height != expected_height)
+        return Status::InvalidParameters;
     if (c->progressive_mode) {
         int last = 0;
         while (!jpeg_input_complete(c)) {
@@ -280,7 +291,8 @@ public:
         ReadOwner owner(bytes_.data(), bytes_.size());
         Status result = header_leaf(&owner);
         if (result != Status::Success) return result;
-        int rows = 0; result = pixels_leaf(&owner, dst, stride, &rows, num, den);
+        int rows = 0;
+        result = pixels_leaf(&owner, dst, stride, &rows, num, den, out_width, out_height);
         if (result == Status::IncompleteInput) {
             for (int y = rows; y < out_height; ++y) {
                 auto* p = dst + static_cast<size_t>(y) * stride;

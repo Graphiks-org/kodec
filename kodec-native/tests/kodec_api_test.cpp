@@ -950,11 +950,14 @@ static void region_crop_matches_full_decode(const char* test_data) {
 
 /* Native scaling (task 4): JPEG scale_num/scale_denom between read_header
  * and start_decompress, WebP use_scaling — the facade resolves the LARGEST
- * supported scale (den 1/2/4/8/16, num 1) whose output ceil(dim/den) fits
- * the request; output_size reports that engine geometry, and two sessions
- * decode byte-identically. No oracle exists for scale pixels: coherence
- * (output fits the request) and determinism are the contract. PNG and
- * animated WebP keep refusing with KDC_UNSUPPORTED. The combined
+ * native scale whose output fits the request (JPEG: the fractions n/8 of
+ * libjpeg, n 1..8; WebP: the exact proportional target via use_scaling);
+ * output_size reports that engine geometry, and two sessions decode
+ * byte-identically. No oracle exists for scale pixels here: coherence
+ * (output fits the request) and determinism are the contract — the
+ * solid-colour oracle is its own test below. PNG and animated WebP keep
+ * refusing with KDC_UNSUPPORTED (both scaled WebP entries, premultiplied
+ * or not: an animated canvas composites at fragment size). The combined
  * region+scaled request pins the proportional mapping: crop {1,0,2,2} of
  * the 6×2 source at 1/2 is the scaled image's pixel rect {0,0,1,1}. */
 static void native_scaling_is_coherent(const char* test_data) {
@@ -1027,6 +1030,106 @@ static void native_scaling_is_coherent(const char* test_data) {
     kdc_decoder* a = open_image((std::string(test_data) + "/images/webp.animated.webp").c_str());
     CHECK(kdc_decoder_configure(a, &half) == KDC_UNSUPPORTED);
     kdc_decoder_free(a);
+    // Both scaled paths refuse an animated canvas — premultiplied too.
+    kdc_decoder* p2 = open_image((std::string(test_data) + "/images/webp.animated.webp").c_str());
+    const kdc_output premul_scaled{0, 3, 0, 1};
+    CHECK(kdc_decoder_configure(p2, &premul_scaled) == KDC_UNSUPPORTED);
+    kdc_decoder_free(p2);
+}
+
+/* Scaled-pixels oracles (fix round): a solid-colour source decodes to ONE
+ * constant at every scale — lossy JPEG: every 8×8 block shares a single DC
+ * and every AC is zero, so the decoded field is exactly uniform at 1/1,
+ * n/8 and 1/8 alike; lossless WebP: the exact encoded colour. Uniformity
+ * plus constant equality catches the wrong-geometry writes and garbage
+ * ASan misses on JPEG (row-loop overflow patterns). The JPEG requests also
+ * pin the granularity and replay the review's den-16 overflow probe:
+ * 20×20 at max_width 5 → 2/8 (libjpeg 1/4) → {5,5}; max_width 2 fits
+ * nothing even at 1/8 (ceil(20/8) = 3 > 2), so the FINEST scale {3,3} is
+ * DELIVERED (never KDC_INVALID_ARGUMENT — the caller downsamples further);
+ * under the old enumeration that request resolved "1/16" (ceil(20/16) = 2
+ * ≤ 2) and libjpeg's clamp silently decoded 1/8 into the 1/16-sized
+ * staging — the heap buffer overflow this revision removes. */
+static void scaled_pixels_stay_solid(const char* test_data) {
+    int32_t rows = 0;
+    int32_t w = 0, h = 0;
+    const kdc_output base{0, 0, 0, 0};
+    // Every pixel of the tight buffer equals its first: a solid colour is
+    // never all-zero, so an untouched (zeroed) buffer cannot pass vacuously.
+    auto uniform_constant = [](const std::vector<uint8_t>& buf, int width, int height,
+                               uint8_t* out) {
+        if (!(buf[0] || buf[1] || buf[2])) return false;
+        std::memcpy(out, buf.data(), 4);
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+                if (std::memcmp(buf.data() + (static_cast<size_t>(y) * width + x) * 4, out, 4)) return false;
+        return true;
+    };
+    // JPEG 20×20 solid: the identity constant is the oracle.
+    uint8_t jpeg_constant[4] = {};
+    {
+        kdc_decoder* j = open_image((std::string(test_data) + "/images/jpeg.20x20.jpeg").c_str());
+        CHECK(kdc_decoder_configure(j, &base) == KDC_INFO_READY);
+        CHECK(kdc_decoder_output_size(j, &w, &h) == KDC_INFO_READY && w == 20 && h == 20);
+        std::vector<uint8_t> whole(20 * 80);
+        CHECK(kdc_decoder_read(j, whole.data(), whole.size(), 80, 20, &rows) == KDC_FRAME_DONE && rows == 20);
+        CHECK(uniform_constant(whole, 20, 20, jpeg_constant));
+        kdc_decoder_free(j);
+    }
+    // max_width 5 on 20×20: n = 2 of 8 (libjpeg 1/4), ceil(20*2/8) = 5 →
+    // {5,5}, the same constant — no overflow under sanitizers.
+    {
+        kdc_decoder* j = open_image((std::string(test_data) + "/images/jpeg.20x20.jpeg").c_str());
+        const kdc_output quarter{0, 5, 0, 0};
+        CHECK(kdc_decoder_configure(j, &quarter) == KDC_INFO_READY);
+        CHECK(kdc_decoder_output_size(j, &w, &h) == KDC_INFO_READY && w == 5 && h == 5);
+        std::vector<uint8_t> scaled(5 * 20);
+        CHECK(kdc_decoder_read(j, scaled.data(), scaled.size(), 20, 5, &rows) == KDC_FRAME_DONE && rows == 5);
+        uint8_t c[4] = {};
+        CHECK(uniform_constant(scaled, 5, 5, c));
+        CHECK(std::memcmp(c, jpeg_constant, 4) == 0);
+        kdc_decoder_free(j);
+    }
+    // max_width 2 on 20×20: the granularity floor — nothing fits even at
+    // 1/8 (3 > 2), the finest scale {3,3} is delivered, same constant.
+    {
+        kdc_decoder* j = open_image((std::string(test_data) + "/images/jpeg.20x20.jpeg").c_str());
+        const kdc_output tiny{0, 2, 0, 0};
+        CHECK(kdc_decoder_configure(j, &tiny) == KDC_INFO_READY);
+        CHECK(kdc_decoder_output_size(j, &w, &h) == KDC_INFO_READY && w == 3 && h == 3);
+        std::vector<uint8_t> scaled(3 * 12);
+        CHECK(kdc_decoder_read(j, scaled.data(), scaled.size(), 12, 3, &rows) == KDC_FRAME_DONE && rows == 3);
+        uint8_t c[4] = {};
+        CHECK(uniform_constant(scaled, 3, 3, c));
+        CHECK(std::memcmp(c, jpeg_constant, 4) == 0);
+        kdc_decoder_free(j);
+    }
+    // WebP 20×20 solid lossless: use_scaling exact fit 1/2 → {10,10} — the
+    // EXACT encoded colour — and premultiplied=1 through the same native
+    // scaled path (opaque source: premultiplication is the identity).
+    const uint8_t webp_constant[4] = {52, 130, 200, 255};
+    for (int premul = 0; premul <= 1; ++premul) {
+        kdc_decoder* s = open_image((std::string(test_data) + "/images/webp.20x20.webp").c_str());
+        const kdc_output half{0, 10, 0, premul};
+        CHECK(kdc_decoder_configure(s, &half) == KDC_INFO_READY);
+        CHECK(kdc_decoder_output_size(s, &w, &h) == KDC_INFO_READY && w == 10 && h == 10);
+        std::vector<uint8_t> scaled(10 * 40);
+        CHECK(kdc_decoder_read(s, scaled.data(), scaled.size(), 40, 10, &rows) == KDC_FRAME_DONE && rows == 10);
+        uint8_t c[4] = {};
+        CHECK(uniform_constant(scaled, 10, 10, c));
+        CHECK(std::memcmp(c, webp_constant, 4) == 0);
+        kdc_decoder_free(s);
+    }
+    {
+        kdc_decoder* s = open_image((std::string(test_data) + "/images/webp.20x20.webp").c_str());
+        CHECK(kdc_decoder_configure(s, &base) == KDC_INFO_READY);
+        std::vector<uint8_t> whole(20 * 80);
+        CHECK(kdc_decoder_read(s, whole.data(), whole.size(), 80, 20, &rows) == KDC_FRAME_DONE && rows == 20);
+        uint8_t c[4] = {};
+        CHECK(uniform_constant(whole, 20, 20, c));
+        CHECK(std::memcmp(c, webp_constant, 4) == 0);
+        kdc_decoder_free(s);
+    }
 }
 
 /* Region and scale request validation (task 4): a rect outside the
@@ -1058,6 +1161,19 @@ static void region_requests_are_validated(const char* test_data) {
     int32_t rows = 0;
     CHECK(kdc_decoder_read(d, buf, sizeof buf, 24, 2, &rows) == KDC_FRAME_DONE && rows == 2);
     kdc_decoder_free(d);
+    // A read whose max_rows cannot cover the region height is refused and
+    // leaves the caller's buffer (and *rows) untouched: no partial delivery.
+    {
+        kdc_decoder* r = open_image((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str());
+        const kdc_output crop{0, 0, 0, 0, 0, 0, 6, 2};  // whole image as the region: height 2
+        CHECK(kdc_decoder_configure(r, &crop) == KDC_INFO_READY);
+        std::vector<uint8_t> untouched(48, 0x5a);
+        rows = 99;
+        CHECK(kdc_decoder_read(r, untouched.data(), untouched.size(), 24, 1, &rows) == KDC_INVALID_ARGUMENT);
+        CHECK(rows == 99);
+        CHECK(untouched == std::vector<uint8_t>(48, 0x5a));
+        kdc_decoder_free(r);
+    }
 }
 
 int main(int argc, char** argv) {
@@ -1083,6 +1199,7 @@ int main(int argc, char** argv) {
     png_truncation_matches_whole(test_data);
     region_crop_matches_full_decode(test_data);
     native_scaling_is_coherent(test_data);
+    scaled_pixels_stay_solid(test_data);
     region_requests_are_validated(test_data);
     if (failures) std::printf("kodec_api: %d failure(s)\n", failures);
     else std::printf("kodec_api: OK\n");

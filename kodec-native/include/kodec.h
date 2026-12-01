@@ -74,9 +74,17 @@ typedef struct kdc_frame {
 typedef struct kdc_output {
     int32_t frame;
     int32_t max_width;      /* 0: no scaling; non-zero: downscale so the output fits —
-                               native for JPEG/WebP (largest supported scale whose
-                               output fits), KDC_UNSUPPORTED where no native scale
-                               exists (PNG) */
+                               native per engine, NEVER an upscale. Scale granularity:
+                               JPEG — the fractions n/8 of libjpeg-turbo (scale_num
+                               n 1..8, scale_denom 8; the largest fraction whose
+                               output ceil(dim*n/8) fits wins; libjpeg-turbo clamps
+                               every request below 1/8 up to 1/8, so nothing finer
+                               exists); WebP — any target via use_scaling (exact
+                               proportional fit); PNG — no engine scale
+                               (KDC_UNSUPPORTED). When even the finest native scale
+                               (JPEG 1/8) exceeds the request, that finest scale is
+                               still DELIVERED — never refused with
+                               KDC_INVALID_ARGUMENT: the caller downsamples further. */
     int32_t max_height;     /* 0: unconstrained on the height */
     int32_t premultiplied;  /* 1: natively premultiplied alpha when the codec provides it */
     /* Region of interest in ENCODED coordinates, before any scaling: the
@@ -127,12 +135,15 @@ KODEC_API kdc_status kdc_decoder_output_size(const kdc_decoder* decoder, int32_t
 
 /* Read the configured frame into dst as RGBA, in ONE pass.
  *
- * Arguments: dst holds height rows of stride bytes; the final row only needs
- * width*4 bytes, so size must be at least (height-1)*stride + width*4.
- * max_rows must cover ALL remaining rows of the frame (max_rows >= height):
- * a smaller value is rejected with KDC_INVALID_ARGUMENT and nothing is
- * written — there is no continuation. WebP only: stride must be a multiple
- * of 4 (KDC_INVALID_ARGUMENT, nothing written).
+ * Arguments: width/height are the geometry kdc_decoder_output_size reports —
+ * the configured region when one is configured, the whole (possibly natively
+ * scaled) engine output otherwise. dst holds height rows of stride bytes;
+ * the final row only needs width*4 bytes, so size must be at least
+ * (height-1)*stride + width*4. max_rows must cover ALL remaining delivered
+ * rows (max_rows >= height): a smaller value is rejected with
+ * KDC_INVALID_ARGUMENT and nothing is written — there is no continuation.
+ * WebP only: stride must be a multiple of 4 (KDC_INVALID_ARGUMENT, nothing
+ * written).
  *
  * On success: KDC_FRAME_DONE, *rows = height, the whole buffer is written.
  *

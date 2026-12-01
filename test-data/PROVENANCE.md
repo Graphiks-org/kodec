@@ -66,3 +66,14 @@ manifest at import into kodec: `verified 3131`, no mismatch. The 88 files
 not covered by the manifest — the 87 files of `capture-2026-11/` and the
 manifest itself — were verified blob-identical to
 `e3e8808a:codec/test-data`.
+
+## Post-import additions
+
+Generated for the native-scale fix round (task 4, 2026-11-30), as scaled
+decode oracles — not part of the as-is import above:
+
+- `images/jpeg.20x20.jpeg`: solid-colour (52,130,200) 20×20 baseline JPEG,
+  written by cjpeg (libjpeg-turbo) at quality 95 from a solid P6 PPM.
+  Decodes exactly uniform (52,131,200 — the DC quantization shift).
+- `images/webp.20x20.webp`: the same solid colour as a lossless WebP
+  (libwebp): exact colour at every scale.

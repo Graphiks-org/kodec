@@ -183,11 +183,15 @@ public:
         return true;
     }
     // Native scale: static images only (the facade refuses a scaled
-    // configure on an animated canvas, so the fragment path stays unscaled).
+    // configure on an animated canvas; both scaled entries below refuse too,
+    // so a defensive engine call can never composite an animation's
+    // FULL-SIZE canvas into a caller's scaled staging — that delegation was
+    // a geometry mismatch waiting to overflow). Unimplemented maps to
+    // KDC_UNSUPPORTED on both paths.
     bool supports_scale() const override { return !animated_; }
     Status decode_scaled_rgba(uint8_t* dst, size_t size, size_t stride,
                               int num, int den, int out_width, int out_height) override {
-        if (animated_) return decode_frame_rgba(dst, size, stride, 0);
+        if (animated_) return Status::Unimplemented;
         return decode(dst, size, stride, MODE_RGBA, den, out_width, out_height);
     }
     Status decode_scaled_premul(uint8_t* dst, size_t size, size_t stride,
@@ -206,9 +210,10 @@ public:
                       1, metadata_.width, metadata_.height);
     }
 private:
-    /* num is always 1 (the facade's enumeration); den 1 = no scaling, where
+    /* num is unused for WebP (no fraction exists); den 1 = no scaling, where
      * out_width/out_height are the encoded size — byte-for-byte the decode
-     * this file shipped before scaling existed. */
+     * this file shipped before scaling existed. Any other den (the facade's
+     * exact-target marker) asks use_scaling for the exact resolved output. */
     Status decode(uint8_t* dst, size_t size, size_t stride, WEBP_CSP_MODE mode,
                   int den, int out_width, int out_height) {
         rows_ = 0;
@@ -302,9 +307,10 @@ private:
         std::vector<uint8_t>().swap(stage_);
         std::vector<uint8_t>().swap(fbuf_);
     }
-    /* Starts a decoder over engine-owned staging (external memory). den > 1
-     * asks libwebp's native scale for the exact facade-resolved output
-     * (ceil(dim/den)); the staging is sized for that output. */
+    /* Starts a decoder over engine-owned staging (external memory). den
+     * other than 1 asks libwebp's native scale for the exact facade-resolved
+     * output (use_scaling, scaled_width/height = out_width/out_height); the
+     * staging is sized for that output. */
     Status start_incremental(uint8_t* memory, int stride, size_t size, WEBP_CSP_MODE mode,
                              int den, int out_width, int out_height) {
         stage_config_ = WebPDecoderConfig{};

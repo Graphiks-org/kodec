@@ -57,26 +57,70 @@ int chroma_width_divisor(int chroma) {
     }
 }
 
-/* Native-scale resolution: the largest supported denominator (num 1,
- * den 1/2/4/8/16 — the classic decimations libjpeg shares with the
- * facade's WebP request) whose output ceil(dim/den) — the libjpeg and
- * libwebp scaling formula, so the facade's numbers ARE the engine's —
- * fits within max_width/max_height (0: unconstrained). False when even
- * 1/16 does not fit: the request is refused, never over-delivered. */
-bool choose_scale(int64_t width, int64_t height, int64_t max_width, int64_t max_height,
-                  int32_t* den, int32_t* out_width, int32_t* out_height) {
-    static const int32_t kDenominators[] = {1, 2, 4, 8, 16};
-    for (const int32_t d : kDenominators) {
-        const int64_t w = (width + d - 1) / d;
-        const int64_t h = (height + d - 1) / d;
-        if ((max_width <= 0 || w <= max_width) && (max_height <= 0 || h <= max_height)) {
-            *den = d;
-            *out_width = static_cast<int32_t>(w);
-            *out_height = static_cast<int32_t>(h);
-            return true;
+/* Native-scale resolution per engine (task 4 fix round). JPEG decodes at
+ * the N/8 fractions of libjpeg (scale_num n, scale_denom 8, n 1..8, output
+ * ceil(dim*n/8) — the library's own jdiv_round_up formula, so the facade's
+ * numbers ARE the engine's). Finer denominators do not exist in practice:
+ * libjpeg-turbo CLAMPS every request with num*8 <= den up to 1/8
+ * (jdmaster.c), so a "1/16" would silently decode at 1/8 while the caller
+ * sized the buffer for 1/16 — the heap overflow this revision removes; the
+ * engine verifies its real output geometry against the request (jpeg_
+ * backend). WebP use_scaling accepts any target: the exact proportional
+ * fit. Neither engine upscales. The LARGEST scale whose output fits
+ * max_width/max_height (0: unconstrained) is picked; when even the finest
+ * native scale (JPEG 1/8) exceeds the request, that finest scale is still
+ * delivered — never a refusal — and the caller downsamples further. */
+void choose_scale(int format, int64_t width, int64_t height, int64_t max_width, int64_t max_height,
+                  int32_t* num, int32_t* den, int32_t* out_width, int32_t* out_height) {
+    if (format == 1) {  /* JPEG: the N/8 fractions, largest first. */
+        for (int32_t n = 8; n >= 1; --n) {
+            const int64_t w = (width * n + 7) / 8;
+            const int64_t h = (height * n + 7) / 8;
+            if ((max_width <= 0 || w <= max_width) && (max_height <= 0 || h <= max_height)) {
+                if (n == 8) { *num = 1; *den = 1; }  // identity: the unscaled path
+                else { *num = n; *den = 8; }
+                *out_width = static_cast<int32_t>(w);
+                *out_height = static_cast<int32_t>(h);
+                return;
+            }
         }
+        /* Nothing fits even at 1/8: the finest native scale is the best
+         * available — delivered as-is (the session's caller downsamples
+         * further); refusing would over-constrain the request. */
+        *num = 1; *den = 8;
+        *out_width = static_cast<int32_t>((width + 7) / 8);
+        *out_height = static_cast<int32_t>((height + 7) / 8);
+        return;
     }
-    return false;
+    /* WebP static: exact fit. The binding constraint is the smaller ratio,
+     * compared cross-multiplied in int64; the partner dimension follows
+     * proportionally, rounded to nearest and clamped (rounding can never
+     * exceed a bound: round(x) <= ceil(x) <= the integer bound). den 0 is
+     * the engine's exact-target marker (WebP has no fraction: any den
+     * other than 1 enables use_scaling with scaled_width/height). */
+    const bool by_w = max_width > 0 && max_width < width;
+    const bool by_h = max_height > 0 && max_height < height;
+    if (!by_w && !by_h) {
+        *num = 1; *den = 1;
+        *out_width = static_cast<int32_t>(width);
+        *out_height = static_cast<int32_t>(height);
+        return;
+    }
+    int64_t w, h;
+    if (by_w && (!by_h || max_width * height <= max_height * width)) {
+        w = max_width;
+        h = (height * max_width + width / 2) / width;
+    } else {
+        h = max_height;
+        w = (width * max_height + height / 2) / height;
+    }
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (max_width > 0 && w > max_width) w = max_width;
+    if (max_height > 0 && h > max_height) h = max_height;
+    *num = 1; *den = 0;
+    *out_width = static_cast<int32_t>(w);
+    *out_height = static_cast<int32_t>(h);
 }
 
 int chroma_height_divisor(int chroma) {
@@ -137,7 +181,8 @@ struct kdc_decoder {
     // real output, den 1 = none) and the region mapped onto it. The crop is
     // applied session-side, over the staging buffer before the copy to dst —
     // for every engine (spec §6.2: the result equals an engine crop).
-    int32_t scale_den = 1;               // native scale denominator (1: none)
+    int32_t scale_num = 1;               // native scale numerator (1: none or WebP marker)
+    int32_t scale_den = 1;               // native scale denominator (1: none, 8: JPEG n/8, 0: WebP exact target)
     int32_t out_width = 0, out_height = 0;
     bool region = false;                 // crop_* fields configured as a rect
     int32_t region_x = 0, region_y = 0, region_width = 0, region_height = 0;
@@ -393,19 +438,26 @@ kdc_status kdc_decoder_configure(kdc_decoder* decoder, const kdc_output* output)
         if (output->premultiplied != 0 && output->premultiplied != 1) return KDC_INVALID_ARGUMENT;
         if (output->frame < 0 || output->frame >= decoder->engine->frame_count()) return KDC_INVALID_ARGUMENT;
         // Inert until the Kotlin layer wires DecodeLimits (plan 4): the
-        // encoded dimensions always pass the default guards.
+        // fields below hold INT32_MAX by default so the encoded dimensions
+        // always pass. The comparison stays written against the members
+        // (not constants) on purpose: with the future Kotlin limits the
+        // branch fires, and the ints may hold any value then — no
+        // tautological-comparison situation exists in the shipped code.
         if (metadata.width > decoder->limits_max_width ||
             metadata.height > decoder->limits_max_height) return KDC_LIMIT;
         if (output->max_width < 0 || output->max_height < 0) return KDC_INVALID_ARGUMENT;
-        // Scaling is engine-native where it exists (JPEG scale_num/denom,
-        // WebP use_scaling — static images only) and refused where it does
-        // not (PNG, animated WebP), unchanged from the previous contract.
+        // Scaling is engine-native where it exists (JPEG n/8 scale_num/
+        // scale_denom, WebP use_scaling — static images only) and refused
+        // where it does not (PNG, animated WebP), unchanged from the
+        // previous contract. choose_scale ALWAYS resolves a geometry: even
+        // when the request is smaller than the finest native scale, the
+        // finest scale is delivered (never KDC_INVALID_ARGUMENT).
         const bool scaling = output->max_width != 0 || output->max_height != 0;
-        int32_t den = 1, out_w = metadata.width, out_h = metadata.height;
+        int32_t num = 1, den = 1, out_w = metadata.width, out_h = metadata.height;
         if (scaling) {
             if (!decoder->engine->supports_scale()) return KDC_UNSUPPORTED;
-            if (!choose_scale(metadata.width, metadata.height, output->max_width, output->max_height,
-                              &den, &out_w, &out_h)) return KDC_INVALID_ARGUMENT;
+            choose_scale(metadata.format, metadata.width, metadata.height,
+                         output->max_width, output->max_height, &num, &den, &out_w, &out_h);
         }
         // Region: all four fields 0 = the whole image (an origin without a
         // rect is refused); otherwise a positive rect INSIDE the encoded
@@ -431,6 +483,7 @@ kdc_status kdc_decoder_configure(kdc_decoder* decoder, const kdc_output* output)
         } else if (output->crop_x != 0 || output->crop_y != 0) {
             return KDC_INVALID_ARGUMENT;
         }
+        decoder->scale_num = num;
         decoder->scale_den = den;
         decoder->out_width = out_w;
         decoder->out_height = out_h;
@@ -526,11 +579,13 @@ kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, siz
         const kodec::Status engine_status =
             webp && decoder->output.premultiplied == 1
                 ? scaled ? decoder->engine->decode_scaled_premul(temp.data(), temp.size(), tight,
-                                                                 1, decoder->scale_den, out_w, out_h)
+                                                                 decoder->scale_num, decoder->scale_den,
+                                                                 out_w, out_h)
                          : decoder->engine->decode_premul(temp.data(), temp.size(), tight)
                 : decoder->output.frame == 0
                     ? scaled ? decoder->engine->decode_scaled_rgba(temp.data(), temp.size(), tight,
-                                                                   1, decoder->scale_den, out_w, out_h)
+                                                                   decoder->scale_num, decoder->scale_den,
+                                                                   out_w, out_h)
                              : decoder->engine->decode_rgba(temp.data(), temp.size(), tight)
                     : decoder->engine->decode_frame_rgba(temp.data(), temp.size(), tight, decoder->output.frame);
         int32_t delivered = decoder->engine->decoded_rows();
