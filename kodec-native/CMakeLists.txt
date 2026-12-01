@@ -49,7 +49,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/kodec_api.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/config/pnglibconf.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols.txt"
-    "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols.map")
+    "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols.map"
+    "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols_fault.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols_fault.map"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/kodec_fault_hooks.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fault_core.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fault_core.cpp")
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${KODEC_MODULE}/tools/prepare_native.py"
     RESULT_VARIABLE verification)
 if(NOT verification EQUAL 0)
@@ -114,10 +119,36 @@ set_tests_properties(corpus_decode PROPERTIES FIXTURES_REQUIRED CORPUS TIMEOUT 6
 # macOS shared library resolves its symbols two-level and would never see an
 # executable-side override, leaving libkodec.dylib's allocations uncountable.
 # kodec_backend stays static; the entry points are the harness's own sources.
-add_executable(fault_injection_test tests/fault_injection_test.cpp ${KODEC_SESSION_SOURCES})
+# The fault plumbing itself is the shared core (tests/fault_core.{h,cpp}),
+# which the libkodec_fault variant below compiles too — one implementation.
+add_executable(fault_injection_test tests/fault_injection_test.cpp tests/fault_core.cpp ${KODEC_SESSION_SOURCES})
+target_include_directories(fault_injection_test PRIVATE tests)
 target_link_libraries(fault_injection_test PRIVATE kodec_backend)
 add_test(NAME fault_injection COMMAND fault_injection_test "${KODEC_TEST_DATA}")
 set_tests_properties(fault_injection PROPERTIES TIMEOUT 300)
+
+# Fault-hook variant (JVM fault matrix): the same session sources with the
+# same shared fault core, as a second shared library whose kdc_fault_* C-ABI
+# hooks (include/kodec_fault_hooks.h) drive the exhausted-from-k injection
+# from Kotlin. TEST-ONLY: this target never ships. KODEC_FAULT_DYLIB forces
+# the plain-malloc tier — under two-level symbol resolution a dylib-side
+# malloc override would neither see nor safely interpose the engines' C
+# allocators, so the variant sweeps kodec's own C++ (operator-new) tier
+# only, exactly like the sanitizer build of the matrix above. kodec.h stays
+# frozen: the hooks live in their own header and their own export allowlist
+# (the pinned config/exported_symbols.* of the main library are untouched).
+add_library(kodec_fault SHARED ${KODEC_SESSION_SOURCES} tests/fault_core.cpp)
+target_include_directories(kodec_fault PUBLIC include PRIVATE tests)
+target_compile_definitions(kodec_fault PRIVATE KODEC_FAULT_DYLIB=1)
+target_link_libraries(kodec_fault PRIVATE kodec_backend)
+set(KODEC_FAULT_EXPORTS "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols_fault.txt")
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_link_options(kodec_fault PRIVATE "-Wl,-exported_symbols_list,${KODEC_FAULT_EXPORTS}")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols_fault.map"
+        "${CMAKE_CURRENT_BINARY_DIR}/exported_symbols_fault.map" COPYONLY)
+    target_link_options(kodec_fault PRIVATE "-Wl,--version-script,${CMAKE_CURRENT_BINARY_DIR}/exported_symbols_fault.map")
+endif()
 
 # Record actual source lists/hashes and flags, rather than upstream defaults.
 function(json_array output)
