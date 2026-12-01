@@ -172,13 +172,14 @@ internal class KodecSession private constructor(
     private val decoder: MemorySegment,
 ) : AutoCloseable {
 
-    private var closed: Boolean = false
+    /** Free-once guard, safe under concurrent [close] callers. */
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** The last `kdc_info` format seen READY (`KDC_FORMAT_NONE` until then). */
     private var knownFormat: Int = kdc_format.KDC_FORMAT_NONE.value.toInt()
 
     private fun checkOpen() {
-        check(!closed) { "kodec session is closed" }
+        check(!closed.get()) { "kodec session is closed" }
     }
 
     private fun checkBounds(array: ByteArray, offset: Int, length: Int) {
@@ -378,19 +379,20 @@ internal class KodecSession private constructor(
 
     /**
      * Frees the decoder and the arena together. Idempotent: the second close is a no-op
-     * (the native decoder is freed exactly once; methods after close throw).
+     * (the free-once guard is atomic, so concurrent [close] callers free exactly once;
+     * methods after close throw).
      *
      * Thread affinity: the arena is confined to its creating thread. The decoder itself is
      * freed through an unrestricted address segment, so the NATIVE decoder is released
-     * whatever thread calls close — a close from the wrong thread still never leaks it;
-     * the confined arena's close then throws [WrongThreadException] (propagated: misusing
-     * the confinement must be loud) and the staging segment is reclaimed by the FFM
-     * cleaner. Call close on the creating thread — that is the only path that closes the
-     * arena eagerly.
+     * whatever thread calls close; a foreign-thread close then throws
+     * [WrongThreadException] from the confined arena's close — and the WHOLE confined
+     * arena (not just a staging segment) is left to the FFM cleaner, while the owner's
+     * later close() is a silent no-op that never closes that arena eagerly. Only a close
+     * on the creating thread closes the arena eagerly; session methods belong on the
+     * creating thread.
      */
     override fun close() {
-        if (closed) return
-        closed = true
+        if (!closed.compareAndSet(false, true)) return
         try {
             kdc_decoder_free(MemorySegment.ofAddress(decoder.address()))
         } finally {

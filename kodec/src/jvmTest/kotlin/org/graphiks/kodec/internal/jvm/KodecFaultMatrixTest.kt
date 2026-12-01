@@ -32,6 +32,10 @@ import org.junit.Assume
  * OutOfMemory discipline holds everywhere, like the C++ matrix's sanitizer build; the
  * sweep is a deterministic sample of each window (boundaries + spread) where the C++ matrix
  * sweeps every k.
+ *
+ * The variant's FIVE `kdc_fault_*` hooks (`arm`, `disarm`, `count`, `reset`,
+ * `new_tier_at` — see `include/kodec_fault_hooks.h`) are not in the generated bindings;
+ * they are bound by hand through [SymbolLookup.libraryLookup].
  */
 class KodecFaultMatrixTest {
 
@@ -86,12 +90,16 @@ class KodecFaultMatrixTest {
         }
     }
 
-    /** The fault variant must be this task's session library; otherwise skip, loudly. */
+    /** The fault variant must be this task's session library, and its FILE must exist;
+     * otherwise skip with a label naming the missing artifact — never a silent green. */
     private fun withVariant(block: (FaultHooks) -> Unit) {
         val variantPath = System.getenv(KodecLibrary.LIB_ENV_VAR)
         Assume.assumeTrue(
-            "KODEC_NATIVE_LIB must point at the libkodec_fault variant for the fault matrix",
-            variantPath != null && Path.of(variantPath).fileName.toString().contains("fault"),
+            "libkodec_fault variant unavailable: KODEC_NATIVE_LIB must point at the built " +
+                "variant file (variantPath=$variantPath; build it with " +
+                "python3 kodec-native/tools/prepare_native.py --build)",
+            variantPath != null && Path.of(variantPath).fileName.toString().contains("fault") &&
+                Files.isRegularFile(Path.of(variantPath)),
         )
         KodecLibrary.ensureLoaded()
         FaultHooks.open(variantPath).use { hooks -> block(hooks) }
@@ -147,6 +155,17 @@ class KodecFaultMatrixTest {
         return hooks.count()
     }
 
+    /** Arms the exhausted-from-k injection around [probe], disarming even on failure —
+     * a red probe must never leave the allocator armed for the rest of the JVM. */
+    private inline fun <T> FaultHooks.withArmed(k: Long, probe: () -> T): T {
+        arm(k)
+        try {
+            return probe()
+        } finally {
+            disarm()
+        }
+    }
+
     /** Smallest Success/Success corpus image per format, non-premultiplied, non-BGRA. */
     private fun pickImage(dataDir: String, corpusDir: String, extension: String): ByteArray {
         val best = Files.readAllLines(Path.of(corpusDir, "decode.tsv")).drop(1)
@@ -176,14 +195,10 @@ class KodecFaultMatrixTest {
     @Test
     fun sessionCreationSurvivesAllocatorDenial() = withVariant { hooks ->
         // k = 1: the decoder object itself is denied — NULL by contract, no crash.
-        hooks.arm(1)
-        val denied = assertFailsWith<IllegalStateException> { KodecSession.open() }
-        hooks.disarm()
+        val denied = hooks.withArmed(1) { assertFailsWith<IllegalStateException> { KodecSession.open() } }
         assertTrue(denied.message!!.contains("NULL"), "the wrapper names the allocation failure")
         // k = 2: beyond the path — no failure, clean object, freeable.
-        hooks.arm(2)
-        val session = KodecSession.open()
-        hooks.disarm()
+        val session = hooks.withArmed(2) { KodecSession.open() }
         session.close()
     }
 
@@ -207,9 +222,7 @@ class KodecFaultMatrixTest {
         for (k in sampledKs(total)) {
             val faultedSession = KodecSession.open()
             faultedSession.use { session ->
-                hooks.arm(k)
-                val faulted = session.push(bytes)
-                hooks.disarm()
+                val faulted = hooks.withArmed(k) { session.push(bytes) }
                 assertEquals(Status.OutOfMemory, faulted, "k=$k")
                 // The C probe's re-sniff tick over whatever the ring retained.
                 assertEquals(Status.NeedInput, session.push(ByteArray(0)), "k=$k")
@@ -247,9 +260,7 @@ class KodecFaultMatrixTest {
             val session = KodecSession.open()
             session.use {
                 assertEquals(Status.NeedInput, it.push(bytes))
-                hooks.arm(k)
-                val faulted = it.info().status
-                hooks.disarm()
+                val faulted = hooks.withArmed(k) { it.info().status }
                 // New-tier-only variant: the exact OutOfMemory everywhere.
                 assertEquals(Status.OutOfMemory, faulted, "k=$k")
                 assertEquals(1, hooks.newTierAt(k), "k=$k must be a new-tier allocation")
@@ -293,9 +304,7 @@ class KodecFaultMatrixTest {
             session.use {
                 assertEquals(Status.NeedInput, it.push(bytes))
                 it.eof()
-                hooks.arm(k)
-                val faulted = it.info().status
-                hooks.disarm()
+                val faulted = hooks.withArmed(k) { it.info().status }
                 assertEquals(Status.OutOfMemory, faulted, "k=$k")
                 // Sticky by contract: info, configure and read repeat the mapped status.
                 assertEquals(faulted, it.info().status)
@@ -341,9 +350,9 @@ class KodecFaultMatrixTest {
                 assertEquals(Status.Success, it.configure())
                 val buffer = ByteArray(size) { 0x5a }
                 val intact = buffer.copyOf()
-                hooks.arm(k)
-                val faulted = it.read(buffer, stride = stride, maxRows = reference.height)
-                hooks.disarm()
+                val faulted = hooks.withArmed(k) {
+                    it.read(buffer, stride = stride, maxRows = reference.height)
+                }
                 // kodec's own staging precedes any engine output: exact OOM, nothing written.
                 assertEquals(Status.OutOfMemory, faulted.status, "k=$k")
                 assertEquals(0, faulted.value, "k=$k: *rows must be 0")
@@ -448,9 +457,9 @@ class KodecFaultMatrixTest {
             session.use {
                 val buffer = ByteArray(size) { 0x5a }
                 val intact = buffer.copyOf()
-                hooks.arm(k)
-                val faulted = it.read(buffer, stride = stride, maxRows = reference.height)
-                hooks.disarm()
+                val faulted = hooks.withArmed(k) {
+                    it.read(buffer, stride = stride, maxRows = reference.height)
+                }
                 assertEquals(Status.OutOfMemory, faulted.status, "k=$k")
                 assertEquals(0, faulted.value, "k=$k: *rows must be 0")
                 assertTrue(buffer.contentEquals(intact), "k=$k: nothing written")
@@ -476,15 +485,20 @@ class KodecFaultMatrixTest {
         session.close() // idempotent: the second close is a no-op
     }
 
+    /**
+     * Asserts the WrongThreadException contract of a foreign-thread close and that the
+     * process stays healthy afterwards. It does NOT directly observe the decoder's
+     * release: [KodecSession.close] frees the decoder through the unrestricted-address
+     * path before the confined arena throws — that release is verified independently by
+     * the native-side leak probe (task-4 review, section C), not from here.
+     */
     @Test
-    fun wrongThreadCloseFreesTheDecoderAndThrows() = withVariant { _ ->
+    fun wrongThreadCloseThrowsWrongThreadException() = withVariant { _ ->
         val session = KodecSession.open()
         var thrown: Throwable? = null
         val closer = Thread { thrown = runCatching { session.close() }.exceptionOrNull() }
         closer.start()
         closer.join()
-        // The arena is confined: the wrong-thread close freed the decoder (no native
-        // leak) and then threw from arena.close().
         assertTrue(thrown is WrongThreadException, "expected WrongThreadException, got $thrown")
         // The freed decoder left the process healthy: a fresh session still decodes.
         val bytes = pickImage(

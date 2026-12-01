@@ -121,6 +121,18 @@ class CorpusJvmTest {
         // honest count of byte comparisons, NOT the 2968 golden files the TSV carries.
         assertEquals(2645, comparedGoldens, "compared-golden count drifted")
         assertEquals(580, successDecodes, "Success-decode count drifted")
+        // The "-" decode column is EXACTLY the failed opens (frozen-corpus shape):
+        // 1200 rows = 1104 truncated-open + 95 corrupt-open + 1 unsupported-open
+        // (24 of them BGRA rows); every Success open carries a decode verdict.
+        val dashRows = cases.count { it.decode == "-" }
+        val failedOpens = cases.count { it.open != "Success" }
+        println(
+            "decode \"-\": $dashRows rows, identical to the failed opens: $failedOpens " +
+                "(truncated-open ${cases.count { it.open == "IncompleteInput" }}, " +
+                "corrupt-open ${cases.count { it.open == "InvalidInput" }}, " +
+                "unsupported-open ${cases.count { it.open == "Unimplemented" }})",
+        )
+        assertEquals(failedOpens, dashRows, "the \"-\" decode column must be exactly the failed opens")
         assertTrue(failures.isEmpty(), "${failures.size} corpus failures; first:\n${failures.take(20).joinToString("\n")}")
     }
 
