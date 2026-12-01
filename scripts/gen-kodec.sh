@@ -34,9 +34,15 @@ fi
 
 # Mount the common Git directory at its host path too: linked-worktree
 # submodules use absolute gitdir paths, and generate.sh verifies their commit.
+# The safe.directory entries let the container's root user run git over the
+# runner-owned bind mount without tripping the dubious-ownership check (CI
+# runners checkout as a non-root user; local worktrees as the local user).
 docker run --rm --platform "$DOCKER_PLATFORM" "${TTY_ARGS[@]}" \
     -v "$REPO_ROOT:/work" \
     -v "$REPO_ROOT:$REPO_ROOT" \
     -v "$GIT_COMMON_DIR:$GIT_COMMON_DIR:ro" \
     -v kodec-gradle-cache:/root/.gradle \
+    -e GIT_CONFIG_COUNT=1 \
+    -e GIT_CONFIG_KEY_0=safe.directory \
+    -e GIT_CONFIG_VALUE_0=/work \
     "$IMAGE" bash /work/docker/kodec-codegen/generate.sh

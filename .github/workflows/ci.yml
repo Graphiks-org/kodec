@@ -26,6 +26,16 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
+      # Git trusts the checkout for the native build's verification steps
+      # (prepare_native.py drives git over kodec-native and the pinned
+      # dependency checkouts).
+      - name: Trust the checkout for git (safe.directory)
+        if: steps.test-strategy.outputs.strategy == 'deep'
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/kodec-native"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/third_party/kextract"
+
       # Step 1: Determine the test strategy (Deep vs Fast-Track)
       # Check whether the PR targets 'master' or the current branch is 'master'
       - name: Determine Test Strategy
@@ -46,13 +56,36 @@ jobs:
         run: ./gradlew :kodec:jvmTest :kodec:checkKotlinAbi --no-daemon --stacktrace
 
       # Step 3: Run Deep tests (kodec `check`, which includes the native build
-      # and tests)
+      # and tests, the JVM binding suite (corpus replay + fault matrix), and
+      # the ABI dump check)
       # Runs only for pushes to or pull requests targeting 'master'
       - name: Run Deep Tests
         if: steps.test-strategy.outputs.strategy == 'deep'
         run: ./gradlew :kodec:prepareNative check --no-daemon --stacktrace
 
-      # Step 3b: Python tooling tests. `check` above has built libkodec, so
+      # Step 3b: Skip policy for the binding tests. The deep track builds both
+      # native libraries, so CorpusJvmTest and KodecFaultMatrixTest must RUN —
+      # a labelled skip can never mask a broken build on the deep track.
+      - name: Fail on skipped binding tests (skip policy)
+        if: steps.test-strategy.outputs.strategy == 'deep'
+        run: |
+          python3 - <<'EOF'
+          import glob, sys, xml.etree.ElementTree as ET
+          bad = []
+          for path in (glob.glob("kodec/build/test-results/jvmTest/TEST-*.xml") +
+                       glob.glob("kodec/build/test-results/jvmFaultTest/TEST-*.xml")):
+              suite = path.rsplit("TEST-", 1)[-1].removesuffix(".xml")
+              root = ET.parse(path).getroot()
+              tests, skipped, failures = (int(root.get(name, 0)) for name in ("tests", "skipped", "failures"))
+              print(f"{suite}: tests={tests} skipped={skipped} failures={failures}")
+              if "CorpusJvmTest" in suite or "KodecFaultMatrixTest" in suite:
+                  if tests == 0 or skipped != 0 or failures != 0:
+                      bad.append(suite)
+          if bad:
+              sys.exit(f"skip policy violated (deep track: binding tests must run, not skip): {', '.join(bad)}")
+          EOF
+
+      # Step 3c: Python tooling tests. `check` above has built libkodec, so
       # the export-allowlist tests can inspect the real binary here.
       - name: Run Python tooling tests
         if: steps.test-strategy.outputs.strategy == 'deep'
@@ -92,3 +125,41 @@ jobs:
           check_clean malformed_input   "$BIN/malformed_input_test" test-data/images
           check_clean corpus_decode     "$BIN/corpus_decode_test" "$BIN/corpus" test-data
           check_clean fault_injection   "$BIN/fault_injection_test" test-data
+
+  # Codegen byte-stability on the canonical platform: regenerate the JVM
+  # bindings with the pinned kextract inside the Docker image and require the
+  # tracked sources to come back byte-identical. Deep track only (it costs a
+  # Docker image build); ubuntu runners are amd64, so the canonical platform
+  # runs natively — no emulation.
+  codegen-integrity:
+    name: Codegen byte-stability (canonical linux/amd64)
+    runs-on: ubuntu-latest
+    if: github.base_ref == 'master' || github.ref == 'refs/heads/master'
+    steps:
+      - name: Checkout Code (with the pinned kextract submodule)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # The runner checks out as a non-root user while the container's git
+      # runs as root over the bind mount; gen-kodec.sh passes the
+      # safe.directory entry into the container, and this line covers the
+      # host-side git calls of the wrapper and the Gradle-native build.
+      - name: Trust the checkout for git (safe.directory)
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/third_party/kextract"
+
+      - name: Regenerate the JVM bindings (Docker, pinned kextract)
+        run: ./scripts/gen-kodec.sh
+
+      # The gate: regeneration must reproduce the tracked binding bytes exactly.
+      - name: Assert the regeneration diff is empty (byte-stability gate)
+        run: |
+          if [ -n "$(git status --porcelain -- kodec/src/jvmMain/kotlin/org/graphiks/kodec/internal/jvm/generated)" ]; then
+            echo "::error::regenerated bindings differ from the tracked sources:"
+            git diff -- kodec/src/jvmMain/kotlin/org/graphiks/kodec/internal/jvm/generated
+            git status --porcelain -- kodec/src/jvmMain/kotlin/org/graphiks/kodec/internal/jvm/generated
+            exit 1
+          fi
+          echo "regeneration is byte-identical to the tracked bindings"
