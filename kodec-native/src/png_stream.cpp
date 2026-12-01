@@ -1,0 +1,342 @@
+#include "png_stream.h"
+
+#include <png.h>
+
+#include <cstdlib>
+#include <limits>
+#include <setjmp.h>
+
+namespace kodec {
+namespace {
+
+/* Error confinement mirrors the engine (png_backend.cpp): each setjmp
+ * leaf contains only trivial automatic objects, so neither a library
+ * longjmp nor our callbacks cross a C++ destructor or escape this file.
+ * The error/allocation/pixel-format policy itself (error_fn, the malloc
+ * latch, unknown chunks, transforms) is png_policy in png_stream.h: one
+ * shared definition for the engine and the stream. */
+
+enum class Feed { Clean, OutOfMemory, DataError };
+
+/* All libpng jumps terminate in this leaf: only trivial automatic objects
+ * live between setjmp and png_process_data; the callbacks mutate the
+ * stream's fields from outside. */
+Feed feed_leaf(png_structp png, png_infop info, Status* verdict,
+               const uint8_t* bytes, size_t count) {
+    if (setjmp(png_jmpbuf(png)))
+        return *verdict == Status::OutOfMemory ? Feed::OutOfMemory : Feed::DataError;
+    png_process_data(png, info, const_cast<png_bytep>(bytes), count);
+    return Feed::Clean;
+}
+
+/* info_fn fires when the first IDAT header reaches libpng — the D6 point.
+ * The session's metadata itself was built earlier, at the cursor's sight
+ * of the same header (the engine's read_header contract); this callback
+ * only arms the row format for the combining callbacks. */
+void info_fn(png_structp p, png_infop i) {
+    auto* s = static_cast<PngStream*>(png_get_progressive_ptr(p));
+    s->height_ = int(png_get_image_height(p, i));
+    s->final_pass_ = png_get_interlace_type(p, i) == PNG_INTERLACE_ADAM7 ? 6 : 0;
+    png_policy::transforms(p, i);
+    png_read_update_info(p, i);
+}
+
+/* Every decoded row is combined into the staging canvas at its final
+ * place; a last-pass row (pass 6 of Adam7, pass 0 otherwise) completes
+ * one more output row. Partial earlier passes stay in the canvas at
+ * their touched positions — exactly what the corpus goldens pin for
+ * truncations (partial Adam7 pixels in every touched row). The canvas is
+ * always armed before any IDAT payload is fed (the stream stops at the
+ * IDAT header until arm_canvas); the guard is defensive. */
+void row_fn(png_structp p, png_bytep row, png_uint_32 y, int pass) {
+    auto* s = static_cast<PngStream*>(png_get_progressive_ptr(p));
+    if (!s->staging_ready_) return;
+    png_progressive_combine_row(p, s->staging_.data() + size_t(y) * size_t(s->row_stride_), row);
+    if (pass == s->final_pass_) ++s->rows_complete_;
+}
+
+void end_fn(png_structp p, png_infop) {
+    static_cast<PngStream*>(png_get_progressive_ptr(p))->feeding_done_ = true;
+}
+
+}  // namespace
+
+struct PngStream::PngOwner {
+    png_structp png = nullptr;
+    png_infop info = nullptr;
+};
+
+PngStream::PngStream(InputBuffer& ring) : ring_(ring) {}
+
+PngStream::~PngStream() {
+    if (owner_) {
+        if (owner_->png) png_destroy_read_struct(&owner_->png, &owner_->info, nullptr);
+        delete owner_;
+    }
+}
+
+void PngStream::restart() {
+    /* Wholesale reset after a transient allocation failure: a fresh
+     * libpng state re-reads the whole retained input (the PNG stream
+     * never consumes the ring), so the next progress() replays the parse
+     * from byte 0 with the same deterministic results. */
+    if (owner_) {
+        if (owner_->png) png_destroy_read_struct(&owner_->png, &owner_->info, nullptr);
+        delete owner_;
+        owner_ = nullptr;
+    }
+    fed_ = 0;
+    walk_pos_ = 8;
+    walk_ihdr_ = walk_plte_ = walk_idat_ = false;
+    feeding_done_ = false;
+    aborted_ = false;
+    header_ok_ = false;
+    idat_offset_ = 0;
+    dims_parsed_ = false;
+    dims_width_ = dims_height_ = 0;
+    staging_ready_ = false;
+    staging_.clear();
+    staging_.shrink_to_fit();
+    width_ = height_ = final_pass_ = row_stride_ = 0;
+    rows_complete_ = 0;
+    pixel_status_ = Status::Success;
+    leaf_status_ = Status::ErrorInInput;
+    libpng_oom_ = false;
+    status_ = Status::IncompleteInput;
+    /* definitive_ is sticky on purpose: a settled verdict cannot change
+     * (the same bytes decide it again on the replay). */
+}
+
+/* The IDAT transition: the chunk cursor just saw the IDAT header — the
+ * point where the engine's read_header turns true. Build the verdict's
+ * metadata from the byte prefix [0, idat) — zero copies, the ring window
+ * is contiguous and all pre-IDAT chunks are complete in it. The staging
+ * canvas is NOT allocated here (the streaming contract defers the full
+ * w×4×h buffer until the caller asks for rows or end of stream); the
+ * iCCP inflate stays: kdc_info.profile_size is metadata the session must
+ * report at first READY, and it is bounded by the iCCP chunk in the ring.
+ * Returns false when a verdict settled here instead (dimension envelope,
+ * transient OOM). */
+bool PngStream::begin_idat(const uint8_t* data, size_t idat) {
+    header_ok_ = true;
+    idat_offset_ = idat;
+    /* The engine's open_png guards, applied at the same point: read_header
+     * succeeded (the IDAT header is seen), dimensions known. A malformed
+     * IHDR never reaches here — libpng refused it while it was fed (the
+     * engine's read_header then fails the same way). Zero dimensions are a
+     * malformed image (InvalidInput); the envelope (w×4×h over INT32_MAX)
+     * is the engine's open-time dimension limit (LimitExceeded → KDC_LIMIT). */
+    if (dims_width_ == 0 || dims_height_ == 0) {
+        definitive_ = true;
+        status_ = Status::InvalidInput;
+        return false;
+    }
+    if (uint64_t(dims_width_) * 4u * uint64_t(dims_height_) >
+        uint64_t(std::numeric_limits<int32_t>::max())) {
+        definitive_ = true;
+        status_ = Status::LimitExceeded;
+        return false;
+    }
+    /* Metadata: the engine's open_png fields from the same prefix. The
+     * libpng queries read the pre-IDAT chunk state (IHDR through the last
+     * ancillary chunk are all fed); the scans walk the window in place. */
+    png_structp png = owner_->png;
+    png_infop info = owner_->info;
+    metadata_.format = 0;  // PNG
+    metadata_.width = int(png_get_image_width(png, info));
+    metadata_.height = int(png_get_image_height(png, info));
+    const int color_type = int(png_get_color_type(png, info));
+    const bool trns = png_get_valid(png, info, PNG_INFO_tRNS) != 0;
+    metadata_.opaque = !(color_type & PNG_COLOR_MASK_ALPHA) && !trns ? 1 : 0;
+    /* D6: the eXIf scan stops at the IDAT header — a late eXIf (after
+     * the pixels) is ignored, matching original Skia. */
+    metadata_.origin = exif_origin(data, idat_offset_);
+    const std::vector<uint8_t> icc = raw_icc(data, idat_offset_);
+    metadata_.icc = icc;
+    metadata_.color_kind = !icc.empty() ? 2 : (png_get_valid(png, info, PNG_INFO_sRGB) ? 1 : 0);
+    status_ = Status::Success;
+    return true;
+}
+
+void PngStream::arm_canvas() {
+    if (!header_ok_ || staging_ready_) return;
+    /* The staging canvas, prefilled like the engine's decode target
+     * (PngDecoder::decode_rgba): zeros, with the alpha channel at 255 for
+     * an opaque image. Rows only arrive from the IDAT payload, fed after
+     * this — no callback can observe the canvas before the prefill. */
+    width_ = metadata_.width;
+    height_ = metadata_.height;
+    row_stride_ = width_ * 4;
+    staging_.assign(size_t(row_stride_) * size_t(height_), 0);
+    if (metadata_.opaque)
+        for (int y = 0; y < height_; ++y)
+            for (int x = 0; x < width_; ++x)
+                staging_[size_t(y) * size_t(row_stride_) + size_t(x) * 4 + 3] = 255;
+    staging_ready_ = true;
+}
+
+Status PngStream::settled_status() const {
+    if (pixel_status_ != Status::Success) return pixel_status_;  // ErrorInInput
+    /* Rows decide, not IEND: the engine's read_pixels returns Success as
+     * soon as the last row's final pass is in, even mid-IDAT (the
+     * corpus's interlace truncations past the last row decode to
+     * Success). */
+    return rows_complete_ >= height_ ? Status::Success : Status::IncompleteInput;
+}
+
+bool PngStream::progress() {
+    if (definitive_) return false;      // settled verdict: sticky
+    if (feeding_done_ || aborted_) return header_ok_;  // nothing more to feed
+    if (header_ok_ && !staging_ready_) return true;    // canvas deferred: stop at the IDAT header until arm_canvas()
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    ring_.whole(&data, &size);
+    if (size < 8) return false;         // not even the signature yet
+    try {
+        /* One libpng state for the whole stream. Creation returns null
+         * on exhaustion (no longjmp yet — the jump buffer is only armed
+         * in the feed leaf); failure here is transient like any other. */
+        if (!owner_) {
+            PngOwner* created = new PngOwner;
+            created->png = png_create_read_struct_2(PNG_LIBPNG_VER_STRING, &leaf_status_,
+                                                    png_policy::error_fn, png_policy::warning_fn,
+                                                    &libpng_oom_, png_policy::png_malloc_latch,
+                                                    png_policy::png_free_latch);
+            if (!created->png) {
+                delete created;
+                status_ = Status::OutOfMemory;
+                return false;
+            }
+            created->info = png_create_info_struct(created->png);
+            if (!created->info) {
+                png_destroy_read_struct(&created->png, nullptr, nullptr);
+                delete created;
+                status_ = Status::OutOfMemory;
+                return false;
+            }
+            png_set_crc_action(created->png, PNG_CRC_ERROR_QUIT, PNG_CRC_WARN_DISCARD);
+            png_policy::unknown_policy(created->png);
+            png_set_progressive_read_fn(created->png, this, info_fn, row_fn, end_fn);
+            owner_ = created;
+        }
+        /* The feed follows the engine's cursor contract exactly: the
+         * signature, then per chunk its header, then payload and CRC (or
+         * only the available bytes of a partial tail — never a double
+         * feed, fed_ tracks the exact position). Nothing after IEND is
+         * ever presented to libpng. The chunk walk resumes from walk_pos_
+         * (the last boundary the cursor reached): O(new bytes) per call,
+         * whatever the poll pattern. */
+        if (fed_ < 8) {
+            leaf_status_ = Status::ErrorInInput;
+            libpng_oom_ = false;
+            const Feed leaf = feed_leaf(owner_->png, owner_->info, &leaf_status_, data, 8);
+            if (leaf != Feed::Clean) {
+                if (leaf == Feed::OutOfMemory) {
+                    restart();
+                    status_ = Status::OutOfMemory;
+                    return false;
+                }
+                aborted_ = true;  // a sniffed signature cannot trip libpng; uniform anyway
+                return false;
+            }
+            fed_ = 8;
+        }
+        ChunkCursor cursor{data, size};
+        cursor.pos = walk_pos_;
+        cursor.ihdr = walk_ihdr_;
+        cursor.plte = walk_plte_;
+        cursor.idat = walk_idat_;
+        while (!feeding_done_ && !aborted_) {
+            Chunk chunk{};
+            /* The walk resumes at the last chunk it reached (its START,
+             * with the flags as they stood before it): the cursor drives
+             * the feeding (fed_ catches up per chunk), so the cached
+             * position may never skip an unfed chunk — a resumed walk
+             * re-reads one chunk header, O(1) per call. */
+            walk_pos_ = cursor.pos;
+            walk_ihdr_ = cursor.ihdr;
+            walk_plte_ = cursor.plte;
+            walk_idat_ = cursor.idat;
+            if (!cursor.next(chunk)) break;  // <8 bytes for a header: wait
+            if (chunk.after_ihdr && chunk.before_idat && chunk.is("acTL")) {
+                /* The engine's open_png animation scan: a complete or
+                 * partial acTL before IDAT is a definitive verdict, and
+                 * the same bytes decide it at end of stream. */
+                definitive_ = true;
+                status_ = Status::Unimplemented;
+                return false;
+            }
+            if (chunk.is("IHDR") && chunk.complete && chunk.length == 13 && !dims_parsed_) {
+                dims_width_ = be32(data + chunk.offset + 8);
+                dims_height_ = be32(data + chunk.offset + 12);
+                dims_parsed_ = true;
+            }
+            const size_t header_end = chunk.offset + 8;
+            const size_t chunk_end = chunk.complete ? header_end + chunk.length + 4 : size;
+            if (chunk.is("IDAT") && !header_ok_) {
+                if (!begin_idat(data, chunk.offset)) return false;   // definitive verdict (malformed IHDR / dimension envelope)
+                if (!staging_ready_) break;  // canvas deferred: the next progress() (after arm_canvas) feeds the IDAT payload
+            }
+            if (fed_ < chunk_end) {
+                const size_t from = fed_ < chunk.offset ? chunk.offset : fed_;
+                leaf_status_ = Status::ErrorInInput;
+                libpng_oom_ = false;
+                const Feed leaf = feed_leaf(owner_->png, owner_->info, &leaf_status_,
+                                            data + from, chunk_end - from);
+                fed_ = chunk_end;
+                if (leaf != Feed::Clean) {
+                    if (leaf == Feed::OutOfMemory) {
+                        restart();
+                        status_ = Status::OutOfMemory;
+                        return false;
+                    }
+                    if (header_ok_) {
+                        /* Pixel-phase data error (IDAT CRC, late
+                         * critical chunk, misplaced IHDR): the engine's
+                         * read_pixels longjmps out the same way and
+                         * reports ErrorInInput over the rows decoded so
+                         * far. The libpng state is dead: no further
+                         * feeding — the verdict settles at read time. */
+                        pixel_status_ = Status::ErrorInInput;
+                        feeding_done_ = true;
+                    } else {
+                        /* Header-phase data error (a bad critical CRC,
+                         * an invalid IHDR): the engine's read_header
+                         * fails the same way and open_png turns that
+                         * into IncompleteInput at end of stream. */
+                        aborted_ = true;
+                    }
+                    break;
+                }
+            }
+        }
+        return header_ok_;  // status_ was set to Success by begin_idat
+    } catch (const std::bad_alloc&) {
+        /* A prefix scan or the staging canvas ran out of memory:
+         * transient by contract, the replay starts from byte 0. */
+        restart();
+        status_ = Status::OutOfMemory;
+        return false;
+    }
+}
+
+Status PngStream::decode_rgba(uint8_t* dst, size_t size, size_t stride) {
+    /* The engine's decode target guard (PngDecoder::decode_rgba), then
+     * the whole canvas: zeros and opaque alpha beyond the decoded
+     * pixels, partial Adam7 pixels in every touched row — the facade
+     * copies all height rows for a PNG regardless of the verdict. */
+    const int width = metadata_.width, height = metadata_.height;
+    const size_t row = size_t(width) * 4;
+    if (!dst || stride < row || size < row || size_t(height - 1) > (size - row) / stride)
+        return Status::InvalidParameters;
+    /* The deferred canvas: a session that never read before end of stream
+     * arms here (the end-of-stream open path). bad_alloc propagates —
+     * transient, the replay restarts from byte 0. */
+    if (!staging_ready_) arm_canvas();
+    if (!staging_ready_) return Status::InternalError;
+    for (int y = 0; y < height; ++y)
+        std::memcpy(dst + size_t(y) * stride, staging_.data() + size_t(y) * size_t(row_stride_), row);
+    return settled_status();
+}
+
+}  // namespace kodec

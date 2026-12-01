@@ -67,3 +67,28 @@ jobs:
         run: |
           python3 kodec-native/tools/prepare_native.py --build --sanitizers
           ctest --test-dir kodec-native/build/native --output-on-failure
+
+      # macOS `leaks` covers what ASan cannot here (leak detection): each
+      # native test binary must exit with no leaked allocation. The
+      # non-sanitizer build from `check` above is the one audited.
+      - name: Leak check (leaks -atExit, per native test binary)
+        if: steps.test-strategy.outputs.strategy == 'deep'
+        run: |
+          BIN=kodec-native/build/native
+          python3 kodec-native/tools/extract_corpus.py --test-data test-data --out "$BIN/corpus" >/dev/null
+          check_clean() {
+            local name="$1"; shift
+            echo ":: group::leaks -atExit $name"
+            local out
+            out=$(leaks -atExit -- "$@" 2>&1) || true
+            echo "$out" | tail -3
+            if echo "$out" | grep -qE "[1-9][0-9]* leaks for"; then
+              echo "::endgroup::"
+              exit 1
+            fi
+            echo "::endgroup::"
+          }
+          check_clean kodec_api_test    "$BIN/kodec_api_test" test-data
+          check_clean malformed_input   "$BIN/malformed_input_test" test-data/images
+          check_clean corpus_decode     "$BIN/corpus_decode_test" "$BIN/corpus" test-data
+          check_clean fault_injection   "$BIN/fault_injection_test" test-data

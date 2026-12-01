@@ -17,7 +17,11 @@ struct JpegError { jpeg_error_mgr base; jmp_buf jump; };
 void jpeg_failure(j_common_ptr c) { longjmp(reinterpret_cast<JpegError*>(c->err)->jump, 1); }
 void jpeg_quiet(j_common_ptr) {}
 Status failure(const JpegError& e) {
-    return e.base.msg_code == JERR_OUT_OF_MEMORY ? Status::OutOfMemory : Status::InvalidInput;
+    if (e.base.msg_code == JERR_OUT_OF_MEMORY) return Status::OutOfMemory;
+    /* The libjpeg open-time dimension guard (JPEG_MAX_DIMENSION, jdinput.c)
+       is a limit, not a data error: the session maps it to KDC_LIMIT. */
+    if (e.base.msg_code == JERR_IMAGE_TOO_BIG) return Status::LimitExceeded;
+    return Status::InvalidInput;
 }
 void source_init(j_decompress_ptr) {}
 boolean source_fill(j_decompress_ptr c) {
@@ -58,15 +62,30 @@ Status header_leaf(ReadOwner* o) {
     jpeg_save_markers(&o->c, JPEG_APP0 + 2, 0xffff);
     return jpeg_read_header(&o->c, TRUE) == JPEG_HEADER_OK ? Status::Success : Status::IncompleteInput;
 }
-Status pixels_leaf(ReadOwner* o, uint8_t* dst, size_t stride, int* rows) {
+Status pixels_leaf(ReadOwner* o, uint8_t* dst, size_t stride, int* rows, int num, int den,
+                   int expected_width, int expected_height) {
     if (setjmp(o->e.jump)) return failure(o->e);
     auto* c = &o->c;
     if (c->jpeg_color_space != JCS_RGB && c->jpeg_color_space != JCS_YCbCr &&
         c->jpeg_color_space != JCS_GRAYSCALE) return Status::InvalidConversion;
     c->out_color_space = JCS_EXT_RGBA;
+    // Native scale: set between read_header and start_decompress; num=den=1
+    // is the library default, so the unscaled path is untouched. The facade
+    // resolves n/8 (num n 1..8, den 8): libjpeg-turbo CLAMPS every request
+    // with num*8 <= den up to 1/8 (jdmaster.c), so finer denominators would
+    // silently decode at 1/8 — the expected geometry below is authoritative.
+    c->scale_num = num; c->scale_denom = den;
     c->dct_method = JDCT_ISLOW; c->do_fancy_upsampling = TRUE;
     c->buffered_image = c->progressive_mode;
     if (!jpeg_start_decompress(c)) return Status::InvalidInput;
+    // The engine's real output must equal the facade's resolved geometry
+    // (ceil(dim*num/den), the jdiv_round_up formula the facade applies). Any
+    // mismatch — a clamped or clamped-away fraction above all — would make
+    // the row loop below overflow the tightly sized staging: refuse before
+    // writing a single byte (the session maps to KDC_INVALID_ARGUMENT,
+    // nothing written).
+    if (c->output_width != expected_width || c->output_height != expected_height)
+        return Status::InvalidParameters;
     if (c->progressive_mode) {
         int last = 0;
         while (!jpeg_input_complete(c)) {
@@ -130,6 +149,36 @@ int jpeg_exif_origin(const uint8_t* p, size_t size) {
     return 1;
 }
 constexpr char icc_signature[] = "ICC_PROFILE";
+/* Lossless SOF detection over the stable bytes: the first SOF marker
+ * decides (a SOF always precedes SOS, so the header prefix the decoder
+ * and the streaming verdict hold is enough). SOF3 (0xC3, Huffman) and
+ * SOF11 (0xCB, arithmetic) are lossless — libjpeg ignores scale_num/
+ * scale_denom there; the differential SOFs (0xC5/0xC6/0xC7/0xCD..) never
+ * reach a decoder at all (libjpeg refuses them at open). A length-bearing
+ * segment is skipped by its two-byte length; stand-alone markers without
+ * one (TEM, RST, SOI, EOI) advance by their two bytes. Malformed input
+ * degrades to "not lossless": the engine's expected-geometry guard still
+ * refuses any scaled request a misdetection could let through. */
+bool jpeg_lossless_sof(const uint8_t* data, size_t size) {
+    if (size < 4 || data[0] != 0xff || data[1] != 0xd8) return false;
+    size_t pos = 2;
+    while (pos + 2 <= size) {
+        if (data[pos] != 0xff) return false;
+        const uint8_t marker = data[pos + 1];
+        if (marker == 0xff) { ++pos; continue; }  // fill bytes
+        if (marker == 0x00 || marker == 0x01 || (marker >= 0xd0 && marker <= 0xd9)) {
+            pos += 2;
+            continue;  // no length: TEM, RST0-7 (and a stuffed 0xFF 0x00)
+        }
+        if (marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc)
+            return marker == 0xc3 || marker == 0xcb;  // the first SOF decides
+        if (pos + 4 > size) return false;
+        const size_t length = (size_t(data[pos + 2]) << 8) | data[pos + 3];
+        if (length < 2) return false;
+        pos += 2 + length;
+    }
+    return false;
+}
 Metadata jpeg_metadata(const ReadOwner& o) {
     Metadata m{static_cast<int>(o.c.image_width), static_cast<int>(o.c.image_height), 1, 1, 1, 0, {}};
     jpeg_saved_marker_ptr parts[256]{};
@@ -165,6 +214,19 @@ class JpegDecoder final : public Decoder {
     // Cached for query_yuva: -2 = not computed.
     mutable int yuva_subsampling_ = -2;
     mutable int yuva_row_bytes_[3] = {0, 0, 0};
+    // Cached for supports_scale. Lossless JPEG (SOF3/SOF11, see
+    // jpeg_lossless_sof) has no DCT scaling — libjpeg ignores scale_num/
+    // scale_denom there, so a scaled request would silently decode at
+    // full size into a scaled staging.
+    mutable bool lossless_ = false;
+    mutable bool lossless_computed_ = false;
+    bool is_lossless() const {
+        if (!lossless_computed_) {
+            lossless_ = jpeg_lossless_sof(bytes_.data(), bytes_.size());
+            lossless_computed_ = true;
+        }
+        return lossless_;
+    }
     // Computes the YUVA subsampling like SkJpegCodec::is_yuv_supported (k444/422/420/440/411/410).
     int compute_yuva() const {
         ReadOwner owner(bytes_.data(), bytes_.size());
@@ -190,6 +252,10 @@ public:
     JpegDecoder(const uint8_t* data, size_t size, Metadata metadata)
         : bytes_(data, data + size), metadata_(std::move(metadata)) {}
     const Metadata& metadata() const override { return metadata_; }
+    /* Native scale exists only for lossy JPEG: lossless (SOF3/SOF11) is
+       refused with KDC_UNSUPPORTED at configure, mirroring animated WebP
+       (identity delivery 1/1). */
+    bool supports_scale() const override { return !is_lossless(); }
     int query_yuva(int* rowBytesY, int* rowBytesU, int* rowBytesV) const override {
         if (yuva_subsampling_ == -2) yuva_subsampling_ = compute_yuva();
         if (yuva_subsampling_ < 0) return -1;
@@ -263,15 +329,22 @@ public:
         return Status::Success;
     }
     Status decode_rgba(uint8_t* dst, size_t size, size_t stride) override {
-        const size_t row = static_cast<size_t>(metadata_.width) * 4;
-        if (!dst || stride < row || static_cast<size_t>(metadata_.height - 1) > (SIZE_MAX - row) / stride ||
-            size < static_cast<size_t>(metadata_.height - 1) * stride + row) return Status::InvalidParameters;
+        return decode_scaled_rgba(dst, size, stride, 1, 1, metadata_.width, metadata_.height);
+    }
+    // One scale path for both: num=den=1 keeps the unscaled decode byte-for-
+    // byte (1/1 is libjpeg's default scale). dst is out_width × out_height.
+    Status decode_scaled_rgba(uint8_t* dst, size_t size, size_t stride,
+                              int num, int den, int out_width, int out_height) override {
+        const size_t row = static_cast<size_t>(out_width) * 4;
+        if (!dst || stride < row || static_cast<size_t>(out_height - 1) > (SIZE_MAX - row) / stride ||
+            size < static_cast<size_t>(out_height - 1) * stride + row) return Status::InvalidParameters;
         ReadOwner owner(bytes_.data(), bytes_.size());
         Status result = header_leaf(&owner);
         if (result != Status::Success) return result;
-        int rows = 0; result = pixels_leaf(&owner, dst, stride, &rows);
+        int rows = 0;
+        result = pixels_leaf(&owner, dst, stride, &rows, num, den, out_width, out_height);
         if (result == Status::IncompleteInput) {
-            for (int y = rows; y < metadata_.height; ++y) {
+            for (int y = rows; y < out_height; ++y) {
                 auto* p = dst + static_cast<size_t>(y) * stride;
                 std::memset(p, 0, row);
             }

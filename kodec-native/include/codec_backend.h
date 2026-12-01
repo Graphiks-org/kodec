@@ -10,7 +10,11 @@ enum class Status : int {
     Success = 0, IncompleteInput = 1, ErrorInInput = 2,
     InvalidConversion = 3, InvalidScale = 4, InvalidParameters = 5,
     InvalidInput = 6, CouldNotRewind = 7, InternalError = 8,
-    Unimplemented = 9, OutOfMemory = 10
+    Unimplemented = 9, OutOfMemory = 10,
+    // The image exceeds an engine's open-time dimension guard (libjpeg's
+    // JPEG_MAX_DIMENSION, WebP's WEBP_MAX_DIMENSION canvas, the PNG
+    // envelope): mapped to KDC_LIMIT on the C surface — never a data error.
+    LimitExceeded = 11
 };
 
 struct Metadata {
@@ -43,6 +47,30 @@ public:
     virtual Status decode_frame_rgba(uint8_t* dst, size_t size, size_t stride, int index) {
         return index == 0 ? decode_rgba(dst, size, stride) : Status::InvalidParameters;
     }
+    // Native downscale (JPEG scale_num/scale_denom between read_header and
+    // start_decompress, WebP use_scaling), static images only. The facade
+    // resolves the request to num/den and to the exact output size — JPEG:
+    // the fraction n/8 (num n 1..8, den 8; libjpeg's own ceil(dim*n/8)
+    // output formula; the engine verifies output_width/height against the
+    // facade's numbers before writing a row, since libjpeg-turbo clamps
+    // every request below 1/8 up to 1/8); WebP: num 1, den 0 as the
+    // exact-target marker (any den other than 1 — WebP has no fraction),
+    // out_width/out_height are the target. dst is sized for the resolved
+    // output (row = out_width*4). Engines without a native scale keep these
+    // defaults: the facade refuses a scaled configure with KDC_UNSUPPORTED,
+    // never reaching the engine.
+    virtual Status decode_scaled_rgba(uint8_t* dst, size_t size, size_t stride,
+                                      int num, int den, int out_width, int out_height) {
+        return Status::Unimplemented;
+    }
+    virtual Status decode_scaled_premul(uint8_t* dst, size_t size, size_t stride,
+                                        int num, int den, int out_width, int out_height) {
+        return Status::Unimplemented;
+    }
+    // Whether a scaled configure may succeed (static images of engines with
+    // a native scale; false: animated WebP composites at fragment size, PNG
+    // has no engine scale).
+    virtual bool supports_scale() const { return false; }
     // YUVA (JPEG): subsampling 0=444 1=422 2=420 3=440 4=411 5=410 ; -1 = unsupported.
     // rowBytesY/U/V = comp_info[i].width_in_blocks * 8 (DCTSIZE).
     virtual int query_yuva(int* rowBytesY, int* rowBytesU, int* rowBytesV) const { return -1; }

@@ -33,22 +33,119 @@ that order).
 
 ## Tests
 
-Three CTest tests:
+Five CTest tests (`corpus_extract` is the fixture that builds the flat
+index the decode test replays):
 
+- `corpus_extract` — fixture: builds `decode.tsv` and `pixels/` from the
+  recorded sources under `test-data`.
 - `kodec_api` — exercises the C ABI end to end (session lifetime, open and
   decode) against `test-data` images.
 - `malformed_input` — replays truncated and corrupted inputs at the backend
   layer; every failure must be a clean rejected status, never a crash.
-- `corpus_decode` — replays the 4,168 decode observations of `test-data`
-  (built first by the `corpus_extract` fixture): each case runs twice, and
-  statuses and pixel bytes are compared between the two passes and against
-  the recorded golden files.
+- `corpus_decode` — replays the 4,168 decode observations of `test-data`:
+  each case twice in the whole-file feeding mode, then once under each
+  alternative feeding mode, then the truncation sweep (see Streaming
+  below). Statuses, `kdc_info` fields and pixel bytes are compared between
+  the passes and the modes, and against the recorded golden files.
+  0 failures, with 347 rows skipped by design — 342 BGRA rows whose
+  swizzle belongs to the Kotlin layer (`toPixelFormat`; the C contract
+  produces RGBA only) plus the 5 known engine capability divergences (the
+  spec §2 non-goals: APNG, CMYK, sRGB conversion).
+- `fault_injection` — allocation-failure injection over the `kdc_*` session
+  API: every probe must come back as a clean status, never a crash.
 
-`corpus_decode` proves byte-exact regression against the predecessor
-implementation: 0 failures, with 347 rows skipped by design — 342 BGRA rows
-whose swizzle belongs to the Kotlin layer (`toPixelFormat`; the C contract
-produces RGBA only) plus the 5 known engine capability divergences (the
-spec §2 non-goals: APNG, CMYK, sRGB conversion).
+## Streaming
+
+`libkodec` decodes through a push/pull session, not a one-shot call: the
+caller feeds bitstream bytes with `kdc_decoder_push` — any chunking, one
+byte or the whole file — calls `kdc_decoder_eof` once, then pulls with
+`kdc_decoder_info`, `kdc_decoder_profile`, `kdc_decoder_frame`,
+`kdc_decoder_planes`, `kdc_decoder_configure`, `kdc_decoder_output_size`
+and `kdc_decoder_read`. A definitive failed open is sticky: its mapped
+status is returned by every subsequent call until the decoder is freed,
+and it equals the end-of-stream verdict of the same bytes. A transient
+allocation failure is not sticky (the streaming adapters restart; the
+call may be retried).
+
+Info readiness (decision D6) is per format: JPEG and PNG parse their
+headers as the bytes arrive, so `kdc_decoder_info` may return
+`KDC_INFO_READY` before EOF — JPEG once the headers through SOS are
+parsed, PNG at the first IDAT header. WebP keeps the whole-input path
+(GIF, a later plan's format, would do the same) and reports the info only
+at EOF. A definitive pre-EOF header verdict (a corrupt header, an APNG
+scan, an out-of-envelope or over-limit dimension) is sticky and matches
+the end-of-stream verdict: the same bytes decide both. A truncated
+header, by contrast, is a suspension, not a verdict.
+
+Rows also stream before EOF for the true streaming formats (spec §6.2):
+once the info is READY and a configure succeeded, a JPEG/PNG session
+serves rows from the live decode — baseline JPEG scanlines and PNG canvas
+rows as they are produced, at most `max_rows` per read, resuming after
+the previous read (`KDC_ROWS` while rows flow, `KDC_NEED_INPUT` when the
+ring is exhausted and the decode suspended, `KDC_FRAME_DONE` once the
+frame is complete and fully delivered; a frame may complete before EOF).
+`kdc_decoder_profile` is stream metadata too: served pre-EOF once the
+JPEG APP2 set (at SOS) or the PNG iCCP (before the first IDAT) is
+complete. The PNG staging canvas — the one w×4×h allocation — is
+deferred to the first read or end of stream, so a pre-EOF info poll
+never allocates it. WebP reads stay one-shot at EOF (whole file at open,
+D6).
+
+Feeding-mode invariants, enforced by `corpus_decode` over all 4,168
+corpus cases: every pass polls `kdc_info` after every push (driving the
+streaming adapters for real), and whatever the feeding mode — whole file
+(twice), 1 byte, 64 KiB chunks, or seeded pseudo-random chunks of 1..64
+bytes (LCG, seed 42) — the open verdict, the full `kdc_info`, the decode
+status, `*rows` and the delivered pixel bytes are identical, as is the
+pre-EOF READY observation: it happens in all modes or none, its `kdc_info`
+equals the at-EOF one (the metadata is final at the headers), the whole
+mode flips READY exactly at its single push, and no coarser mode is READY
+before the byte-precise 1-byte mode. The delivery does not depend on the
+chunking, and the skip policy does not depend on the mode (see below).
+
+Truncation sweep: every prefix of the corpus truncation families
+(`-cut-N` / `-truncate-N`, the offset is in the file names — and equals
+the file's byte count, pinned by the harness; the offset-less
+`*truncated*` singles are probed as-is) and every byte offset of three
+sampled complete files (one per format) must decode without a crash,
+with a terminal status in {`KDC_FRAME_DONE`, `KDC_TRUNCATED`,
+`KDC_CORRUPT`, `KDC_UNSUPPORTED`}, and with delivered rows — the rows
+actually written into the caller's buffer, counted against the harness's
+pad fill — that never decrease as the prefix grows. At the full cut the
+delivery is pinned complete (every row written), so the pad-derived count
+cannot pass vacuously. (The `*rows` bookkeeping may legitimately dip
+where a prefix cuts through the end-marker bytes: the corpus pins those
+Success/IncompleteInput oscillations, and `*rows` follows the status; the
+delivery may not dip.)
+
+Skip accounting, a contract on the frozen corpus: the skipped total is
+342 rows whose TSV color column says BGRA (the Kotlin `toPixelFormat`
+swizzle; the C contract produces RGBA only — the open is still verified,
+per mode) plus 5 rows in the closed capability list (the spec §2
+non-goals: APNG, CMYK JPEG, and the three to-sRGB colour conversions) —
+347, counted per case, identically under every feeding mode. The count
+may only go down: a regression adds failures, never new skips (both skip
+lists are closed and verified against the TSV).
+
+## Scale and crop
+
+Scaling is native per engine, at configure: JPEG decodes at the n/8
+fractions of libjpeg-turbo (the largest fraction whose output fits the
+request wins; nothing below 1/8 exists — libjpeg-turbo clamps finer
+requests, so the finest scale is delivered rather than refused), WebP
+scales exactly to any target via `use_scaling` (static images only),
+PNG has no engine scale, animated WebP composites at fragment size, and
+lossless JPEG (SOF3/SOF11) has no DCT scale at all — a scaled request on
+any of these is refused with `KDC_UNSUPPORTED` at configure; the caller
+(the Kotlin resampler, a later plan) downsamples further. The engine's
+real output geometry is verified against the resolved request before any
+row is written.
+
+The region (`crop_*`) is an OUTPUT-space rect: the session scales to the
+resolved output, then cuts the rect out of the scaled staging — the
+coordinates are the ones `kdc_decoder_output_size` reports after the
+configure, and the result equals an engine crop (spec §6.2). Without
+scaling the output space is the encoded image.
 
 ## The lock rule
 

@@ -38,8 +38,14 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/codec_backend.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/codec_backend.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/png_backend.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/png_stream.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/png_stream.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/jpeg_backend.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/webp_backend.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ring_buffer.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ring_buffer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/jpeg_stream.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/jpeg_stream.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/kodec_api.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/config/pnglibconf.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols.txt"
@@ -62,7 +68,15 @@ target_include_directories(kodec_backend PUBLIC include)
 target_link_libraries(kodec_backend PUBLIC codec_png codec_jpeg codec_webp)
 add_dependencies(kodec_backend verify_codec_dependencies)
 
-add_library(kodec SHARED src/kodec_api.cpp)
+# The session sources, shared verbatim by the shared library and the
+# fault-matrix test (whose overrides must bind the library's own
+# allocations — see fault_injection_test below). One list, no drift.
+set(KODEC_SESSION_SOURCES
+    src/kodec_api.cpp
+    src/ring_buffer.cpp
+    src/jpeg_stream.cpp
+    src/png_stream.cpp)
+add_library(kodec SHARED ${KODEC_SESSION_SOURCES})
 target_include_directories(kodec PUBLIC include)
 target_link_libraries(kodec PRIVATE kodec_backend)
 # Export allowlist: only the twelve kodec entry points leave the binary. Upstream
@@ -93,6 +107,17 @@ add_test(NAME corpus_extract COMMAND "${Python3_EXECUTABLE}" "${KODEC_MODULE}/to
 add_test(NAME corpus_decode COMMAND corpus_decode_test "${CMAKE_BINARY_DIR}/corpus" "${KODEC_TEST_DATA}")
 set_tests_properties(corpus_extract PROPERTIES FIXTURES_SETUP CORPUS)
 set_tests_properties(corpus_decode PROPERTIES FIXTURES_REQUIRED CORPUS TIMEOUT 600)
+
+# Fault matrix (task 5): allocation-failure injection over the kdc_* session
+# API. The probes bind the process-wide new/malloc overrides to the library's
+# own allocations, so the session sources compile into this test binary: a
+# macOS shared library resolves its symbols two-level and would never see an
+# executable-side override, leaving libkodec.dylib's allocations uncountable.
+# kodec_backend stays static; the entry points are the harness's own sources.
+add_executable(fault_injection_test tests/fault_injection_test.cpp ${KODEC_SESSION_SOURCES})
+target_link_libraries(fault_injection_test PRIVATE kodec_backend)
+add_test(NAME fault_injection COMMAND fault_injection_test "${KODEC_TEST_DATA}")
+set_tests_properties(fault_injection PROPERTIES TIMEOUT 300)
 
 # Record actual source lists/hashes and flags, rather than upstream defaults.
 function(json_array output)
