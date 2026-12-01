@@ -2,6 +2,7 @@
 
 #include <png.h>
 
+#include <cstdlib>
 #include <limits>
 #include <setjmp.h>
 
@@ -11,14 +12,26 @@ namespace {
 /* Error confinement mirrors the engine (png_backend.cpp): each setjmp
  * leaf contains only trivial automatic objects, so neither a library
  * longjmp nor our callbacks cross a C++ destructor or escape this file.
- * A memory message maps to OutOfMemory (transient: the stream restarts);
- * anything else is a data error whose meaning the phase decides. The
- * error_fn/warning_fn/ignore_unknown policy block is the same as the
- * engine's (png_backend.cpp, with its unknown_policy) — keep the copies
- * identical. */
+ * The verdict mapping: a denied libpng allocation latches the stream's
+ * libpng_oom_ flag (png_malloc_warn only warns for the zlib window, so
+ * the ensuing inflate failure's message is a generic data error) and
+ * error_fn then maps any png_error to OutOfMemory (transient: the stream
+ * restarts); anything else is a data error whose meaning the phase
+ * decides. The error_fn/malloc_fn/free_fn/warning_fn/ignore_unknown
+ * policy block is the same as the engine's (png_backend.cpp, with its
+ * unknown_policy) — keep the copies identical. */
+void* png_malloc_latch(png_structp p, png_alloc_size_t size) {
+    auto* oom = static_cast<bool*>(png_get_mem_ptr(p));
+    void* ptr = std::malloc(size);
+    if (!ptr && oom) *oom = true;
+    return ptr;
+}
+void png_free_latch(png_structp, void* ptr) { std::free(ptr); }
 void error_fn(png_structp p, png_const_charp message) {
     auto* status = static_cast<Status*>(png_get_error_ptr(p));
-    if (status && message && std::strstr(message, "memory")) *status = Status::OutOfMemory;
+    auto* oom = static_cast<bool*>(png_get_mem_ptr(p));
+    if (status && ((oom && *oom) || (message && std::strstr(message, "memory"))))
+        *status = Status::OutOfMemory;
     png_longjmp(p, 1);
 }
 void warning_fn(png_structp, png_const_charp) {}
@@ -127,6 +140,7 @@ void PngStream::restart() {
     rows_complete_ = 0;
     pixel_status_ = Status::Success;
     leaf_status_ = Status::ErrorInInput;
+    libpng_oom_ = false;
     status_ = Status::IncompleteInput;
     /* definitive_ is sticky on purpose: a settled verdict cannot change
      * (the same bytes decide it again on the replay). */
@@ -199,8 +213,9 @@ bool PngStream::progress() {
          * in the feed leaf); failure here is transient like any other. */
         if (!owner_) {
             PngOwner* created = new PngOwner;
-            created->png = png_create_read_struct(PNG_LIBPNG_VER_STRING, &leaf_status_,
-                                                  error_fn, warning_fn);
+            created->png = png_create_read_struct_2(PNG_LIBPNG_VER_STRING, &leaf_status_,
+                                                    error_fn, warning_fn, &libpng_oom_,
+                                                    png_malloc_latch, png_free_latch);
             if (!created->png) {
                 delete created;
                 status_ = Status::OutOfMemory;
@@ -225,6 +240,7 @@ bool PngStream::progress() {
          * ever presented to libpng. */
         if (fed_ < 8) {
             leaf_status_ = Status::ErrorInInput;
+            libpng_oom_ = false;
             const Feed leaf = feed_leaf(owner_->png, owner_->info, &leaf_status_, data, 8);
             if (leaf != Feed::Clean) {
                 if (leaf == Feed::OutOfMemory) {
@@ -261,6 +277,7 @@ bool PngStream::progress() {
             if (fed_ < chunk_end) {
                 const size_t from = fed_ < chunk.offset ? chunk.offset : fed_;
                 leaf_status_ = Status::ErrorInInput;
+                libpng_oom_ = false;
                 const Feed leaf = feed_leaf(owner_->png, owner_->info, &leaf_status_,
                                             data + from, chunk_end - from);
                 fed_ = chunk_end;

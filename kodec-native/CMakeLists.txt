@@ -68,7 +68,15 @@ target_include_directories(kodec_backend PUBLIC include)
 target_link_libraries(kodec_backend PUBLIC codec_png codec_jpeg codec_webp)
 add_dependencies(kodec_backend verify_codec_dependencies)
 
-add_library(kodec SHARED src/kodec_api.cpp src/ring_buffer.cpp src/jpeg_stream.cpp src/png_stream.cpp)
+# The session sources, shared verbatim by the shared library and the
+# fault-matrix test (whose overrides must bind the library's own
+# allocations — see fault_injection_test below). One list, no drift.
+set(KODEC_SESSION_SOURCES
+    src/kodec_api.cpp
+    src/ring_buffer.cpp
+    src/jpeg_stream.cpp
+    src/png_stream.cpp)
+add_library(kodec SHARED ${KODEC_SESSION_SOURCES})
 target_include_directories(kodec PUBLIC include)
 target_link_libraries(kodec PRIVATE kodec_backend)
 # Export allowlist: only the twelve kodec entry points leave the binary. Upstream
@@ -106,8 +114,7 @@ set_tests_properties(corpus_decode PROPERTIES FIXTURES_REQUIRED CORPUS TIMEOUT 6
 # macOS shared library resolves its symbols two-level and would never see an
 # executable-side override, leaving libkodec.dylib's allocations uncountable.
 # kodec_backend stays static; the entry points are the harness's own sources.
-add_executable(fault_injection_test tests/fault_injection_test.cpp
-    src/kodec_api.cpp src/ring_buffer.cpp src/jpeg_stream.cpp src/png_stream.cpp)
+add_executable(fault_injection_test tests/fault_injection_test.cpp ${KODEC_SESSION_SOURCES})
 target_link_libraries(fault_injection_test PRIVATE kodec_backend)
 add_test(NAME fault_injection COMMAND fault_injection_test "${KODEC_TEST_DATA}")
 set_tests_properties(fault_injection PROPERTIES TIMEOUT 300)

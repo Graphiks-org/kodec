@@ -149,15 +149,18 @@ KODEC_API kdc_status kdc_decoder_output_size(const kdc_decoder* decoder, int32_t
  *
  * On failure: the status reports the problem, and delivery follows it.
  * KDC_UNSUPPORTED (unsupported conversion or capability) and the engine
- * failures OutOfMemory/InvalidParameters/InternalError write NOTHING:
- * *rows = 0 and the caller's buffer is untouched. Whole-buffer delivery
+ * failures InvalidParameters/InternalError write NOTHING: *rows = 0 and
+ * the caller's buffer is untouched. OutOfMemory delivery is
+ * engine-dependent, like the other partial statuses: PNG/JPEG write
+ * nothing (*rows = 0), WebP may deliver its completed engine rows — the
+ * caller checks *rows. Whole-buffer delivery
  * (all height rows written: partial rows and, for PNG, Adam7 pixels
  * included, the remainder zero-filled) covers Success and IncompleteInput,
  * plus the PNG/JPEG ErrorInInput/InvalidInput partial-decode semantics
- * pinned by the reference corpus. WebP ErrorInInput/InvalidInput keeps
- * the engine-specific behavior: decoded rows are delivered (*rows reports
- * the engine count), undecoded rows zero-filled or left untouched per the
- * pinned engine paths.
+ * pinned by the reference corpus. WebP ErrorInInput/InvalidInput and
+ * OutOfMemory keep the engine-specific behavior: decoded rows are
+ * delivered (*rows reports the engine count), undecoded rows zero-filled
+ * or left untouched per the pinned engine paths.
  *
  * A read after a completed one is not a continuation: it repeats the
  * terminal status of the last read with *rows = 0, until the next

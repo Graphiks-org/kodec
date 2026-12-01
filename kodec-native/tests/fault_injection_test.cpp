@@ -28,6 +28,17 @@
  *     sweeps the new-tier sites only; the C-tier sites are covered by the
  *     regular build, leak-verified with `leaks -atExit`.
  *
+ * The measurement pass logs every counted allocation's tier (new vs libc)
+ * and size, and the probes hold the tier discipline: a NEW-tier k must
+ * yield the exact KDC_OUT_OF_MEMORY — kodec's own C++ cannot hide behind
+ * the engines' reporting — while only a C-tier k may degenerate to the
+ * mapped statuses each probe documents. The tier histogram is printed per
+ * probe. One named exception exists: the vendored zlib zeroes its deflate
+ * window BEFORE its NULL check (deflate.c:484/:489), so the PNG-encode
+ * sweep skips exactly those calibrated allocations — a denial there
+ * crashes the dependency instead of returning Z_MEM_ERROR (surfaced by
+ * this matrix; fixing it is a vendored-recipe change, not this test's).
+ *
  * The overrides bind to the library code because the session sources compile
  * into this binary (see CMakeLists.txt): a macOS shared library resolves its
  * symbols two-level, so an executable-side override never sees libkodec
@@ -38,6 +49,9 @@
 #include "kodec.h"
 #include "codec_backend.h"
 
+#include <zlib.h>
+
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
@@ -47,6 +61,7 @@
 #include <cstring>
 #include <new>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -54,7 +69,34 @@
 #endif
 
 static int failures = 0;
-#define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "%s:%d CHECK(%s)\n", __FILE__, __LINE__, #cond); ++failures; } } while (0)
+/* A red run must name its probe (and iteration): the thread-local context
+ * string is stamped by each probe (ProbeStamp below) and printed with every
+ * failure — helpers called underneath inherit it. */
+static thread_local char g_probe_context[160] = "";
+#define CHECK(cond) do { if (!(cond)) { \
+    std::fprintf(stderr, "%s:%d CHECK(%s) [%s]\n", __FILE__, __LINE__, #cond, g_probe_context); \
+    ++failures; } } while (0)
+
+/* RAII over the probe context: constructed with the probe's name (fixture
+ * included), refreshed with the sweep's k on every iteration, cleared on
+ * destruction. */
+class ProbeStamp {
+public:
+    explicit ProbeStamp(const char* name) {
+        const int written = std::snprintf(g_probe_context, sizeof g_probe_context, "%s", name);
+        name_len_ = written < 0 ? 0
+            : (static_cast<size_t>(written) >= sizeof g_probe_context ? sizeof g_probe_context - 1
+                                                                      : static_cast<size_t>(written));
+    }
+    void at(size_t k) {
+        std::snprintf(g_probe_context + name_len_, sizeof g_probe_context - name_len_, " k=%zu", k);
+    }
+    ProbeStamp(const ProbeStamp&) = delete;
+    ProbeStamp& operator=(const ProbeStamp&) = delete;
+    ~ProbeStamp() { g_probe_context[0] = '\0'; }
+private:
+    size_t name_len_ = 0;
+};
 
 /* The probes measure allocation windows (reset → call → count); inlining a
  * probe into main would let the scheduler interleave main's own allocations
@@ -89,7 +131,6 @@ namespace fault {
 
 std::atomic<size_t> g_count{0};
 std::atomic<size_t> g_fault_at{0};  // 0: disarmed
-std::atomic<int> g_c_suspended{0};  // C tier pass-through (deflate-swept probes)
 
 /* Fails EVERY allocation from the k-th onward while armed: injection at
  * iteration k means "exhausted from site k", not a one-shot. The one-shot
@@ -100,12 +141,6 @@ std::atomic<int> g_c_suspended{0};  // C tier pass-through (deflate-swept probes
  * OutOfMemory", the double-fault restart paths of both streams). The
  * disarm restores memory: the recovery call runs unfaulted and must
  * converge byte-identically. */
-bool fail_now() {
-    const size_t n = g_count.fetch_add(1, std::memory_order_relaxed) + 1;
-    const size_t at = g_fault_at.load(std::memory_order_relaxed);
-    return at != 0 && n >= at;
-}
-
 void reset() {  // count only, never fail
     g_fault_at.store(0, std::memory_order_relaxed);
     g_count.store(0, std::memory_order_relaxed);
@@ -115,8 +150,6 @@ void arm(size_t k) {  // count and fail from the k-th allocation on
     g_fault_at.store(k, std::memory_order_relaxed);
 }
 void disarm() { g_fault_at.store(0, std::memory_order_relaxed); }
-void suspend_c_tier(bool on) { g_c_suspended.store(on ? 1 : 0, std::memory_order_relaxed); }
-bool c_suspended() { return g_c_suspended.load(std::memory_order_relaxed) != 0; }
 size_t count() { return g_count.load(std::memory_order_relaxed); }
 bool c_tier_active() { return KODEC_FAULT_MALLOC_TIER != 0; }
 
@@ -153,46 +186,82 @@ void* real_memalign(size_t align, size_t n) {
 }
 #endif
 
+/* The measurement log (the tier discipline): tier and size per counted
+ * allocation, in call order. Plain arrays — the probes are single-
+ * threaded; the atomics above carry the cross-pass state. Written on every
+ * allocation, measurement and faulted passes alike; a probe snapshots
+ * right after its measurement pass, before the later passes overwrite. */
+enum Tier : uint8_t { NEW_TIER = 'N', C_TIER = 'C' };
+const size_t kLogCap = 4096;  // 4x the sweep cap
+Tier g_tier_log[kLogCap];
+size_t g_size_log[kLogCap];
+
+struct TierInfo {
+    size_t total = 0, new_tier = 0, c_tier = 0;
+    std::vector<uint8_t> tier;  // per allocation, [0, total)
+    std::vector<size_t> size;
+};
+
 /* Counting entry points shared by the operator-new family and the C tier:
- * one allocation == one counted call, whatever layer asked for it. */
-void* alloc(size_t n) { return fail_now() ? nullptr : real_malloc(n); }
-void* alloc_zeroed(size_t n, size_t s) { return fail_now() ? nullptr : real_calloc(n, s); }
-void* realloc(void* p, size_t n) {
-    if (!p) return alloc(n);
-    return fail_now() ? nullptr : real_realloc(p, n);
+ * one allocation == one counted call, whatever layer asked for it; the
+ * exhausted-from-k decision reads the fetched index. */
+void* alloc(size_t n, Tier tier) {
+    const size_t nth = g_count.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (nth <= kLogCap) { g_tier_log[nth - 1] = tier; g_size_log[nth - 1] = n; }
+    const size_t at = g_fault_at.load(std::memory_order_relaxed);
+    return at != 0 && nth >= at ? nullptr : real_malloc(n);
 }
-void* alloc_aligned(size_t align, size_t n) {
-    if (align <= __STDCPP_DEFAULT_NEW_ALIGNMENT__) return alloc(n);  // malloc is 16-aligned
-    return fail_now() ? nullptr : real_memalign(align, n);
+void* alloc_zeroed(size_t n, size_t s, Tier tier) {
+    const size_t nth = g_count.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (nth <= kLogCap) { g_tier_log[nth - 1] = tier; g_size_log[nth - 1] = n; }
+    const size_t at = g_fault_at.load(std::memory_order_relaxed);
+    return at != 0 && nth >= at ? nullptr : real_calloc(n, s);
+}
+void* realloc(void* p, size_t n, Tier tier) {
+    if (!p) return alloc(n, tier);
+    const size_t nth = g_count.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (nth <= kLogCap) { g_tier_log[nth - 1] = tier; g_size_log[nth - 1] = n; }
+    const size_t at = g_fault_at.load(std::memory_order_relaxed);
+    return at != 0 && nth >= at ? nullptr : real_realloc(p, n);
+}
+void* alloc_aligned(size_t align, size_t n, Tier tier) {
+    if (align <= __STDCPP_DEFAULT_NEW_ALIGNMENT__) return alloc(n, tier);  // malloc is 16-aligned
+    const size_t nth = g_count.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (nth <= kLogCap) { g_tier_log[nth - 1] = tier; g_size_log[nth - 1] = n; }
+    const size_t at = g_fault_at.load(std::memory_order_relaxed);
+    return at != 0 && nth >= at ? nullptr : real_memalign(align, n);
 }
 void dealloc(void* p) { real_free(p); }
 
-/* C-tier pass-through while suspended: real allocations, never counted,
- * never failed (see the malloc override below). */
-#if KODEC_FAULT_MALLOC_TIER
-void* pass_malloc(size_t n) { return real_malloc(n); }
-void* pass_calloc(size_t n, size_t s) { return real_calloc(n, s); }
-void* pass_realloc(void* p, size_t n) { return p ? real_realloc(p, n) : real_malloc(n); }
-#else
-void* pass_malloc(size_t) { return nullptr; }
-void* pass_calloc(size_t, size_t) { return nullptr; }
-void* pass_realloc(void*, size_t) { return nullptr; }
-#endif
+TierInfo snapshot() {
+    size_t n = g_count.load(std::memory_order_relaxed);
+    if (n > kLogCap) n = kLogCap;
+    TierInfo t;
+    t.total = n;
+    t.tier.resize(n);
+    t.size.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+        t.tier[i] = g_tier_log[i];
+        t.size[i] = g_size_log[i];
+        if (g_tier_log[i] == NEW_TIER) ++t.new_tier; else ++t.c_tier;
+    }
+    return t;
+}
 
 }  // namespace fault
 
 // --- C++ tier: every operator new/delete of the binary. ---
 
 void* operator new(std::size_t n) {
-    if (void* p = fault::alloc(n)) return p;
+    if (void* p = fault::alloc(n, fault::NEW_TIER)) return p;
     throw std::bad_alloc();
 }
 void* operator new[](std::size_t n) {
-    if (void* p = fault::alloc(n)) return p;
+    if (void* p = fault::alloc(n, fault::NEW_TIER)) return p;
     throw std::bad_alloc();
 }
-void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return fault::alloc(n); }
-void* operator new[](std::size_t n, const std::nothrow_t&) noexcept { return fault::alloc(n); }
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return fault::alloc(n, fault::NEW_TIER); }
+void* operator new[](std::size_t n, const std::nothrow_t&) noexcept { return fault::alloc(n, fault::NEW_TIER); }
 void operator delete(void* p) noexcept { fault::dealloc(p); }
 void operator delete[](void* p) noexcept { fault::dealloc(p); }
 void operator delete(void* p, std::size_t) noexcept { fault::dealloc(p); }
@@ -201,18 +270,18 @@ void operator delete(void* p, const std::nothrow_t&) noexcept { fault::dealloc(p
 void operator delete[](void* p, const std::nothrow_t&) noexcept { fault::dealloc(p); }
 
 void* operator new(std::size_t n, std::align_val_t a) {
-    if (void* p = fault::alloc_aligned(static_cast<size_t>(a), n)) return p;
+    if (void* p = fault::alloc_aligned(static_cast<size_t>(a), n, fault::NEW_TIER)) return p;
     throw std::bad_alloc();
 }
 void* operator new[](std::size_t n, std::align_val_t a) {
-    if (void* p = fault::alloc_aligned(static_cast<size_t>(a), n)) return p;
+    if (void* p = fault::alloc_aligned(static_cast<size_t>(a), n, fault::NEW_TIER)) return p;
     throw std::bad_alloc();
 }
 void* operator new(std::size_t n, std::align_val_t a, const std::nothrow_t&) noexcept {
-    return fault::alloc_aligned(static_cast<size_t>(a), n);
+    return fault::alloc_aligned(static_cast<size_t>(a), n, fault::NEW_TIER);
 }
 void* operator new[](std::size_t n, std::align_val_t a, const std::nothrow_t&) noexcept {
-    return fault::alloc_aligned(static_cast<size_t>(a), n);
+    return fault::alloc_aligned(static_cast<size_t>(a), n, fault::NEW_TIER);
 }
 void operator delete(void* p, std::align_val_t) noexcept { fault::dealloc(p); }
 void operator delete[](void* p, std::align_val_t) noexcept { fault::dealloc(p); }
@@ -225,24 +294,18 @@ void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcep
 
 #if KODEC_FAULT_MALLOC_TIER
 extern "C" {
-/* The suspended C tier counts nothing and fails nothing: the PNG-encode
- * probe sweeps its C++ sites alone, because the vendored zlib zeroes its
- * deflate window BEFORE the NULL check (zlib's deflateInit2_, zmemzero
- * against a failed ZALLOC) — an in-deflate denial crashes the dependency
- * instead of returning Z_MEM_ERROR. Surfaced by this matrix; fixing it is
- * a vendored-recipe change, not this test's. */
-void* malloc(size_t n) { return fault::c_suspended() ? fault::pass_malloc(n) : fault::alloc(n); }
-void* calloc(size_t n, size_t s) { return fault::c_suspended() ? fault::pass_calloc(n, s) : fault::alloc_zeroed(n, s); }
-void* realloc(void* p, size_t n) { return fault::c_suspended() ? fault::pass_realloc(p, n) : fault::realloc(p, n); }
+void* malloc(size_t n) { return fault::alloc(n, fault::C_TIER); }
+void* calloc(size_t n, size_t s) { return fault::alloc_zeroed(n, s, fault::C_TIER); }
+void* realloc(void* p, size_t n) { return fault::realloc(p, n, fault::C_TIER); }
 void free(void* p) { fault::dealloc(p); }
 int posix_memalign(void** out, size_t align, size_t n) {
     if (!out || align < sizeof(void*) || (align & (align - 1))) return EINVAL;
-    if (void* p = fault::alloc_aligned(align, n)) { *out = p; return 0; }
+    if (void* p = fault::alloc_aligned(align, n, fault::C_TIER)) { *out = p; return 0; }
     return ENOMEM;
 }
 void* aligned_alloc(size_t align, size_t n) {
     if (align < sizeof(void*) || (align & (align - 1))) return nullptr;
-    return fault::alloc_aligned(align, n);
+    return fault::alloc_aligned(align, n, fault::C_TIER);
 }
 }  // extern "C"
 #endif
@@ -353,7 +416,9 @@ static std::vector<uint8_t> icc_from_png(const char* test_data) {
 /* kdc_decoder_new under an allocator denial: nullptr, no crash, and
  * free(nullptr) stays a no-op (the double-close guard). */
 KODEC_FAULT_PROBE static void session_creation_survives_allocator_denial() {
+    ProbeStamp stamp("session_new");
     for (size_t k = 1; k <= 2; ++k) {
+        stamp.at(k);
         fault::arm(k);
         kdc_decoder* d = kdc_decoder_new();
         fault::disarm();
@@ -371,6 +436,7 @@ KODEC_FAULT_PROBE static void session_creation_survives_allocator_denial() {
  * byte push is the caller's re-sniff tick; re-pushing the chunk when the
  * append itself was refused) decodes byte-identically to the unfaulted run. */
 KODEC_FAULT_PROBE static void push_denial_keeps_input_consistent(const char* path) {
+    ProbeStamp stamp((std::string("push ") + leaf(path)).c_str());
     const std::vector<uint8_t> file = read_file(path);
     const Decode reference = decode_file(file);
     CHECK(reference.open == KDC_INFO_READY && reference.read == KDC_FRAME_DONE);
@@ -379,9 +445,11 @@ KODEC_FAULT_PROBE static void push_denial_keeps_input_consistent(const char* pat
     fault::reset();
     CHECK(kdc_decoder_push(m, file.data(), file.size()) == KDC_NEED_INPUT);
     const size_t total = fault::count();
+    const fault::TierInfo tiers = fault::snapshot();
     kdc_decoder_free(m);
     CHECK(total > 0 && total <= kSweepCap);
     for (size_t k = 1; k <= total; ++k) {
+        stamp.at(k);
         kdc_decoder* f = kdc_decoder_new();
         CHECK(f != nullptr);
         fault::arm(k);
@@ -406,7 +474,7 @@ KODEC_FAULT_PROBE static void push_denial_keeps_input_consistent(const char* pat
         CHECK(pixels == reference.pixels);  // no lost, duplicated or stale byte
         kdc_decoder_free(f);
     }
-    std::printf("  push %s: k=1..%zu\n", leaf(path), total);
+    std::printf("  push %s: k=1..%zu (new %zu, c %zu)\n", leaf(path), total, tiers.new_tier, tiers.c_tier);
 }
 
 // ---------------------------------------------------------------------------
@@ -420,6 +488,7 @@ KODEC_FAULT_PROBE static void push_denial_keeps_input_consistent(const char* pat
  * settle INFO_READY and the session must decode byte-identically.
  * jpeg.icc.split.jpeg drives the APP2 marker stores of the verdict. */
 KODEC_FAULT_PROBE static void jpeg_header_stream_denial_is_transient(const char* path) {
+    ProbeStamp stamp((std::string("jpeg stream ") + leaf(path)).c_str());
     const std::vector<uint8_t> file = read_file(path);
     const Decode reference = decode_file(file);
     CHECK(reference.open == KDC_INFO_READY && reference.read == KDC_FRAME_DONE);
@@ -428,13 +497,17 @@ KODEC_FAULT_PROBE static void jpeg_header_stream_denial_is_transient(const char*
     fault::reset();
     CHECK(kdc_decoder_info(m, &info) == KDC_INFO_READY);
     const size_t total = fault::count();
+    const fault::TierInfo tiers = fault::snapshot();
     kdc_decoder_free(m);
     CHECK(total > 0 && total <= kSweepCap);
     for (size_t k = 1; k <= total; ++k) {
+        stamp.at(k);
         kdc_decoder* f = driven_session(file, false);
         fault::arm(k);
         const kdc_status st = kdc_decoder_info(f, &info);
         fault::disarm();
+        // Exact for every k, both tiers: the adapter's own sites throw
+        // bad_alloc; libjpeg's C-tier denials raise JERR_OUT_OF_MEMORY.
         CHECK(st == KDC_OUT_OF_MEMORY);
         // Transient: the retry restarts the parse (or merely re-runs the
         // verdict) and must succeed.
@@ -446,7 +519,8 @@ KODEC_FAULT_PROBE static void jpeg_header_stream_denial_is_transient(const char*
         CHECK(read == reference.read && rows == reference.rows && pixels == reference.pixels);
         kdc_decoder_free(f);
     }
-    std::printf("  jpeg stream %s: k=1..%zu\n", leaf(path), total);
+    std::printf("  jpeg stream %s: k=1..%zu (new %zu, c %zu)\n", leaf(path), total,
+                tiers.new_tier, tiers.c_tier);
 }
 
 /* The PNG session stream (png_create_read_struct, the ICC inflate's zlib
@@ -455,6 +529,7 @@ KODEC_FAULT_PROBE static void jpeg_header_stream_denial_is_transient(const char*
  * No pending error may survive the restart (the predecessor's
  * pending-error-consistency probe). */
 KODEC_FAULT_PROBE static void png_stream_denial_is_transient(const char* path) {
+    ProbeStamp stamp((std::string("png stream ") + leaf(path)).c_str());
     const std::vector<uint8_t> file = read_file(path);
     const Decode reference = decode_file(file);
     CHECK(reference.open == KDC_INFO_READY && reference.read == KDC_FRAME_DONE);
@@ -463,16 +538,28 @@ KODEC_FAULT_PROBE static void png_stream_denial_is_transient(const char* path) {
     fault::reset();
     CHECK(kdc_decoder_info(m, &info) == KDC_INFO_READY);
     const size_t total = fault::count();
+    const fault::TierInfo tiers = fault::snapshot();
     kdc_decoder_free(m);
     CHECK(total > 0 && total <= kSweepCap);
     for (size_t k = 1; k <= total; ++k) {
+        stamp.at(k);
         kdc_decoder* f = driven_session(file, false);
         fault::arm(k);
         const kdc_status st = kdc_decoder_info(f, &info);
         fault::disarm();
-        // OutOfMemory, or the mapped degeneration explained at the read
-        // below (the png_malloc_warn warning-NULL path).
-        CHECK(st == KDC_OUT_OF_MEMORY || st == KDC_INFO_READY);
+        // Tier discipline: a NEW-tier k — the stream's own C++ (the
+        // PngOwner, the staging canvas, the metadata/ICC vectors) — must
+        // yield the exact KDC_OUT_OF_MEMORY; a misclassification there
+        // would silently pass under an accept-either. Only a C-tier k
+        // (libpng/zlib internals reporting through their own protocols)
+        // may degenerate: since the OOM latch (png_stream.cpp's
+        // png_malloc_latch), a denied libpng allocation maps to
+        // OutOfMemory even when the ensuing png_error carries a generic
+        // data-error message; the accepted INFO_READY tail now covers
+        // only the warning-only skips libpng itself survives.
+        const bool new_tier = tiers.tier[k - 1] == fault::NEW_TIER;
+        if (new_tier) CHECK(st == KDC_OUT_OF_MEMORY);
+        else CHECK(st == KDC_OUT_OF_MEMORY || st == KDC_INFO_READY);
         const bool benign_tail = st == KDC_INFO_READY;
         CHECK(kdc_decoder_info(f, &info) == KDC_INFO_READY);  // verdict settled
         kdc_decoder_eof(f);
@@ -480,18 +567,11 @@ KODEC_FAULT_PROBE static void png_stream_denial_is_transient(const char* path) {
         kdc_status read = KDC_NEED_INPUT;
         const std::vector<uint8_t> pixels = settled_read(f, &info, &read, &rows);
         if (benign_tail) {
-            // Full frame (the failure only killed unused window
-            // bookkeeping), honest truncation, or the pixel-phase data
-            // error over the completed rows — never anything else, never
-            // beyond the reference rows. The degeneration: libpng's zlib
-            // allocator hook (png_malloc_warn) reports a window-allocation
-            // denial as a warning + NULL, so the ensuing inflate failure
-            // reads as the generic "Decompression error in IDAT" (no
-            // "memory" in the message) — the header verdict settles
-            // (INFO_READY) and the pixel phase pins ErrorInInput. A mapped
-            // failure and an OOM misclassification surfaced by this matrix
-            // (flagged in the report); no crash, no leak, no cross-session
-            // effect.
+            // Full frame (the failure only killed bookkeeping libpng
+            // survives without — e.g. a warning-only unknown-chunk save),
+            // honest truncation, or the pixel-phase data error over the
+            // completed rows — never anything else, never beyond the
+            // reference rows.
             CHECK(read == reference.read || read == KDC_TRUNCATED || read == KDC_CORRUPT);
             CHECK(rows >= 0 && rows <= reference.rows);
             if (read == reference.read) {
@@ -509,7 +589,8 @@ KODEC_FAULT_PROBE static void png_stream_denial_is_transient(const char* path) {
                   fresh.pixels == reference.pixels);
         }
     }
-    std::printf("  png stream %s: k=1..%zu\n", leaf(path), total);
+    std::printf("  png stream %s: k=1..%zu (new %zu, c %zu)\n", leaf(path), total,
+                tiers.new_tier, tiers.c_tier);
 }
 
 // ---------------------------------------------------------------------------
@@ -522,8 +603,11 @@ KODEC_FAULT_PROBE static void png_stream_denial_is_transient(const char* path) {
  * status until the decoder is freed — and a fresh session on the same input
  * decodes byte-identically. WebP also accepts KDC_CORRUPT: libwebp's demuxer
  * reports an allocation failure as a parse error (WEBP_DEMUX_PARSE_ERROR),
- * which the engine maps to InvalidInput (flagged in the report). */
+ * which the engine maps to InvalidInput — but only for a C-tier k: kodec's
+ * own publication (the make_unique and its vectors) must give the exact
+ * KDC_OUT_OF_MEMORY. */
 KODEC_FAULT_PROBE static void eof_open_denial_is_sticky(const char* path, bool accept_corrupt) {
+    ProbeStamp stamp((std::string("eof open ") + leaf(path)).c_str());
     const std::vector<uint8_t> file = read_file(path);
     const Decode reference = decode_file(file);
     CHECK(reference.open == KDC_INFO_READY && reference.read == KDC_FRAME_DONE);
@@ -532,14 +616,18 @@ KODEC_FAULT_PROBE static void eof_open_denial_is_sticky(const char* path, bool a
     fault::reset();
     CHECK(kdc_decoder_info(m, &info) == KDC_INFO_READY);
     const size_t total = fault::count();
+    const fault::TierInfo tiers = fault::snapshot();
     kdc_decoder_free(m);
     CHECK(total > 0 && total <= kSweepCap);
     for (size_t k = 1; k <= total; ++k) {
+        stamp.at(k);
         kdc_decoder* f = driven_session(file, true);
         fault::arm(k);
         const kdc_status st = kdc_decoder_info(f, &info);
         fault::disarm();
-        CHECK(st == KDC_OUT_OF_MEMORY || (accept_corrupt && st == KDC_CORRUPT));
+        const bool new_tier = tiers.tier[k - 1] == fault::NEW_TIER;
+        if (new_tier) CHECK(st == KDC_OUT_OF_MEMORY);
+        else CHECK(st == KDC_OUT_OF_MEMORY || (accept_corrupt && st == KDC_CORRUPT));
         // Stickiness pinned across info, configure and read: the same mapped
         // status until the decoder is freed (stuck state = contract, not bug).
         CHECK(kdc_decoder_info(f, &info) == st);
@@ -553,7 +641,8 @@ KODEC_FAULT_PROBE static void eof_open_denial_is_sticky(const char* path, bool a
     // Fresh session: the same input decodes byte-identically.
     const Decode fresh = decode_file(file);
     CHECK(fresh.open == KDC_INFO_READY && fresh.read == reference.read && fresh.pixels == reference.pixels);
-    std::printf("  eof open %s: k=1..%zu\n", leaf(path), total);
+    std::printf("  eof open %s: k=1..%zu (new %zu, c %zu)\n", leaf(path), total,
+                tiers.new_tier, tiers.c_tier);
 }
 
 // ---------------------------------------------------------------------------
@@ -563,12 +652,19 @@ KODEC_FAULT_PROBE static void eof_open_denial_is_sticky(const char* path, bool a
 /* The one-pass read: the facade's staging temp (the PNG 6×2 canvas, the
  * JPEG/WebP equivalent) and, C tier only, the engines' own decode
  * allocations (libjpeg start_decompress buffers, the libwebp incremental
- * decoder). Contract: OOM writes NOTHING into the caller's buffer for
- * PNG/JPEG (no delivered rows on OOM); WebP's engine-side denial may
- * deliver the completed rows (the pinned bitstream-error family). The
- * terminal read is re-armed by a fresh configure, and the SAME session then
- * decodes byte-identically to the unfaulted run. */
+ * decoder). Contract (kodec.h): PNG/JPEG OOM writes NOTHING into the
+ * caller's buffer; WebP OOM delivery is engine-dependent — the engine
+ * exports its completed rows on VP8_STATUS_OUT_OF_MEMORY (valid bytes,
+ * memory-safe) — so the caller checks *rows (never beyond height) and
+ * re-delivery stays deterministic, like the other partial statuses. The C
+ * engines' VP8-level denial may also surface as a generic bitstream error
+ * (KDC_CORRUPT — a mapped failure, flagged in the report). New-tier k's
+ * are held exact: kodec's own staging denial precedes any engine output —
+ * OOM, *rows = 0, buffer untouched. The terminal read is re-armed by a
+ * fresh configure, and the SAME session then decodes byte-identically to
+ * the unfaulted run. */
 KODEC_FAULT_PROBE static void read_staging_denial_writes_nothing(const char* path, bool engine_can_deliver) {
+    ProbeStamp stamp((std::string("read staging ") + leaf(path)).c_str());
     const std::vector<uint8_t> file = read_file(path);
     const Decode reference = decode_file(file);
     CHECK(reference.open == KDC_INFO_READY && reference.read == KDC_FRAME_DONE);
@@ -584,29 +680,41 @@ KODEC_FAULT_PROBE static void read_staging_denial_writes_nothing(const char* pat
     CHECK(kdc_decoder_read(m, mbuf.data(), mbuf.size(), stride, reference.info.height, &mrows) ==
           KDC_FRAME_DONE);
     const size_t total = fault::count();
+    const fault::TierInfo tiers = fault::snapshot();
     kdc_decoder_free(m);
     CHECK(total > 0 && total <= kSweepCap);
     for (size_t k = 1; k <= total; ++k) {
+        stamp.at(k);
         kdc_decoder* f = driven_session(file, true);
         CHECK(kdc_decoder_configure(f, &whole) == KDC_INFO_READY);
         std::vector<uint8_t> buf(size, 0x5a);
         const std::vector<uint8_t> intact(buf);
+        const bool new_tier = tiers.tier[k - 1] == fault::NEW_TIER;
         fault::arm(k);
-        int32_t rows = 0;
+        int32_t rows = -1;  // the API must define *rows: this rows == 0 check is real
         const kdc_status st = kdc_decoder_read(f, buf.data(), buf.size(), stride,
                                                reference.info.height, &rows);
         fault::disarm();
-        // OutOfMemory (facade staging or VP8_STATUS_OUT_OF_MEMORY), or
-        // KDC_CORRUPT: libwebp's VP8-level allocation failures surface as a
-        // generic bitstream error (Status::InvalidInput) rather than
-        // VP8_STATUS_OUT_OF_MEMORY — a mapped failure, flagged in the
-        // report. Either way the completed rows are delivered and the
-        // session recovers byte-identically (asserted below).
-        CHECK(st == KDC_OUT_OF_MEMORY || st == KDC_CORRUPT);
-        if (!engine_can_deliver) {
+        if (new_tier) {
+            // kodec's own staging (the facade temp, the engines' vectors):
+            // exact OOM, nothing written — the denial precedes any engine
+            // output, whatever the engine's own delivery protocol.
+            CHECK(st == KDC_OUT_OF_MEMORY);
+            CHECK(rows == 0);
+            CHECK(buf == intact);
+        } else if (!engine_can_deliver) {
+            // PNG/JPEG: the C engines map an internal denial to OOM (or a
+            // degenerate data error) and deliver nothing.
+            CHECK(st == KDC_OUT_OF_MEMORY || st == KDC_CORRUPT);
             CHECK(rows == 0);
             CHECK(buf == intact);  // nothing written, no stale byte
         } else {
+            // WebP (kodec.h): OOM delivery is engine-dependent — the
+            // completed engine rows may be delivered — and a VP8-level
+            // denial maps to KDC_CORRUPT. Either way *rows is honest
+            // (never beyond height) and the re-delivery below is
+            // byte-identical.
+            CHECK(st == KDC_OUT_OF_MEMORY || st == KDC_CORRUPT);
             CHECK(rows >= 0 && rows <= reference.info.height);
         }
         // Re-arm on the SAME session and recover byte-identically.
@@ -619,30 +727,71 @@ KODEC_FAULT_PROBE static void read_staging_denial_writes_nothing(const char* pat
         CHECK(buf == reference.pixels);
         kdc_decoder_free(f);
     }
-    std::printf("  read staging %s: k=1..%zu\n", leaf(path), total);
+    std::printf("  read staging %s: k=1..%zu (new %zu, c %zu)\n", leaf(path), total,
+                tiers.new_tier, tiers.c_tier);
 }
 
 // ---------------------------------------------------------------------------
 // Probe family 4 — the encode path (zlib, destination growth, publication).
 // ---------------------------------------------------------------------------
 
-/* encode_png under allocator denial, over its C++ sites: the iCCP buffer
- * and the result publication (the "success-result" allocation of the
- * facade). The C tier is suspended here ON PURPOSE: the vendored zlib
- * zeroes its deflate window BEFORE the NULL check, so a denial inside
- * deflateInit2_ crashes the dependency instead of returning Z_MEM_ERROR —
- * surfaced by this matrix, fixed in the vendored recipe, not here. The
- * zlib window denials are swept where they are safe: the inflate side
- * (the ICC probes above, Z_MEM_ERROR → bad_alloc → KDC_OUT_OF_MEMORY).
- * Untagged: OutOfMemory strictly. The ICC-tagged variant also accepts
- * InternalError: the explicit iCCP deflate reports Z_MEM_ERROR as "not
- * Z_STREAM_END" (InternalError) — a mapped failure, flagged in the
- * report. A retry on the same inputs converges byte-identically. */
+/* Calibration: the vendored zlib's deflateInit2_ allocation signature —
+ * deflate_state, window, prev, head, pending_buf, in this order (zlib
+ * deflate.c:453, 479, 485, 490, 535). The window and prev allocations are
+ * ZEROED by the vendored zlib BEFORE its NULL check — deflate.c:484
+ * zmemzero right after the :479 ZALLOC ("avoid use of uninitialized
+ * values", crbug.com/1137613), :489 the same after the :485 ZALLOC — so
+ * denying exactly those two crashes the dependency instead of returning
+ * Z_MEM_ERROR. The encode sweep denies everything EXCEPT those k's: the
+ * deflate_state denial exercises encode_png's Z_MEM_ERROR mapping
+ * (png_backend.cpp), and the skips are named at the sweep's print. The
+ * calibration covers EVERY windowBits 8..15 (deduplicated: zlib itself
+ * bumps 8 to 9), because libpng adjusts the windowBits it claims against
+ * the data size (png_deflate_claim) — the sweeps here see the iCCP
+ * deflate's windowBits 10 (the 488-byte profile, memLevel 8) and libpng's
+ * IDAT deflate (windowBits 14 for the 12288-byte 64×64 image, memLevel 8),
+ * and the sweep must stay crash-free across any such adjustment. */
+static std::vector<std::pair<size_t, size_t>> deflate_window_prev_sizes() {
+    std::vector<std::pair<size_t, size_t>> sizes;
+    if (!fault::c_tier_active()) return sizes;  // sanitizer build: no C tier, nothing to skip
+    for (int window_bits = 8; window_bits <= 15; ++window_bits) {
+        fault::reset();
+        z_stream z{};
+        CHECK(deflateInit2(&z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, window_bits, 8,
+                           Z_DEFAULT_STRATEGY) == Z_OK);
+        deflateEnd(&z);
+        const fault::TierInfo t = fault::snapshot();
+        CHECK(t.total == 5);  // state, window, prev, head, pending_buf
+        if (t.total != 5) break;
+        const std::pair<size_t, size_t> pair{t.size[1], t.size[2]};
+        if (std::find(sizes.begin(), sizes.end(), pair) == sizes.end()) sizes.push_back(pair);
+    }
+    return sizes;
+}
+
+/* encode_png under allocator denial, over its FULL allocation sequence —
+ * the C tier is ACTIVE here: the iCCP buffer and the result publication
+ * (new tier), the vendored zlib's deflateInit2_ allocations, libpng's
+ * write path (create structs, compression buffers, the destination
+ * manager's growth reallocs — C tier). Every denial must map to the exact
+ * OutOfMemory: new-tier bad_alloc, the deflate_state's Z_MEM_ERROR
+ * (png_backend.cpp's deflateInit2 check), an in-deflate Z_MEM_ERROR, and
+ * libpng's write-side denials (png_error over a "memory" message or a NULL
+ * create — the write struct keeps libpng's default allocator). EXCEPT the
+ * two calibrated vendored-crash allocations (window/prev, skipped and
+ * named). Untagged and ICC-tagged alike; a retry on the same inputs
+ * converges byte-identically. */
 KODEC_FAULT_PROBE static void png_encode_allocation_matrix(const std::vector<uint8_t>& icc) {
+    std::vector<std::pair<size_t, size_t>> window_prev;
+    {
+        ProbeStamp calibration("encode_png calibration");
+        window_prev = deflate_window_prev_sizes();
+    }
     const std::vector<uint8_t> pixels = noise_rgba(64, 64);
     const size_t stride = 256;
     const kodec::EncodeOptions options{90, 444, 0, 0, 6, 0, 75.0f};
     for (int variant = 0; variant < 2; ++variant) {
+        ProbeStamp stamp(variant == 0 ? "encode_png untagged" : "encode_png icc");
         kodec::Metadata metadata{};
         metadata.width = 64;
         metadata.height = 64;
@@ -655,27 +804,56 @@ KODEC_FAULT_PROBE static void png_encode_allocation_matrix(const std::vector<uin
             kodec::encode(0, metadata, pixels.data(), pixels.size(), stride, options);
         CHECK(reference.status == kodec::Status::Success);
         CHECK(!reference.bytes.empty());
-        fault::suspend_c_tier(true);
         fault::reset();
         const kodec::EncodeResult m =
             kodec::encode(0, metadata, pixels.data(), pixels.size(), stride, options);
         const size_t total = fault::count();
+        const fault::TierInfo tiers = fault::snapshot();
         CHECK(m.status == kodec::Status::Success && m.bytes == reference.bytes);
         CHECK(total > 0 && total <= kSweepCap);
+        // Find the (window, prev) pairs in the measured sequence: each match
+        // is a deflate cluster whose window/prev denial would crash the
+        // vendored zlib (see the calibration). The match count is pinned —
+        // libpng's IDAT cluster must appear in both variants, and the
+        // tagged variant also carries its own iCCP cluster — so a drifted
+        // zlib or libpng trips these CHECKs instead of crashing the sweep
+        // below.
+        std::vector<size_t> skipped;  // named-skip k's (1-based)
+        size_t matches = 0;
+        for (size_t i = 0; i + 1 < tiers.total; ++i) {
+            for (const auto& pair : window_prev) {
+                if (tiers.size[i] == pair.first && tiers.size[i + 1] == pair.second) {
+                    skipped.push_back(i + 1);
+                    skipped.push_back(i + 2);
+                    ++matches;
+                }
+            }
+        }
+        // The pins hold only where the C tier exists (the sanitizer build
+        // sweeps the new tier alone — no zlib allocations, nothing to skip).
+        if (fault::c_tier_active()) CHECK(matches >= (variant == 0 ? 1u : 2u));
         for (size_t k = 1; k <= total; ++k) {
+            if (std::find(skipped.begin(), skipped.end(), k) != skipped.end())
+                continue;  // vendored-crash allocation — named at the print
+            stamp.at(k);
             fault::arm(k);
             const kodec::EncodeResult r =
                 kodec::encode(0, metadata, pixels.data(), pixels.size(), stride, options);
             fault::disarm();
-            if (variant == 0) CHECK(r.status == kodec::Status::OutOfMemory);
-            else CHECK(r.status == kodec::Status::OutOfMemory || r.status == kodec::Status::InternalError);
+            CHECK(r.status == kodec::Status::OutOfMemory);
             CHECK(r.bytes.empty());
             const kodec::EncodeResult retry =
                 kodec::encode(0, metadata, pixels.data(), pixels.size(), stride, options);
             CHECK(retry.status == kodec::Status::Success && retry.bytes == reference.bytes);
         }
-        fault::suspend_c_tier(false);
-        std::printf("  encode_png(%s): k=1..%zu\n", variant == 0 ? "untagged" : "icc", total);
+        std::printf("  encode_png(%s): k=1..%zu (new %zu, c %zu)", variant == 0 ? "untagged" : "icc",
+                    total, tiers.new_tier, tiers.c_tier);
+        if (!skipped.empty()) {
+            std::printf("; skipped k={");
+            for (size_t i = 0; i < skipped.size(); ++i) std::printf("%s%zu", i ? "," : "", skipped[i]);
+            std::printf("} — vendored zlib deflate.c:484/:489 zmemzero before the NULL check");
+        }
+        std::printf("\n");
     }
 }
 
@@ -687,6 +865,7 @@ KODEC_FAULT_PROBE static void png_encode_allocation_matrix(const std::vector<uin
  * Status::OutOfMemory, the result stays empty, and the retry converges
  * byte-identically. */
 KODEC_FAULT_PROBE static void jpeg_encode_destination_growth_matrix() {
+    ProbeStamp stamp("encode_jpeg");
     const std::vector<uint8_t> pixels = noise_rgba(96, 96);
     const size_t stride = 96 * 4;
     kodec::Metadata metadata{};
@@ -705,9 +884,11 @@ KODEC_FAULT_PROBE static void jpeg_encode_destination_growth_matrix() {
     const kodec::EncodeResult m =
         kodec::encode(1, metadata, pixels.data(), pixels.size(), stride, options);
     const size_t total = fault::count();
+    const fault::TierInfo tiers = fault::snapshot();
     CHECK(m.status == kodec::Status::Success && m.bytes == reference.bytes);
     CHECK(total > 0 && total <= kSweepCap);
     for (size_t k = 1; k <= total; ++k) {
+        stamp.at(k);
         fault::arm(k);
         const kodec::EncodeResult r =
             kodec::encode(1, metadata, pixels.data(), pixels.size(), stride, options);
@@ -718,7 +899,7 @@ KODEC_FAULT_PROBE static void jpeg_encode_destination_growth_matrix() {
             kodec::encode(1, metadata, pixels.data(), pixels.size(), stride, options);
         CHECK(retry.status == kodec::Status::Success && retry.bytes == reference.bytes);
     }
-    std::printf("  encode_jpeg: k=1..%zu\n", total);
+    std::printf("  encode_jpeg: k=1..%zu (new %zu, c %zu)\n", total, tiers.new_tier, tiers.c_tier);
 }
 
 // ---------------------------------------------------------------------------
@@ -731,6 +912,7 @@ KODEC_FAULT_PROBE static void jpeg_encode_destination_growth_matrix() {
  * (UB by the C contract); these are the internal null guards the dispatch
  * pins. */
 KODEC_FAULT_PROBE static void guards_survive_without_state(const char* test_data) {
+    ProbeStamp stamp("guards");
     kdc_decoder_free(nullptr);
     kdc_decoder_free(nullptr);
     const uint8_t bytes[4] = {0x89, 'P', 'N', 'G'};
@@ -773,6 +955,7 @@ int main(int argc, char** argv) {
                 fault::c_tier_active() ? "on (new + libc allocators)" : "off (sanitizer build: new tier only)");
     // Determinism sanity: two unfaulted runs converge byte-identically.
     {
+        ProbeStamp stamp("determinism");
         const std::vector<uint8_t> file = read_file((std::string(test_data) + "/images/png.rgba.png").c_str());
         const Decode a = decode_file(file);
         const Decode b = decode_file(file);
@@ -793,7 +976,10 @@ int main(int argc, char** argv) {
     read_staging_denial_writes_nothing((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str(), false);
     read_staging_denial_writes_nothing((std::string(test_data) + "/images/jpeg.progressive.jpeg").c_str(), false);
     read_staging_denial_writes_nothing((std::string(test_data) + "/images/webp.lossy.webp").c_str(), true);
-    png_encode_allocation_matrix(icc_from_png(test_data));
+    {
+        ProbeStamp stamp("icc_from_png");
+        png_encode_allocation_matrix(icc_from_png(test_data));
+    }
     jpeg_encode_destination_growth_matrix();
     guards_survive_without_state(test_data);
     if (failures) std::printf("fault_injection: %d failure(s)\n", failures);

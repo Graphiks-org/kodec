@@ -156,6 +156,12 @@ public:
     int rows_complete_ = 0;
     Status pixel_status_ = Status::Success;      // pixel-phase png_error verdict
     Status leaf_status_ = Status::ErrorInInput;  // error_fn's verdict per feed
+    /* Latched by the stream's png malloc_fn when libpng's own (or its
+     * zlib's) allocation is denied and png_malloc_warn only warns (the
+     * zlib window allocation): the ensuing png_error — whatever message —
+     * must read OutOfMemory, not a data error. Reset with leaf_status_
+     * before every feed (mirrors the engine's ReadState flag). */
+    bool libpng_oom_ = false;
 };
 
 }  // namespace kodec

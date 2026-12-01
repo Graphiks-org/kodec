@@ -16,15 +16,34 @@ struct ReadState {
     const uint8_t* data;
     size_t size, offset;
     Status status;
+    bool oom;  // latched by png_malloc_latch, consulted by error_fn
     uint8_t* pixels;
     size_t stride;
     bool ended;
     bool rows_complete;
     int height, final_pass;
 };
+/* A libpng allocation denial reports through two channels, and neither
+ * alone classifies: direct png_malloc failures png_error with a message
+ * containing "memory", but the zlib window allocation goes through
+ * png_malloc_warn — warning + NULL, no error — so the ensuing inflate
+ * failure reads as the generic "Decompression error in IDAT". The read
+ * structs therefore get this malloc_fn: a denied allocation latches the
+ * oom flag, and error_fn maps ANY ensuing png_error to OutOfMemory. The
+ * strstr stays as the second channel (and for the write struct, which
+ * keeps libpng's default allocator and its "Out of memory" message). */
+void* png_malloc_latch(png_structp p, png_alloc_size_t size) {
+    auto* oom = static_cast<bool*>(png_get_mem_ptr(p));
+    void* ptr = std::malloc(size);
+    if (!ptr && oom) *oom = true;
+    return ptr;
+}
+void png_free_latch(png_structp, void* ptr) { std::free(ptr); }
 void error_fn(png_structp p, png_const_charp message) {
     auto* status = static_cast<Status*>(png_get_error_ptr(p));
-    if (status && message && std::strstr(message, "memory")) *status = Status::OutOfMemory;
+    auto* oom = static_cast<bool*>(png_get_mem_ptr(p));
+    if (status && ((oom && *oom) || (message && std::strstr(message, "memory"))))
+        *status = Status::OutOfMemory;
     png_longjmp(p, 1);
 }
 void warning_fn(png_structp, png_const_charp) {}
@@ -194,8 +213,9 @@ public:
             std::memset(dst + size_t(y) * stride, 0, row);
             if (m_.opaque) for (int x = 0; x < m_.width; ++x) dst[size_t(y) * stride + size_t(x) * 4 + 3] = 255;
         }
-        ReadState s{input_.data(), input_.size(), 0, Status::ErrorInInput, dst, stride, false};
-        png_structp p = png_create_read_struct(PNG_LIBPNG_VER_STRING, &s.status, error_fn, warning_fn);
+        ReadState s{input_.data(), input_.size(), 0, Status::ErrorInInput, false, dst, stride, false};
+        png_structp p = png_create_read_struct_2(PNG_LIBPNG_VER_STRING, &s.status, error_fn,
+                                                 warning_fn, &s.oom, png_malloc_latch, png_free_latch);
         if (!p) return Status::OutOfMemory;
         png_infop i = png_create_info_struct(p);
         if (!i) { png_destroy_read_struct(&p, nullptr, nullptr); return Status::OutOfMemory; }
@@ -248,8 +268,9 @@ OpenResult open_png(const uint8_t* data, size_t size) {
         if (chunk.after_ihdr && chunk.before_idat && chunk.is("acTL")) return {Status::Unimplemented, nullptr};
     }
     auto icc = raw_icc(data, size);
-    ReadState s{data, size, 0, Status::ErrorInInput, nullptr, 0, false};
-    png_structp p = png_create_read_struct(PNG_LIBPNG_VER_STRING, &s.status, error_fn, warning_fn);
+    ReadState s{data, size, 0, Status::ErrorInInput, false, nullptr, 0, false};
+    png_structp p = png_create_read_struct_2(PNG_LIBPNG_VER_STRING, &s.status, error_fn,
+                                             warning_fn, &s.oom, png_malloc_latch, png_free_latch);
     if (!p) return {Status::OutOfMemory, nullptr};
     png_infop i = png_create_info_struct(p);
     if (!i) { png_destroy_read_struct(&p, nullptr, nullptr); return {Status::OutOfMemory, nullptr}; }
@@ -287,7 +308,11 @@ EncodeResult encode_png(const Metadata& m, const uint8_t* rgba, size_t stride, c
         const int compressed = deflate(&z, Z_FINISH);
         const size_t length = z.total_out;
         deflateEnd(&z);
-        if (compressed != Z_STREAM_END) return {Status::InternalError, {}};
+        // Z_MEM_ERROR (an allocation denial reached the deflate state):
+        // OutOfMemory, not InternalError — the mapped failure this matrix
+        // sweeps through the vendored zlib's ZALLOC.
+        if (compressed != Z_STREAM_END)
+            return {compressed == Z_MEM_ERROR ? Status::OutOfMemory : Status::InternalError, {}};
         iccp.resize(length + 6);
         if (m.icc.size() <= 16384) {
             unsigned info = iccp[6] >> 4;

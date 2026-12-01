@@ -535,7 +535,12 @@ kdc_status kdc_decoder_output_size(const kdc_decoder* decoder, int32_t* width, i
  * out_height — the native scale when configured), whole decode, then copy
  * of the REGION rows that overlap the delivered rows (the whole image
  * without a region). Failure: the region of the buffer is copied as-is
- * (partial rows, Adam7 pixels), *rows counts region rows. */
+ * (partial rows, Adam7 pixels), *rows counts region rows. Once decoding is
+ * ATTEMPTED, *rows is defined on every outcome — zeroed before the staging
+ * allocation, so a thrown denial, a sticky status or an engine failure
+ * that decoded nothing all report *rows = 0 (the caller checks it,
+ * kodec.h); the argument rejections before that point leave *rows
+ * untouched — nothing is written. */
 kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, size_t stride,
                             int32_t max_rows, int32_t* rows) {
     if (!decoder || !dst || !rows || max_rows < 1 || size < stride) return KDC_INVALID_ARGUMENT;
@@ -570,9 +575,17 @@ kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, siz
             *rows = 0;
             return decoder->read_status;
         }
+        // Once decoding is attempted, *rows is defined on every outcome:
+        // zeroed here, so the staging denial below (and any engine failure
+        // that decoded nothing) reports *rows = 0 — the caller checks it.
+        *rows = 0;
         // Staging: the full engine output. A scaled frame index cannot
         // occur — a scaled configure is refused wherever the engine has no
-        // native scale (animated WebP composites per fragment at encoded size).
+        // native scale (animated WebP composites per fragment at encoded
+        // size). The zero-init is load-bearing for WebP: the engine exports
+        // complete rows only, and the facade delivers these zeros beyond
+        // them — a suspended WebP read's undelivered rows are exactly this
+        // zero fill (see the whole-buffer note below).
         const size_t tight = static_cast<size_t>(out_w) * 4u;
         std::vector<uint8_t> temp(tight * static_cast<size_t>(out_h), 0);
         const bool scaled = decoder->scale_den != 1;
