@@ -18,12 +18,6 @@ private object kextract_runtime {
     val C_POINTER: ValueLayout = ValueLayout.ADDRESS
 }
 
-private val LOOKUP: SymbolLookup = run {
-    var lu: SymbolLookup = SymbolLookup.loaderLookup()
-    lu = SymbolLookup.libraryLookup("kodec", Arena.global()).or(lu)
-    lu
-}
-
 /**
  * {@snippet lang=c : typedef Long ptrdiff_t;}
  */
@@ -681,7 +675,7 @@ class kdc_planes {
  * {@snippet lang=c : kdc_decoder_new (typedef kdc_decoder = Declared(kdc_decoder))*()
  */
 private val kdc_decoder_new_DESC: FunctionDescriptor = FunctionDescriptor.of(ValueLayout.ADDRESS)
-private val kdc_decoder_new_ADDR: MemorySegment by lazy { LOOKUP.find("kdc_decoder_new").orElseThrow() }
+private val kdc_decoder_new_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_decoder_new").orElseThrow() }
 private val kdc_decoder_new_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_decoder_new_ADDR, kdc_decoder_new_DESC) }
 
 fun kdc_decoder_new(): MemorySegment {
@@ -700,7 +694,7 @@ fun kdc_decoder_new(): MemorySegment {
  * {@snippet lang=c : kdc_decoder_free Void((typedef kdc_decoder = Declared(kdc_decoder))*)
  */
 private val kdc_decoder_free_DESC: FunctionDescriptor = FunctionDescriptor.ofVoid(ValueLayout.ADDRESS)
-private val kdc_decoder_free_ADDR: MemorySegment by lazy { LOOKUP.find("kdc_decoder_free").orElseThrow() }
+private val kdc_decoder_free_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_decoder_free").orElseThrow() }
 private val kdc_decoder_free_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_decoder_free_ADDR, kdc_decoder_free_DESC) }
 
 fun kdc_decoder_free(arg0: MemorySegment): Unit {
@@ -719,7 +713,7 @@ fun kdc_decoder_free(arg0: MemorySegment): Unit {
  * {@snippet lang=c : kdc_decoder_push Declared(kdc_status)((typedef kdc_decoder = Declared(kdc_decoder))*,(typedef uint8_t = UNSIGNED = Char)*,UNSIGNED = Long)
  */
 private val kdc_decoder_push_DESC: FunctionDescriptor = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG)
-private val kdc_decoder_push_ADDR: MemorySegment by lazy { LOOKUP.find("kdc_decoder_push").orElseThrow() }
+private val kdc_decoder_push_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_decoder_push").orElseThrow() }
 private val kdc_decoder_push_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_decoder_push_ADDR, kdc_decoder_push_DESC) }
 
 fun kdc_decoder_push(arg0: MemorySegment, arg1: MemorySegment, arg2: Long): kdc_status {
@@ -738,7 +732,7 @@ fun kdc_decoder_push(arg0: MemorySegment, arg1: MemorySegment, arg2: Long): kdc_
  * {@snippet lang=c : kdc_decoder_eof Void((typedef kdc_decoder = Declared(kdc_decoder))*)
  */
 private val kdc_decoder_eof_DESC: FunctionDescriptor = FunctionDescriptor.ofVoid(ValueLayout.ADDRESS)
-private val kdc_decoder_eof_ADDR: MemorySegment by lazy { LOOKUP.find("kdc_decoder_eof").orElseThrow() }
+private val kdc_decoder_eof_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_decoder_eof").orElseThrow() }
 private val kdc_decoder_eof_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_decoder_eof_ADDR, kdc_decoder_eof_DESC) }
 
 fun kdc_decoder_eof(arg0: MemorySegment): Unit {
@@ -757,7 +751,7 @@ fun kdc_decoder_eof(arg0: MemorySegment): Unit {
  * {@snippet lang=c : kdc_decoder_info Declared(kdc_status)((typedef kdc_decoder = Declared(kdc_decoder))*,(typedef kdc_info = Declared(kdc_info))*)
  */
 private val kdc_decoder_info_DESC: FunctionDescriptor = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS)
-private val kdc_decoder_info_ADDR: MemorySegment by lazy { LOOKUP.find("kdc_decoder_info").orElseThrow() }
+private val kdc_decoder_info_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_decoder_info").orElseThrow() }
 private val kdc_decoder_info_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_decoder_info_ADDR, kdc_decoder_info_DESC) }
 
 fun kdc_decoder_info(arg0: MemorySegment, arg1: MemorySegment): kdc_status {
@@ -776,7 +770,7 @@ fun kdc_decoder_info(arg0: MemorySegment, arg1: MemorySegment): kdc_status {
  * {@snippet lang=c : kdc_decoder_profile Declared(kdc_status)((typedef kdc_decoder = Declared(kdc_decoder))*,(typedef uint8_t = UNSIGNED = Char)*,UNSIGNED = Long,(typedef size_t = UNSIGNED = Long)*)
  */
 private val kdc_decoder_profile_DESC: FunctionDescriptor = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS)
-private val kdc_decoder_profile_ADDR: MemorySegment by lazy { LOOKUP.find("kdc_decoder_profile").orElseThrow() }
+private val kdc_decoder_profile_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_decoder_profile").orElseThrow() }
 private val kdc_decoder_profile_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_decoder_profile_ADDR, kdc_decoder_profile_DESC) }
 
 fun kdc_decoder_profile(arg0: MemorySegment, arg1: MemorySegment, arg2: Long, arg3: MemorySegment): kdc_status {
@@ -795,7 +789,7 @@ fun kdc_decoder_profile(arg0: MemorySegment, arg1: MemorySegment, arg2: Long, ar
  * {@snippet lang=c : kdc_decoder_frame Declared(kdc_status)((typedef kdc_decoder = Declared(kdc_decoder))*,Int,(typedef kdc_frame = Declared(kdc_frame))*)
  */
 private val kdc_decoder_frame_DESC: FunctionDescriptor = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS)
-private val kdc_decoder_frame_ADDR: MemorySegment by lazy { LOOKUP.find("kdc_decoder_frame").orElseThrow() }
+private val kdc_decoder_frame_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_decoder_frame").orElseThrow() }
 private val kdc_decoder_frame_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_decoder_frame_ADDR, kdc_decoder_frame_DESC) }
 
 fun kdc_decoder_frame(arg0: MemorySegment, arg1: Int, arg2: MemorySegment): kdc_status {
@@ -814,7 +808,7 @@ fun kdc_decoder_frame(arg0: MemorySegment, arg1: Int, arg2: MemorySegment): kdc_
  * {@snippet lang=c : kdc_decoder_planes Declared(kdc_status)((typedef kdc_decoder = Declared(kdc_decoder))*,(typedef kdc_planes = Declared(kdc_planes))*)
  */
 private val kdc_decoder_planes_DESC: FunctionDescriptor = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS)
-private val kdc_decoder_planes_ADDR: MemorySegment by lazy { LOOKUP.find("kdc_decoder_planes").orElseThrow() }
+private val kdc_decoder_planes_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_decoder_planes").orElseThrow() }
 private val kdc_decoder_planes_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_decoder_planes_ADDR, kdc_decoder_planes_DESC) }
 
 fun kdc_decoder_planes(arg0: MemorySegment, arg1: MemorySegment): kdc_status {
@@ -833,7 +827,7 @@ fun kdc_decoder_planes(arg0: MemorySegment, arg1: MemorySegment): kdc_status {
  * {@snippet lang=c : kdc_decoder_configure Declared(kdc_status)((typedef kdc_decoder = Declared(kdc_decoder))*,(typedef kdc_output = Declared(kdc_output))*)
  */
 private val kdc_decoder_configure_DESC: FunctionDescriptor = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS)
-private val kdc_decoder_configure_ADDR: MemorySegment by lazy { LOOKUP.find("kdc_decoder_configure").orElseThrow() }
+private val kdc_decoder_configure_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_decoder_configure").orElseThrow() }
 private val kdc_decoder_configure_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_decoder_configure_ADDR, kdc_decoder_configure_DESC) }
 
 fun kdc_decoder_configure(arg0: MemorySegment, arg1: MemorySegment): kdc_status {
@@ -852,7 +846,7 @@ fun kdc_decoder_configure(arg0: MemorySegment, arg1: MemorySegment): kdc_status 
  * {@snippet lang=c : kdc_decoder_output_size Declared(kdc_status)((typedef kdc_decoder = Declared(kdc_decoder))*,(typedef int32_t = Int)*,(typedef int32_t = Int)*)
  */
 private val kdc_decoder_output_size_DESC: FunctionDescriptor = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS)
-private val kdc_decoder_output_size_ADDR: MemorySegment by lazy { LOOKUP.find("kdc_decoder_output_size").orElseThrow() }
+private val kdc_decoder_output_size_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_decoder_output_size").orElseThrow() }
 private val kdc_decoder_output_size_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_decoder_output_size_ADDR, kdc_decoder_output_size_DESC) }
 
 fun kdc_decoder_output_size(arg0: MemorySegment, arg1: MemorySegment, arg2: MemorySegment): kdc_status {
@@ -871,7 +865,7 @@ fun kdc_decoder_output_size(arg0: MemorySegment, arg1: MemorySegment, arg2: Memo
  * {@snippet lang=c : kdc_decoder_read Declared(kdc_status)((typedef kdc_decoder = Declared(kdc_decoder))*,(typedef uint8_t = UNSIGNED = Char)*,UNSIGNED = Long,UNSIGNED = Long,Int,(typedef int32_t = Int)*)
  */
 private val kdc_decoder_read_DESC: FunctionDescriptor = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.ADDRESS)
-private val kdc_decoder_read_ADDR: MemorySegment by lazy { LOOKUP.find("kdc_decoder_read").orElseThrow() }
+private val kdc_decoder_read_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_decoder_read").orElseThrow() }
 private val kdc_decoder_read_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_decoder_read_ADDR, kdc_decoder_read_DESC) }
 
 fun kdc_decoder_read(arg0: MemorySegment, arg1: MemorySegment, arg2: Long, arg3: Long, arg4: Int, arg5: MemorySegment): kdc_status {
@@ -890,7 +884,7 @@ fun kdc_decoder_read(arg0: MemorySegment, arg1: MemorySegment, arg2: Long, arg3:
  * {@snippet lang=c : kdc_decoder_read_planes Declared(kdc_status)((typedef kdc_decoder = Declared(kdc_decoder))*,(typedef uint8_t = UNSIGNED = Char)*,UNSIGNED = Long,(typedef uint8_t = UNSIGNED = Char)*,UNSIGNED = Long,(typedef uint8_t = UNSIGNED = Char)*,UNSIGNED = Long)
  */
 private val kdc_decoder_read_planes_DESC: FunctionDescriptor = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG)
-private val kdc_decoder_read_planes_ADDR: MemorySegment by lazy { LOOKUP.find("kdc_decoder_read_planes").orElseThrow() }
+private val kdc_decoder_read_planes_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_decoder_read_planes").orElseThrow() }
 private val kdc_decoder_read_planes_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_decoder_read_planes_ADDR, kdc_decoder_read_planes_DESC) }
 
 fun kdc_decoder_read_planes(arg0: MemorySegment, arg1: MemorySegment, arg2: Long, arg3: MemorySegment, arg4: Long, arg5: MemorySegment, arg6: Long): kdc_status {

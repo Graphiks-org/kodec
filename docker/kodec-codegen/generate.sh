@@ -52,7 +52,12 @@ KEXTRACT="$KEXTRACT_DIR/build/kextract/bin/kextract"
 args=(
     -t org.graphiks.kodec.internal.jvm.generated
     -o "$STAGING_KT"
-    -l kodec
+    # No -l: with a library name kextract emits a LOOKUP that dlopens it
+    # verbatim (SymbolLookup.libraryLookup("kodec", …)) at class-init — no
+    # lib-prefix/suffix mapping, so a normal libkodec.so/dylib would never
+    # resolve. Without it every symbol resolves lazily through
+    # SymbolLookup.loaderLookup(), and the wrapper controls loading
+    # (System.load of the materialized libkodec) before first use.
     # kextract prepends its bundled clang builtin headers; in hosted mode their
     # stdint.h wrapper falls back to include_next and finds no system headers in
     # the parse. Freestanding makes the bundled headers self-sufficient
@@ -76,7 +81,7 @@ args+=(--include-typedef kdc_decoder)
 for struct in kdc_info kdc_frame kdc_output kdc_planes; do
     args+=("--include-struct" "$struct" "--include-typedef" "$struct")
 done
-# The five enum typedefs expose the named C constants as Kotlin functions.
+# The six enum typedefs expose the named C constants as Kotlin functions.
 for enum in kdc_status kdc_format kdc_profile_kind kdc_disposal kdc_blend kdc_chroma; do
     args+=(--include-typedef "$enum")
 done
