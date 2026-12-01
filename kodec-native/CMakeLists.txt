@@ -100,6 +100,18 @@ add_test(NAME corpus_decode COMMAND corpus_decode_test "${CMAKE_BINARY_DIR}/corp
 set_tests_properties(corpus_extract PROPERTIES FIXTURES_SETUP CORPUS)
 set_tests_properties(corpus_decode PROPERTIES FIXTURES_REQUIRED CORPUS TIMEOUT 600)
 
+# Fault matrix (task 5): allocation-failure injection over the kdc_* session
+# API. The probes bind the process-wide new/malloc overrides to the library's
+# own allocations, so the session sources compile into this test binary: a
+# macOS shared library resolves its symbols two-level and would never see an
+# executable-side override, leaving libkodec.dylib's allocations uncountable.
+# kodec_backend stays static; the entry points are the harness's own sources.
+add_executable(fault_injection_test tests/fault_injection_test.cpp
+    src/kodec_api.cpp src/ring_buffer.cpp src/jpeg_stream.cpp src/png_stream.cpp)
+target_link_libraries(fault_injection_test PRIVATE kodec_backend)
+add_test(NAME fault_injection COMMAND fault_injection_test "${KODEC_TEST_DATA}")
+set_tests_properties(fault_injection PROPERTIES TIMEOUT 300)
+
 # Record actual source lists/hashes and flags, rather than upstream defaults.
 function(json_array output)
     set(items "")
