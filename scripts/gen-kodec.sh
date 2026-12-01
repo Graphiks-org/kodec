@@ -12,13 +12,16 @@ GIT_COMMON_DIR="$(git -C "$REPO_ROOT" rev-parse --git-common-dir)"
 if [[ "$GIT_COMMON_DIR" != /* ]]; then
     GIT_COMMON_DIR="$(cd "$REPO_ROOT/$GIT_COMMON_DIR" && pwd)"
 fi
-WORKTREE_GITDIR="$(git -C "$REPO_ROOT" rev-parse --git-dir)"
+WORKTREE_GITDIR="$(git -C "$REPO_ROOT" rev-parse --absolute-git-dir)"
 SUBMODULE_GITDIR="$REPO_ROOT/third_party/kextract/.git"
 if [[ -f "$SUBMODULE_GITDIR" ]]; then
-    # Linked-worktree submodules get a gitdir link relative to the HOST depth of
-    # the worktree; inside the container (/work) that depth differs and git
-    # cannot find the repository. Rewrite the link absolute: the common-dir
-    # mount below serves the exact same path in the container. Idempotent.
+    # The submodule's gitdir link must be absolute: git writes it relative to
+    # the HOST depth of the checkout (.git in a plain clone, deeper inside a
+    # linked worktree), and inside the container (/work) that depth differs, so
+    # a relative link cannot be resolved. --absolute-git-dir yields <main>/.git
+    # in a plain clone and <main>/.git/worktrees/<name> in a linked worktree;
+    # the common-dir mount below serves the same path in the container from
+    # both layouts. Idempotent.
     printf 'gitdir: %s/modules/third_party/kextract\n' "$WORKTREE_GITDIR" > "$SUBMODULE_GITDIR"
 fi
 
