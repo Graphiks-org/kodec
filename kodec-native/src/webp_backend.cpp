@@ -69,8 +69,27 @@ class WebpDecoder final : public Decoder {
     std::vector<uint8_t> canvas_;      // RGBA canvas, row = width*4
     std::vector<uint8_t> saved_canvas_; // for kRestorePrevious
     size_t canvas_stride_ = 0;
+    // Resumable incremental decode: libwebp's decoder is fed the fragment
+    // through WebPIUpdate (which remaps, never copies, the input — the
+    // pointer stays inside the stable bytes_) and writes its rows into
+    // engine-owned staging. A mid-frame suspension retains the decoder,
+    // the staging and (for an animation) the half-composited canvas: the
+    // next call for the same target continues the same fragment; a frame
+    // switch destroys the retained state and starts the new fragment
+    // fresh. Staging is engine-owned so a resumed decoder can never point
+    // into a caller buffer that a later call hands over again.
+    std::vector<uint8_t> stage_;        // static target: width*4 x height
+    std::vector<uint8_t> fbuf_;         // animation: the fragment being decoded
+    WebPDecoderConfig stage_config_{};  // the DecBuffer owner while retained
+    std::unique_ptr<WebPIDecoder, decltype(&WebPIDelete)> idec_{nullptr, WebPIDelete};
+    size_t pushed_ = 0;                 // fragment size already handed to idec_
+    bool premul_stage_ = false;         // static: colorspace of the retained decoder
+    int frame_stage_ = -1;              // -1: static retained; >= 0: frame index mid-decode
+    int anim_target_ = -1;              // animation: composition index served by the retained state
+    int anim_next_ = 0;                 // animation: first frame index not yet composited
 public:
     WebpDecoder(const uint8_t* data, size_t size) : bytes_(data, data + size) {}
+    ~WebpDecoder() { drop_incremental(); }
     Status initialize() {
         WebPData data{bytes_.data(), bytes_.size()};
         WebPDemuxState state;
@@ -160,6 +179,56 @@ public:
         *out = frames_[index];
         return true;
     }
+private:
+    /* Frees the retained incremental decoder: WebPIDelete first, then the
+     * DecBuffer — the destruction order of the scoped owners it replaces
+     * (external memory is never freed by WebPFreeDecBuffer). */
+    void drop_incremental() {
+        idec_.reset();
+        WebPFreeDecBuffer(&stage_config_.output);
+        stage_config_ = WebPDecoderConfig{};
+        pushed_ = 0;
+        frame_stage_ = -1;
+    }
+    /* Starts a decoder over engine-owned staging (external memory). */
+    Status start_incremental(uint8_t* memory, int stride, size_t size, WEBP_CSP_MODE mode) {
+        stage_config_ = WebPDecoderConfig{};
+        if (!WebPInitDecoderConfig(&stage_config_)) return Status::InternalError;
+        stage_config_.output.colorspace = mode;
+        stage_config_.output.is_external_memory = 1;
+        stage_config_.output.u.RGBA = {memory, stride, size};
+        idec_.reset(WebPIDecode(nullptr, 0, &stage_config_));
+        if (!idec_) return Status::OutOfMemory;
+        pushed_ = 0;
+        return Status::Success;
+    }
+    /* Feeds the fragment to the retained decoder. WebPIUpdate takes the
+     * accumulated total; the fragment is complete at open, so an unchanged
+     * size means no new bytes — the retained suspension stands without a
+     * redundant parse pass (and without re-appending anything). */
+    VP8StatusCode feed(const WebPData& fragment, bool resumed) {
+        if (!resumed || fragment.size != pushed_) {
+            const auto s = WebPIUpdate(idec_.get(), fragment.bytes, fragment.size);
+            pushed_ = fragment.size;
+            return s;
+        }
+        return VP8_STATUS_SUSPENDED;
+    }
+    /* Copies the staging rows into the caller's buffer. Only whole pixel
+     * rows cross: the stride padding is never written. */
+    void export_stage(uint8_t* dst, size_t stride, int count) const {
+        const size_t row = static_cast<size_t>(metadata_.width) * 4;
+        for (int y = 0; y < count && y < metadata_.height; ++y)
+            std::memcpy(dst + static_cast<size_t>(y) * stride,
+                        stage_.data() + static_cast<size_t>(y) * row, row);
+    }
+    /* Whether libwebp wrote the staging row: any non-zero byte. */
+    bool row_written(int y) const {
+        const size_t row = static_cast<size_t>(metadata_.width) * 4;
+        const uint8_t* p = stage_.data() + static_cast<size_t>(y) * row;
+        return std::any_of(p, p + row, [](uint8_t b) { return b != 0; });
+    }
+public:
     Status decode_frame_rgba(uint8_t* dst, size_t size, size_t stride, int index) override {
         if (!animated_) return index == 0 ? decode_rgba(dst, size, stride) : Status::InvalidParameters;
         if (index < 0 || index >= frame_count_) return Status::InvalidParameters;
@@ -168,28 +237,43 @@ public:
         if (!dst || stride < row || stride > INT_MAX ||
             size < static_cast<size_t>(m.height - 1) * stride + row) return Status::InvalidParameters;
         if (stride % 4) return Status::InvalidInput;
-        // Temporary canvas with tight stride
-        canvas_stride_ = row;
-        canvas_.assign(row * m.height, 0);
-        saved_canvas_.clear();
-        for (int i = 0; i <= index; ++i) {
+        // A frame switch (a configure to another index) destroys the
+        // retained decoder and restarts that fragment fresh on a cleared
+        // canvas; the same index resumes the mid-frame suspension.
+        const bool resumed = idec_ && frame_stage_ >= 0 && anim_target_ == index &&
+                             anim_next_ == frame_stage_;
+        if (!resumed) {
+            drop_incremental();
+            // Temporary canvas with tight stride
+            canvas_stride_ = row;
+            canvas_.assign(row * m.height, 0);
+            saved_canvas_.clear();
+            anim_target_ = index;
+            anim_next_ = 0;
+        }
+        for (int i = anim_next_; i <= index; ++i) {
             const FrameMeta& fm = frames_[i];
             if (fm.disposal == 3 && i > 0) saved_canvas_ = canvas_; // restore previous
-            // decode frame i into a temporary buffer
-            std::vector<uint8_t> fbuf(static_cast<size_t>(fm.w) * fm.h * 4, 0);
+            // decode frame i into the staging fragment
             Frame f;
             if (!WebPDemuxGetFrame(demux_.get(), i + 1, &f.value)) return Status::InvalidInput;
-            WebPDecoderConfig config{};
-            if (!WebPInitDecoderConfig(&config)) return Status::InternalError;
-            struct BufferOwner { WebPDecBuffer* b; ~BufferOwner() { WebPFreeDecBuffer(b); } } buffer{&config.output};
-            config.output.colorspace = MODE_RGBA;
-            config.output.is_external_memory = 1;
-            config.output.u.RGBA = {fbuf.data(), fm.w * 4, fbuf.size()};
-            std::unique_ptr<WebPIDecoder, decltype(&WebPIDelete)> decoder(
-                WebPIDecode(nullptr, 0, &config), WebPIDelete);
-            if (!decoder) return Status::OutOfMemory;
-            const auto s = WebPIUpdate(decoder.get(), f.value.fragment.bytes, f.value.fragment.size);
-            if (s != VP8_STATUS_OK) return Status::InvalidInput;
+            VP8StatusCode s;
+            if (!idec_) {
+                fbuf_.assign(static_cast<size_t>(fm.w) * fm.h * 4, 0);
+                const Status t = start_incremental(fbuf_.data(), fm.w * 4, fbuf_.size(), MODE_RGBA);
+                if (t != Status::Success) return t;
+                frame_stage_ = i;
+                s = feed(f.value.fragment, false);
+            } else {
+                s = feed(f.value.fragment, true);
+            }
+            if (s != VP8_STATUS_OK) {
+                // Suspended: the decoder, its fragment staging, the canvas
+                // and the disposal state stay retained — resumable mid-frame.
+                // Any other failure is terminal for the fragment.
+                if (s != VP8_STATUS_SUSPENDED) drop_incremental();
+                return Status::InvalidInput;
+            }
             // composite onto the canvas
             for (int yy = 0; yy < fm.h; ++yy) {
                 const int cy = fm.y + yy;
@@ -199,10 +283,10 @@ public:
                     if (cx >= m.width) break;
                     const size_t src = (static_cast<size_t>(yy) * fm.w + xx) * 4;
                     const size_t d = static_cast<size_t>(cy) * row + static_cast<size_t>(cx) * 4;
-                    const uint8_t sa = fbuf[src + 3];
+                    const uint8_t sa = fbuf_[src + 3];
                     if (fm.blend == 1 || sa == 255) {
-                        canvas_[d] = fbuf[src]; canvas_[d+1] = fbuf[src+1];
-                        canvas_[d+2] = fbuf[src+2]; canvas_[d+3] = sa;
+                        canvas_[d] = fbuf_[src]; canvas_[d+1] = fbuf_[src+1];
+                        canvas_[d+2] = fbuf_[src+2]; canvas_[d+3] = sa;
                     } else if (sa > 0) {
                         // src-over
                         const uint32_t da = canvas_[d+3];
@@ -210,7 +294,7 @@ public:
                         if (outa == 0) { canvas_[d]=canvas_[d+1]=canvas_[d+2]=canvas_[d+3]=0; }
                         else {
                             for (int c = 0; c < 3; ++c) {
-                                const uint32_t sc = fbuf[src+c], dc = canvas_[d+c];
+                                const uint32_t sc = fbuf_[src+c], dc = canvas_[d+c];
                                 canvas_[d+c] = static_cast<uint8_t>((sc * sa + dc * da * (255 - sa) / 255 + outa/2) / outa);
                             }
                             canvas_[d+3] = static_cast<uint8_t>(outa);
@@ -234,6 +318,8 @@ public:
                     canvas_ = saved_canvas_;
                 }
             }
+            drop_incremental();
+            anim_next_ = i + 1;
         }
         // copy the canvas into dst with the requested stride
         for (int y = 0; y < m.height; ++y)
@@ -260,33 +346,57 @@ private:
         if (stride % 4) return Status::InvalidInput;
         Frame frame;
         if (!WebPDemuxGetFrame(demux_.get(), 1, &frame.value)) return Status::InvalidInput;
-        // Lossless libwebp can export complete rows then fail before updating
-        // last_y. Retain a bounded snapshot so those writes are not discarded
-        // by the facade error path. Padding never participates in detection.
-        std::vector<uint8_t> before(row * static_cast<size_t>(metadata_.height));
-        for (int y = 0; y < metadata_.height; ++y)
-            std::memcpy(before.data() + static_cast<size_t>(y) * row, dst + static_cast<size_t>(y) * stride, row);
-        WebPDecoderConfig config{};
-        if (!WebPInitDecoderConfig(&config)) return Status::InternalError;
-        struct BufferOwner { WebPDecBuffer* b; ~BufferOwner() { WebPFreeDecBuffer(b); } } buffer{&config.output};
-        config.output.colorspace = mode;
-        config.output.is_external_memory = 1;
-        config.output.u.RGBA = {dst, static_cast<int>(stride), size};
-        std::unique_ptr<WebPIDecoder, decltype(&WebPIDelete)> decoder(WebPIDecode(nullptr, 0, &config), WebPIDelete);
-        if (!decoder) return Status::OutOfMemory;
-        const auto s = WebPIUpdate(decoder.get(), frame.value.fragment.bytes, frame.value.fragment.size);
-        WebPIDecGetRGB(decoder.get(), &rows_, nullptr, nullptr, nullptr);
+        const bool premul = mode != MODE_RGBA;
+        if (frame_stage_ != -1 || premul != premul_stage_) drop_incremental();
+        VP8StatusCode s;
+        if (!idec_) {
+            // Fresh decode. The zeroed staging buffer is the before-snapshot:
+            // libwebp's writes stand out against it, whatever last_y ends
+            // up reporting.
+            stage_.assign(row * static_cast<size_t>(metadata_.height), 0);
+            const Status t = start_incremental(stage_.data(), static_cast<int>(row), stage_.size(), mode);
+            if (t != Status::Success) return t;
+            premul_stage_ = premul;
+            s = feed(frame.value.fragment, false);
+        } else {
+            // Resume: continue the SAME fragment where it suspended.
+            s = feed(frame.value.fragment, true);
+        }
+        WebPIDecGetRGB(idec_.get(), &rows_, nullptr, nullptr, nullptr);
         if (rows_ < 0 || rows_ > metadata_.height) rows_ = 0;
-        if (s == VP8_STATUS_OK) return Status::Success;
-        if (s == VP8_STATUS_OUT_OF_MEMORY) return Status::OutOfMemory;
+        if (s == VP8_STATUS_OK) {
+            export_stage(dst, stride, metadata_.height);
+            drop_incremental();
+            return Status::Success;
+        }
+        if (s == VP8_STATUS_OUT_OF_MEMORY) {
+            export_stage(dst, stride, rows_);
+            drop_incremental();
+            return Status::OutOfMemory;
+        }
         if (s != VP8_STATUS_SUSPENDED) {
+            // Lossless libwebp can export complete rows then fail before
+            // updating last_y. The staging buffer (zeroed at decode start)
+            // retains those writes: rows differing from it count as
+            // delivered. Padding never participates in detection.
+            int written = 0;
             for (int y = 0; y < metadata_.height; ++y)
-                if (std::memcmp(before.data() + static_cast<size_t>(y) * row, dst + static_cast<size_t>(y) * stride, row)) rows_ = y + 1;
+                if (row_written(y)) written = y + 1;
+            if (written) rows_ = written;
+            export_stage(dst, stride, rows_);
+            drop_incremental();
             return Status::InvalidInput;
         }
         int rows = 0;
-        if (!WebPIDecGetRGB(decoder.get(), &rows, nullptr, nullptr, nullptr) || rows <= 0) return Status::InvalidInput;
-        for (int y = rows; y < metadata_.height; ++y) std::memset(dst + static_cast<size_t>(y) * stride, 0, row);
+        if (!WebPIDecGetRGB(idec_.get(), &rows, nullptr, nullptr, nullptr) || rows <= 0) {
+            export_stage(dst, stride, rows_);
+            drop_incremental();
+            return Status::InvalidInput;
+        }
+        // Complete rows only: rows beyond stay at the caller's fill, which
+        // the facade zero-initializes (the memset this replaces). The
+        // decoder is retained — resumable mid-frame.
+        export_stage(dst, stride, rows);
         return Status::IncompleteInput;
     }
 };
