@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Repository foundation: `:kodec` module (JVM, JDK 25, kotlinx-io as an API dependency), convention plugins, CI
 - Native core `libkodec`: C ABI `kodec.h` without JNI, corpus harness over 4,168 decode observations
+- Native streaming: push/pull session with chunk-independent delivery (info readiness per format: JPEG/PNG early, WebP at EOF), feeding-mode invariants over the whole corpus (whole / 1-byte / 64 KiB / seeded random chunks) and a truncation sweep at every recorded and synthesized prefix
 
 ### Removed
 - The template's app starter

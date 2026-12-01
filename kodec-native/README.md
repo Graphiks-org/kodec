@@ -33,22 +33,71 @@ that order).
 
 ## Tests
 
-Three CTest tests:
+Five CTest tests (`corpus_extract` is the fixture that builds the flat
+index the decode test replays):
 
+- `corpus_extract` — fixture: builds `decode.tsv` and `pixels/` from the
+  recorded sources under `test-data`.
 - `kodec_api` — exercises the C ABI end to end (session lifetime, open and
   decode) against `test-data` images.
 - `malformed_input` — replays truncated and corrupted inputs at the backend
   layer; every failure must be a clean rejected status, never a crash.
-- `corpus_decode` — replays the 4,168 decode observations of `test-data`
-  (built first by the `corpus_extract` fixture): each case runs twice, and
-  statuses and pixel bytes are compared between the two passes and against
-  the recorded golden files.
+- `corpus_decode` — replays the 4,168 decode observations of `test-data`:
+  each case twice in the whole-file feeding mode, then once under each
+  alternative feeding mode, then the truncation sweep (see Streaming
+  below). Statuses, `kdc_info` fields and pixel bytes are compared between
+  the passes and the modes, and against the recorded golden files.
+  0 failures, with 347 rows skipped by design — 342 BGRA rows whose
+  swizzle belongs to the Kotlin layer (`toPixelFormat`; the C contract
+  produces RGBA only) plus the 5 known engine capability divergences (the
+  spec §2 non-goals: APNG, CMYK, sRGB conversion).
+- `fault_injection` — allocation-failure injection over the `kdc_*` session
+  API: every probe must come back as a clean status, never a crash.
 
-`corpus_decode` proves byte-exact regression against the predecessor
-implementation: 0 failures, with 347 rows skipped by design — 342 BGRA rows
-whose swizzle belongs to the Kotlin layer (`toPixelFormat`; the C contract
-produces RGBA only) plus the 5 known engine capability divergences (the
-spec §2 non-goals: APNG, CMYK, sRGB conversion).
+## Streaming
+
+`libkodec` decodes through a push/pull session, not a one-shot call: the
+caller feeds bitstream bytes with `kdc_decoder_push` — any chunking, one
+byte or the whole file — calls `kdc_decoder_eof` once, then pulls with
+`kdc_decoder_info`, `kdc_decoder_profile`, `kdc_decoder_frame`,
+`kdc_decoder_planes`, `kdc_decoder_configure`, `kdc_decoder_output_size`
+and `kdc_decoder_read`. A failed open is sticky: its mapped status is
+returned by every subsequent call until the decoder is freed.
+
+Info readiness (decision D6) is per format: JPEG and PNG parse their
+headers as the bytes arrive, so `kdc_decoder_info` may return
+`KDC_INFO_READY` before EOF — JPEG once the headers through SOS are
+parsed, PNG at the first IDAT header. WebP keeps the whole-input path
+(GIF, a later plan's format, would do the same) and reports the info only
+at EOF. A definitive pre-EOF header verdict (a corrupt header, an APNG
+scan, an out-of-envelope dimension) is sticky and matches the
+end-of-stream verdict: the same bytes decide both.
+
+Feeding-mode invariants, enforced by `corpus_decode` over all 4,168
+corpus cases: whatever the feeding mode — whole file (twice), 1 byte,
+64 KiB chunks, or seeded pseudo-random chunks of 1..64 bytes (LCG, seed
+42) — the open verdict, the full `kdc_info`, the decode status and the
+delivered pixel bytes are identical. The delivery does not depend on the
+chunking, and the skip policy does not depend on the mode (see below).
+
+Truncation sweep: every prefix of the corpus truncation families
+(`-cut-N` / `-truncate-N`, the offset is in the file names; the
+offset-less `*truncated*` singles are probed as-is) and every byte offset
+of three sampled complete files (one per format) must decode without a
+crash, with a terminal status in {`KDC_FRAME_DONE`, `KDC_TRUNCATED`,
+`KDC_CORRUPT`, `KDC_UNSUPPORTED`}, and with delivered rows — the rows
+actually written into the caller's buffer, counted against the harness's
+pad fill — that never decrease as the prefix grows. (The `*rows`
+bookkeeping may legitimately dip where a prefix cuts through the
+end-marker bytes: the corpus pins those Success/IncompleteInput
+oscillations, and `*rows` follows the status; the delivery may not dip.)
+
+Skip accounting, a contract on the frozen corpus: the skipped total is
+342 BGRA rows (the Kotlin `toPixelFormat` swizzle; the C contract
+produces RGBA only) plus 5 spec §2 non-goals (APNG, CMYK, sRGB
+conversion) — 347, counted per case, identically under every feeding
+mode. The count may only go down: a regression adds failures, never new
+skips (both skip lists are closed and verified against the TSV).
 
 ## The lock rule
 
