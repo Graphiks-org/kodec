@@ -582,6 +582,94 @@ KODEC_FAULT_PROBE static void png_stream_denial_is_transient(const char* path) {
                 tiers.new_tier, tiers.c_tier);
 }
 
+/* The JPEG streaming settle under allocator denial (regime B): a session
+ * whose streaming read was entered BEFORE end of stream must survive a
+ * denial of settle_eof's stable copy — the settle is transient BY CONTRACT
+ * (kodec.h: an allocation failure is not sticky): eof_ moves only AFTER
+ * the copy succeeds, so the faulted read returns KDC_OUT_OF_MEMORY
+ * (nothing written) and the very next read re-settles over the intact ring
+ * and drains the COMPLETE frame, byte-identically to the unfaulted run.
+ * An early eof_ would strand an empty stable buffer behind a settled
+ * stream — a silent TRUNCATED. Fed byte-wise so the decode is genuinely
+ * mid-flight at end of stream; the at-EOF read then renders every row
+ * from the settled copy. */
+KODEC_FAULT_PROBE static void streaming_settle_denial_is_transient(const char* path) {
+    ProbeStamp stamp((std::string("streaming settle ") + leaf(path)).c_str());
+    const std::vector<uint8_t> file = read_file(path);
+    const Decode reference = decode_file(file);
+    CHECK(reference.open == KDC_INFO_READY && reference.read == KDC_FRAME_DONE);
+    const size_t stride = static_cast<size_t>(reference.info.width) * 4;
+    const size_t size = stride * static_cast<size_t>(reference.info.height);
+    const kdc_output base{0, 0, 0, 0};
+    /* The regime-B session shape under test: byte-wise pushes, the regime
+     * entered before end of stream with one read (the decode suspends
+     * there — no entropy has arrived at READY), everything then pushed,
+     * and the whole frame rendered at the end-of-stream read. */
+    auto build = [&](kdc_info* info) {
+        kdc_decoder* d = kdc_decoder_new();
+        CHECK(d != nullptr);
+        size_t offset = 0;
+        bool ready = false;
+        while (offset < file.size()) {
+            CHECK(kdc_decoder_push(d, file.data() + offset, 1) == KDC_NEED_INPUT);
+            ++offset;
+            if (!ready && kdc_decoder_info(d, info) == KDC_INFO_READY) {
+                ready = true;
+                CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+                uint8_t row[256] = {};
+                int32_t rows = -1;
+                CHECK(kdc_decoder_read(d, row, sizeof row, stride, 1, &rows) == KDC_NEED_INPUT);
+                CHECK(rows == 0);
+            }
+        }
+        kdc_decoder_eof(d);
+        return d;
+    };
+    // Measurement pass: the allocation window of the at-EOF read.
+    kdc_info minfo{};
+    kdc_decoder* m = build(&minfo);
+    CHECK(minfo.width == reference.info.width && minfo.height == reference.info.height);
+    std::vector<uint8_t> mbuf(size, 0);
+    fault::reset();
+    int32_t mrows = 0;
+    CHECK(kdc_decoder_read(m, mbuf.data(), mbuf.size(), stride,
+                           reference.info.height, &mrows) == KDC_FRAME_DONE);
+    CHECK(mrows == reference.info.height);
+    CHECK(mbuf == reference.pixels);  // the settled copy really fed the decode
+    const size_t total = fault::count();
+    const fault::TierInfo tiers = fault::snapshot();
+    kdc_decoder_free(m);
+    CHECK(total > 0 && total <= kSweepCap);
+    for (size_t k = 1; k <= total; ++k) {
+        stamp.at(k);
+        kdc_info info{};
+        kdc_decoder* f = build(&info);
+        std::vector<uint8_t> buf(size, 0x5a);
+        const std::vector<uint8_t> intact(buf);
+        fault::arm(k);
+        int32_t rows = -1;  // the API defines *rows on every outcome
+        const kdc_status st = kdc_decoder_read(f, buf.data(), buf.size(), stride,
+                                               reference.info.height, &rows);
+        fault::disarm();
+        // The faulted read is the exact transient OOM (a new-tier k is the
+        // stable copy itself; a C-tier k is libjpeg's own decode state,
+        // mapped) with nothing written.
+        CHECK(st == KDC_OUT_OF_MEMORY);
+        CHECK(rows == 0);
+        CHECK(buf == intact);
+        // Transient: the next read re-settles (or re-parses) and drains
+        // the complete frame byte-identically.
+        rows = 0;
+        CHECK(kdc_decoder_read(f, buf.data(), buf.size(), stride,
+                               reference.info.height, &rows) == KDC_FRAME_DONE);
+        CHECK(rows == reference.info.height);
+        CHECK(buf == reference.pixels);
+        kdc_decoder_free(f);
+    }
+    std::printf("  streaming settle %s: k=1..%zu (new %zu, c %zu)\n", leaf(path), total,
+                tiers.new_tier, tiers.c_tier);
+}
+
 // ---------------------------------------------------------------------------
 // Probe family 5 — the end-of-stream open under allocator denial.
 // ---------------------------------------------------------------------------
@@ -1029,6 +1117,8 @@ int main(int argc, char** argv) {
         jpeg_header_stream_denial_is_transient((std::string(test_data) + "/" + name).c_str());
     for (const char* name : {"images/png.rgba.png", "images/png.icc.png", "images/png.interlaced.png"})
         png_stream_denial_is_transient((std::string(test_data) + "/" + name).c_str());
+    for (const char* name : {"images/jpeg.rgb.jpeg", "images/jpeg.progressive.jpeg"})
+        streaming_settle_denial_is_transient((std::string(test_data) + "/" + name).c_str());
     eof_open_denial_is_sticky((std::string(test_data) + "/images/webp.lossy.webp").c_str(), true);
     eof_open_denial_is_sticky((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str(), false);
     eof_open_denial_is_sticky((std::string(test_data) + "/images/jpeg.progressive.jpeg").c_str(), false);

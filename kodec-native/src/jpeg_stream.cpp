@@ -245,11 +245,18 @@ bool JpegHeaderStream::progress() {
 
 void JpegHeaderStream::settle_eof() {
     if (eof_) return;
-    eof_ = true;
     const uint8_t* data = nullptr;
     size_t size = 0;
     ring_.whole(&data, &size);
+    /* eof_ moves AFTER the copy: a transient allocation failure must
+     * leave the stream unsettled (eof_ false, the ring untouched) so the
+     * next settle retries — an early eof_ would strand an empty stable
+     * buffer behind a settled stream, a silent truncation (kodec.h: a
+     * transient allocation failure is not sticky). vector::assign is
+     * strong for these trivial bytes: it throws before touching the old
+     * contents. */
     stable_.assign(data, data + size);
+    eof_ = true;
     /* The unread window is libjpeg's restart point: the stable copy
      * resumes the source exactly there. */
     stable_pos_ = size - ring_.readable();
@@ -343,6 +350,21 @@ kodec::Status JpegHeaderStream::decode_drive(bool eof, bool* frame_complete) {
     window(&window_data, &window_size);
     const size_t handed = window_size;
     if (phase_ == Phase::Starting) {
+        /* The engine's color-space gate (jpeg_backend pixels_leaf), at the
+         * same point of the same protocol — between read_header and
+         * start_decompress: CMYK/YCCK (and any other unmanaged space)
+         * cannot convert to EXT_RGBA, and the engine refuses it at read
+         * time with InvalidConversion (the session maps it to
+         * KDC_UNSUPPORTED). Without the gate here, libjpeg's own refusal
+         * (JERR_CONVERSION_NOTIMPL) would surface as a generic data error
+         * (KDC_CORRUPT) — a verdict the engine never gives for these
+         * bytes. */
+        if (c->jpeg_color_space != JCS_RGB && c->jpeg_color_space != JCS_YCbCr &&
+            c->jpeg_color_space != JCS_GRAYSCALE) {
+            phase_ = Phase::Dead;
+            decode_status_ = kodec::Status::InvalidConversion;
+            return decode_status_;
+        }
         /* The engine's pixel-leaf settings, between read_header and
          * start_decompress (num=den=1 is the library default: the
          * unscaled path is untouched). */
@@ -385,7 +407,18 @@ kodec::Status JpegHeaderStream::decode_drive(bool eof, bool* frame_complete) {
                 /* End of stream mid-scans: the last complete scan renders
                  * over the arrived bytes (the engine's truncated read
                  * fallback); the frame settles truncated below. */
-                if (last_scan_ > 0 && !output_open_) {
+                if (last_scan_ == 0) {
+                    /* No scan ever completed (the engine's pixels_leaf
+                     * `!last` verdict): nothing can render — entering
+                     * jpeg_read_scanlines without a jpeg_start_output is
+                     * a libjpeg state error (JERR_BAD_STATE), a CORRUPT
+                     * the engine never gives. IncompleteInput, zero rows,
+                     * the staging zero-filled. */
+                    phase_ = Phase::Dead;
+                    decode_status_ = kodec::Status::IncompleteInput;
+                    return decode_status_;
+                }
+                if (!output_open_) {
                     jpeg_start_output(c, last_scan_);
                     output_open_ = true;
                 }

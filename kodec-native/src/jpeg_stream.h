@@ -109,7 +109,10 @@ public:
     /* Keeps the input across end of stream: copies the whole retained
        input (the consumed prefix included — libjpeg's restart point is
        carried over) into a stable buffer the decode sources from; the
-       facade may release the input afterwards. Idempotent. */
+       facade may release the input afterwards. Idempotent. A transient
+       allocation failure (bad_alloc) propagates BEFORE the settled state
+       is taken: the stream stays unsettled and the next call retries the
+       copy (never sticky, kodec.h). */
     void settle_eof();
     /* Wholesale teardown back to the parse phase (a re-configure with a
        different native scale): the owner is rebuilt double-fault safe and

@@ -279,6 +279,15 @@ kdc_status ensure_open(const kdc_decoder* decoder) {
     } else {
         decoder->open_status = map_open(result.status);
     }
+    /* A JPEG streaming decode keeps reading from the RETAINED input after
+     * end of stream (the regime continues through EOF): its stable copy
+     * must be taken BEFORE the release below — an info/profile/configure/
+     * output_size/frame/planes call at end of stream can precede the first
+     * read, and releasing here would drop the ring's unconsumed bytes, so
+     * the later settle would see an empty window and render a valid frame
+     * TRUNCATED. A bad_alloc propagates (transient: opened stays false,
+     * the whole open retries). Idempotent: the read path settles again. */
+    if (decoder->streaming && decoder->jpeg != nullptr) decoder->jpeg->settle_eof();
     decoder->opened = true;
     decoder->input.consume(decoder->input.readable());
     decoder->input.release(decoder->input.consumed());
@@ -328,6 +337,11 @@ kdc_status read_streaming(kdc_decoder* decoder, uint8_t* dst, size_t size, size_
     const uint64_t limit = std::numeric_limits<uint64_t>::max();
     if (static_cast<uint64_t>(max_rows) - 1 > (limit - row) / stride ||
         (static_cast<uint64_t>(max_rows) - 1) * stride + row > size) return KDC_INVALID_ARGUMENT;
+    /* The regime is entered only PAST the argument validation: a rejected
+     * read must not flip the end-of-stream regime silently (the session
+     * would take the streaming branch at EOF for a read that never
+     * delivered anything). */
+    decoder->streaming = true;
     if (decoder->read_done) {
         *rows = 0;
         return decoder->read_status;
@@ -388,11 +402,20 @@ kdc_status read_streaming(kdc_decoder* decoder, uint8_t* dst, size_t size, size_
     /* Deliver: the region rows overlapping the available staging rows, at
      * most max_rows this call (the zero-filled staging stands in for rows
      * the engine never wrote). The staging rows available for delivery
-     * start at region_y + delivered — the cursor is in region rows. */
+     * start at region_y + delivered — the cursor is in region rows.
+     * At end of stream the settled verdict leads the WHOLE frame across:
+     * a settled TRUNCATED/CORRUPT delivers every remaining region row
+     * from the staging (the prefill/zero fill beyond the decoded rows —
+     * the whole-frame contract, PNG's partial Adam7 pixels of every
+     * touched row included) instead of stopping at the decoded row count;
+     * refusals (UNSUPPORTED, INVALID_ARGUMENT — kodec.h: nothing written)
+     * keep the cap, and a complete frame needs no lift (its staging rows
+     * already cover the request). */
+    const bool delivers_settled = settled && (verdict == KDC_TRUNCATED || verdict == KDC_CORRUPT);
     const int32_t remaining = region_h - decoder->delivered;
     const int32_t in_staging = available - region_y - decoder->delivered;
     int32_t take = remaining < max_rows ? remaining : max_rows;
-    if (take > in_staging) take = in_staging;
+    if (!delivers_settled && take > in_staging) take = in_staging;
     if (take < 0) take = 0;
     if (take > 0) {
         const size_t cell = static_cast<size_t>(region_w) * 4u;
@@ -757,7 +780,6 @@ kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, siz
             const kdc_status ready = stream_drive(decoder);
             if (ready != KDC_INFO_READY) return ready;
             if (!decoder->configured) return KDC_INVALID_ARGUMENT;
-            decoder->streaming = true;
             return read_streaming(decoder, dst, size, stride, max_rows, rows);
         }
         if (decoder->streaming && decoder->jpeg != nullptr) {
@@ -765,7 +787,11 @@ kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, siz
              * through it. The decode's stable input copy is taken BEFORE
              * any ensure_open (whose open releases the ring); the engine
              * is not needed: the remaining rows drain from the live
-             * decode. */
+             * decode. *rows is defined on every outcome once the read is
+             * underway (kodec.h: PNG/JPEG write nothing on OOM): zeroed
+             * before the settle, whose transient failure returns without
+             * delivering. */
+            *rows = 0;
             decoder->jpeg->settle_eof();
             if (!decoder->configured) return KDC_INVALID_ARGUMENT;
             return read_streaming(decoder, dst, size, stride, max_rows, rows);

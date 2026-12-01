@@ -1342,6 +1342,341 @@ static void streaming_at_eof_matches_whole_frame(const char* test_data) {
     }
 }
 
+/* A progressive JPEG truncated BEFORE the first completed scan (the first
+ * scan's entropy data cut short after its complete header) settles
+ * TRUNCATED at end of stream — the engine's own verdict over the same
+ * prefix (no scan ever completed: nothing can render, zero rows over the
+ * staging's zero fill). The streaming decode must not enter
+ * jpeg_read_scanlines without a jpeg_start_output: libjpeg refuses the
+ * buffered-image state there (JERR_BAD_STATE), which used to surface as a
+ * CORRUPT the engine never gives. Pinned in regime B: the read entered
+ * before end of stream (a suspension — no scan completes pre-EOF), EOF
+ * settles the frame, and the settled delivery equals the whole-frame
+ * read's bytes. */
+static void progressive_truncated_pre_eof_is_truncated(const char* test_data) {
+    const std::vector<uint8_t> file =
+        read_file((std::string(test_data) + "/images/jpeg.progressive.jpeg").c_str());
+    CHECK(file.size() > 300);
+    /* The first scan's span: the first SOS marker and its segment, then
+     * entropy data up to the next stand-alone marker. Cut one entropy byte
+     * in — the SOS header is complete (the header verdict is READY, the
+     * regime runs), no scan can complete (last_scan == 0 at end of
+     * stream). */
+    size_t sos = 0;
+    for (size_t i = 2; i + 1 < file.size(); ++i)
+        if (file[i] == 0xff && file[i + 1] == 0xda) { sos = i; break; }
+    CHECK(sos != 0);
+    size_t cut = 0;
+    if (sos != 0) {
+        const size_t length = static_cast<size_t>(file[sos + 2]) * 256u + file[sos + 3];
+        const size_t entropy = sos + 2 + length;  // first entropy byte
+        size_t j = entropy;
+        while (j + 1 < file.size() &&
+               !(file[j] == 0xff && file[j + 1] != 0x00 &&
+                 !(file[j + 1] >= 0xd0 && file[j + 1] <= 0xd7)))
+            ++j;
+        CHECK(j > entropy);  // the scan carries entropy data at all
+        cut = entropy + 1;
+        CHECK(cut < j);      // inside the first scan, before its completion
+    }
+    if (cut == 0) return;    // marker walk failed above (CHECKs fired)
+    const std::vector<uint8_t> prefix(file.begin(),
+                                      file.begin() + static_cast<ptrdiff_t>(cut));
+    // Regime A: the engine's verdict over the same prefix.
+    kdc_status a_read = KDC_NEED_INPUT;
+    kdc_info a_info{};
+    std::vector<uint8_t> a_pixels;
+    int32_t a_rows = -1;
+    {
+        kdc_decoder* a = kdc_decoder_new();
+        CHECK(a != nullptr);
+        CHECK(kdc_decoder_push(a, prefix.data(), prefix.size()) == KDC_NEED_INPUT);
+        kdc_decoder_eof(a);
+        const kdc_status open = kdc_decoder_info(a, &a_info);
+        CHECK(open == KDC_INFO_READY);
+        if (open == KDC_INFO_READY) {
+            const kdc_output base{0, 0, 0, 0};
+            CHECK(kdc_decoder_configure(a, &base) == KDC_INFO_READY);
+            const size_t stride = static_cast<size_t>(a_info.width) * 4;
+            a_pixels.assign(stride * static_cast<size_t>(a_info.height), 0);
+            a_read = kdc_decoder_read(a, a_pixels.data(), a_pixels.size(), stride,
+                                      a_info.height, &a_rows);
+        }
+        kdc_decoder_free(a);
+    }
+    CHECK(a_read == KDC_TRUNCATED);   // the engine: IncompleteInput, not a data error
+    CHECK(a_rows == 0);               // zero rows rendered (no complete scan)
+    if (a_read != KDC_TRUNCATED) return;
+    // Regime B: byte-wise feed, the read entered BEFORE end of stream.
+    kdc_decoder* b = kdc_decoder_new();
+    CHECK(b != nullptr);
+    const size_t stride = static_cast<size_t>(a_info.width) * 4;
+    std::vector<uint8_t> b_pixels(stride * static_cast<size_t>(a_info.height), 0x5a);
+    const kdc_output base{0, 0, 0, 0};
+    size_t offset = 0;
+    bool ready = false;
+    while (offset < prefix.size()) {
+        CHECK(kdc_decoder_push(b, prefix.data() + offset, 1) == KDC_NEED_INPUT);
+        ++offset;
+        kdc_info now{};
+        if (!ready && kdc_decoder_info(b, &now) == KDC_INFO_READY) {
+            ready = true;
+            CHECK(kdc_decoder_configure(b, &base) == KDC_INFO_READY);
+            int32_t rows = -1;
+            // The progressive decode suspends before end of stream: no
+            // scan has completed, so no row can render yet.
+            CHECK(kdc_decoder_read(b, b_pixels.data(), b_pixels.size(),
+                                   stride, 1, &rows) == KDC_NEED_INPUT);
+            CHECK(rows == 0);
+        }
+    }
+    CHECK(ready);
+    kdc_decoder_eof(b);
+    int32_t rows = -1;
+    const kdc_status b_read = kdc_decoder_read(b, b_pixels.data(), b_pixels.size(),
+                                               stride, a_info.height, &rows);
+    CHECK(b_read == KDC_TRUNCATED);        // the engine's verdict — never CORRUPT
+    CHECK(rows == a_info.height);          // the settled delivery writes the whole frame
+    CHECK(b_pixels == a_pixels);           // the regime-A bytes (zero-filled staging)
+    rows = -1;
+    CHECK(kdc_decoder_read(b, b_pixels.data(), b_pixels.size(),
+                           stride, 1, &rows) == KDC_TRUNCATED);  // verdict repeats
+    CHECK(rows == 0);
+    kdc_decoder_free(b);
+}
+
+/* The engine's color-space gate holds in the streaming decode: a CMYK/YCCK
+ * JPEG passes the open verdict (the engine opens CMYK fine — KDC_INFO_READY)
+ * but cannot convert to RGBA. The engine refuses it at read time with
+ * InvalidConversion (KDC_UNSUPPORTED — cmyk_writes_nothing's regime-A pin);
+ * the streaming decode must refuse identically, at the same point of the
+ * protocol (between read_header and start_decompress): libjpeg's own
+ * conversion refusal (JERR_CONVERSION_NOTIMPL) would otherwise surface as
+ * a generic data error (KDC_CORRUPT). A refusal writes nothing, and the
+ * same verdict leads through end of stream (the same bytes decide). */
+static void cmyk_streams_as_unsupported(const char* test_data) {
+    const std::vector<uint8_t> file =
+        read_file((std::string(test_data) + "/images/jpeg.cmyk.jpeg").c_str());
+    CHECK(!file.empty());
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    CHECK(kdc_decoder_push(d, file.data(), file.size()) == KDC_NEED_INPUT);
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);  // the open verdict passes
+    const kdc_output base{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+    std::vector<uint8_t> buf(48, 0x5a);
+    const std::vector<uint8_t> intact(buf);
+    int32_t rows = -1;
+    // Regime B: the read runs BEFORE end of stream — the gate fires in the
+    // streaming decode (KDC_UNSUPPORTED, nothing written).
+    CHECK(kdc_decoder_read(d, buf.data(), buf.size(), 24, 2, &rows) == KDC_UNSUPPORTED);
+    CHECK(rows == 0);
+    CHECK(buf == intact);
+    // The refusal leads through end of stream, unchanged.
+    kdc_decoder_eof(d);
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    rows = -1;
+    CHECK(kdc_decoder_read(d, buf.data(), buf.size(), 24, 2, &rows) == KDC_UNSUPPORTED);
+    CHECK(rows == 0);
+    CHECK(buf == intact);
+    kdc_decoder_free(d);
+}
+
+/* End-of-stream calls that precede the first read (info here; profile/
+ * configure/output_size/frame/planes go through the same ensure_open) must
+ * not cost the streaming decode its input: the JPEG stream settles its
+ * stable copy before the open releases the ring, so the post-EOF read
+ * drains the complete frame — byte-identical to the whole-file one-pass
+ * read. Without the settle, the release dropped the ring's unconsumed
+ * bytes and the valid frame rendered TRUNCATED short of its rows. */
+static void post_eof_info_and_read_agree(const char* test_data) {
+    const std::vector<uint8_t> file =
+        read_file((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str());
+    CHECK(!file.empty());
+    // Reference: the whole-file one-pass read.
+    std::vector<uint8_t> ref_pixels;
+    int32_t width = 0, height = 0;
+    {
+        kdc_decoder* r = kdc_decoder_new();
+        CHECK(r != nullptr);
+        CHECK(kdc_decoder_push(r, file.data(), file.size()) == KDC_NEED_INPUT);
+        kdc_decoder_eof(r);
+        kdc_info info{};
+        CHECK(kdc_decoder_info(r, &info) == KDC_INFO_READY);
+        width = info.width;
+        height = info.height;
+        const kdc_output base{0, 0, 0, 0};
+        CHECK(kdc_decoder_configure(r, &base) == KDC_INFO_READY);
+        const size_t stride = static_cast<size_t>(info.width) * 4;
+        ref_pixels.assign(stride * static_cast<size_t>(info.height), 0);
+        int32_t rows = 0;
+        CHECK(kdc_decoder_read(r, ref_pixels.data(), ref_pixels.size(), stride,
+                               info.height, &rows) == KDC_FRAME_DONE);
+        kdc_decoder_free(r);
+    }
+    // Regime B: byte-wise feed, entered before EOF with one read (the
+    // frame cannot complete there: no entropy bytes have arrived at READY).
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    const size_t stride = static_cast<size_t>(width) * 4;
+    std::vector<uint8_t> pixels(stride * static_cast<size_t>(height), 0);
+    int32_t delivered = 0;
+    bool ready = false;
+    size_t offset = 0;
+    while (offset < file.size()) {
+        CHECK(kdc_decoder_push(d, file.data() + offset, 1) == KDC_NEED_INPUT);
+        ++offset;
+        kdc_info now{};
+        if (!ready && kdc_decoder_info(d, &now) == KDC_INFO_READY) {
+            ready = true;
+            const kdc_output base{0, 0, 0, 0};
+            CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+            int32_t rows = -1;
+            const kdc_status st = kdc_decoder_read(d, pixels.data(), pixels.size(),
+                                                   stride, 1, &rows);
+            CHECK(st == KDC_NEED_INPUT && rows == 0);
+        }
+    }
+    CHECK(ready);
+    kdc_decoder_eof(d);
+    // The post-EOF info runs ensure_open FIRST (the ring is released); the
+    // read must still drain the complete frame.
+    kdc_info at_eof{};
+    CHECK(kdc_decoder_info(d, &at_eof) == KDC_INFO_READY);
+    CHECK(at_eof.format == KDC_FORMAT_JPEG && at_eof.width == width &&
+          at_eof.height == height);
+    kdc_status read = KDC_NEED_INPUT;
+    for (int round = 0; round <= height + 1 && read != KDC_FRAME_DONE; ++round) {
+        int32_t rows = -1;
+        read = kdc_decoder_read(d, pixels.data() + stride * static_cast<size_t>(delivered),
+                                pixels.size() - stride * static_cast<size_t>(delivered),
+                                stride, 1, &rows);
+        CHECK(rows == 0 || rows == 1);
+        delivered += rows;
+    }
+    CHECK(read == KDC_FRAME_DONE);
+    CHECK(delivered == height);
+    CHECK(pixels == ref_pixels);   // byte-identical to the whole-file read
+    kdc_decoder_free(d);
+}
+
+/* A truncated INTERLACED PNG delivers the partial Adam7 pixels of every
+ * touched row in the streaming regime: at end of stream the settled
+ * TRUNCATED verdict leads the WHOLE canvas across (the whole-frame
+ * contract — the decoded rows, the partial pixels of the touched rows and
+ * the prefill beyond), instead of stopping at the final-pass row count.
+ * The regime-A buffer below is the corpus's golden content for this
+ * fixture (png/interlace-truncate-50, pinned byte-for-byte by the corpus
+ * harness); the streaming delivery must equal it. */
+static void truncated_png_delivers_partial_adam7(const char* test_data) {
+    const std::string path =
+        std::string(test_data) + "/png-task5/interlace-truncate-50.png";
+    const std::vector<uint8_t> file = read_file(path.c_str());
+    CHECK(file.size() == 50);   // the name IS the size (the corpus family pin)
+    // Regime A: the golden-pinned bytes.
+    kdc_status a_read = KDC_NEED_INPUT;
+    kdc_info a_info{};
+    std::vector<uint8_t> a_pixels;
+    int32_t a_rows = -1;
+    {
+        kdc_decoder* a = kdc_decoder_new();
+        CHECK(a != nullptr);
+        CHECK(kdc_decoder_push(a, file.data(), file.size()) == KDC_NEED_INPUT);
+        kdc_decoder_eof(a);
+        const kdc_status open = kdc_decoder_info(a, &a_info);
+        CHECK(open == KDC_INFO_READY);
+        if (open == KDC_INFO_READY) {
+            const kdc_output base{0, 0, 0, 0};
+            CHECK(kdc_decoder_configure(a, &base) == KDC_INFO_READY);
+            const size_t stride = static_cast<size_t>(a_info.width) * 4;
+            a_pixels.assign(stride * static_cast<size_t>(a_info.height), 0);
+            a_read = kdc_decoder_read(a, a_pixels.data(), a_pixels.size(), stride,
+                                      a_info.height, &a_rows);
+        }
+        kdc_decoder_free(a);
+    }
+    CHECK(a_read == KDC_TRUNCATED);
+    CHECK(a_rows == 0);   // no FINAL-pass row completed: the partial pixels
+                          // are Adam7 pass data — exactly what must cross
+    if (a_read != KDC_TRUNCATED) return;
+    // Regime B: byte-wise feed, entered before EOF, then the settled drain.
+    kdc_decoder* b = kdc_decoder_new();
+    CHECK(b != nullptr);
+    const size_t stride = static_cast<size_t>(a_info.width) * 4;
+    std::vector<uint8_t> b_pixels(stride * static_cast<size_t>(a_info.height), 0x5a);
+    const kdc_output base{0, 0, 0, 0};
+    size_t offset = 0;
+    bool ready = false;
+    while (offset < file.size()) {
+        const size_t take = offset + 7 <= file.size() ? 7 : file.size() - offset;
+        CHECK(kdc_decoder_push(b, file.data() + offset, take) == KDC_NEED_INPUT);
+        offset += take;
+        kdc_info now{};
+        if (!ready && kdc_decoder_info(b, &now) == KDC_INFO_READY) {
+            ready = true;
+            CHECK(kdc_decoder_configure(b, &base) == KDC_INFO_READY);
+            int32_t rows = -1;
+            // The IDAT payload has barely started: nothing to deliver yet.
+            CHECK(kdc_decoder_read(b, b_pixels.data(), b_pixels.size(),
+                                   stride, 1, &rows) == KDC_NEED_INPUT);
+            CHECK(rows == 0);
+        }
+    }
+    CHECK(ready);
+    kdc_decoder_eof(b);
+    int32_t rows = -1;
+    const kdc_status b_read = kdc_decoder_read(b, b_pixels.data(), b_pixels.size(),
+                                               stride, a_info.height, &rows);
+    CHECK(b_read == KDC_TRUNCATED);
+    CHECK(rows == a_info.height);   // the whole canvas crossed, partial rows included
+    CHECK(b_pixels == a_pixels);    // the partial Adam7 pixels, byte for byte
+    kdc_decoder_free(b);
+}
+
+/* A read rejected on its ARGUMENTS before end of stream must not flip the
+ * end-of-stream regime: the streaming flag moves PAST the validation, so
+ * the at-EOF read takes the whole-frame contract (max_rows must cover the
+ * frame — KDC_INVALID_ARGUMENT otherwise), not a streaming drain of a
+ * regime the caller never entered. */
+static void rejected_read_keeps_whole_frame_at_eof(const char* test_data) {
+    const std::vector<uint8_t> file =
+        read_file((std::string(test_data) + "/images/png.rgba.png").c_str());
+    CHECK(!file.empty());
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    size_t offset = 0;
+    bool ready = false;
+    kdc_info info{};
+    while (offset < file.size()) {
+        CHECK(kdc_decoder_push(d, file.data() + offset, 1) == KDC_NEED_INPUT);
+        ++offset;
+        if (!ready && kdc_decoder_info(d, &info) == KDC_INFO_READY) {
+            ready = true;
+            const kdc_output base{0, 0, 0, 0};
+            CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+            uint8_t scratch[4] = {};
+            int32_t rows = -1;
+            // Rejected on its stride (too small for one row) ...
+            CHECK(kdc_decoder_read(d, scratch, sizeof scratch, 3, 1, &rows) ==
+                  KDC_INVALID_ARGUMENT);
+            // ... and on its size against max_rows (nothing written).
+            CHECK(kdc_decoder_read(d, scratch, sizeof scratch, 24, 2, &rows) ==
+                  KDC_INVALID_ARGUMENT);
+        }
+    }
+    CHECK(ready);
+    kdc_decoder_eof(d);
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    int32_t rows = -1;
+    uint8_t one_row[24] = {};
+    // The whole-frame contract, not a streaming drain of an unentered
+    // regime: max_rows below the frame height is refused.
+    CHECK(kdc_decoder_read(d, one_row, sizeof one_row, 24, 1, &rows) ==
+          KDC_INVALID_ARGUMENT);
+    kdc_decoder_free(d);
+}
+
 /* A corrupt HEADER settles the verdict BEFORE end of stream and the
  * verdict is sticky: a header libjpeg rejects (a corrupted SOF precision;
  * the corpus zero-width fixture, refused by the engine's open) reports
@@ -1626,6 +1961,11 @@ int main(int argc, char** argv) {
     region_requests_are_validated(test_data);
     rows_stream_before_eof(test_data);
     streaming_at_eof_matches_whole_frame(test_data);
+    progressive_truncated_pre_eof_is_truncated(test_data);
+    cmyk_streams_as_unsupported(test_data);
+    post_eof_info_and_read_agree(test_data);
+    truncated_png_delivers_partial_adam7(test_data);
+    rejected_read_keeps_whole_frame_at_eof(test_data);
     jpeg_corrupt_header_is_sticky_pre_eof(test_data);
     lossless_jpeg_refuses_scale(test_data);
     profile_is_stream_metadata(test_data);
