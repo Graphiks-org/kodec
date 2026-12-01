@@ -1,0 +1,269 @@
+public final class org/graphiks/kodec/internal/jvm/generated/Kodec_hKt {
+	public static final fun kdc_decoder_configure (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final fun kdc_decoder_eof (Ljava/lang/foreign/MemorySegment;)V
+	public static final fun kdc_decoder_frame (Ljava/lang/foreign/MemorySegment;ILjava/lang/foreign/MemorySegment;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final fun kdc_decoder_free (Ljava/lang/foreign/MemorySegment;)V
+	public static final fun kdc_decoder_info (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final fun kdc_decoder_new ()Ljava/lang/foreign/MemorySegment;
+	public static final fun kdc_decoder_output_size (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final fun kdc_decoder_planes (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final fun kdc_decoder_profile (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;JLjava/lang/foreign/MemorySegment;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final fun kdc_decoder_push (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;J)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final fun kdc_decoder_read (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;JJILjava/lang/foreign/MemorySegment;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final fun kdc_decoder_read_planes (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;JLjava/lang/foreign/MemorySegment;JLjava/lang/foreign/MemorySegment;J)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_blend : java/lang/Enum {
+	public static final field Companion Lorg/graphiks/kodec/internal/jvm/generated/kdc_blend$Companion;
+	public static final field KDC_BLEND_OVER Lorg/graphiks/kodec/internal/jvm/generated/kdc_blend;
+	public static final field KDC_BLEND_SOURCE Lorg/graphiks/kodec/internal/jvm/generated/kdc_blend;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()J
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_blend;
+	public static fun values ()[Lorg/graphiks/kodec/internal/jvm/generated/kdc_blend;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_blend$Companion {
+	public final fun fromValue (J)Lorg/graphiks/kodec/internal/jvm/generated/kdc_blend;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_chroma : java/lang/Enum {
+	public static final field Companion Lorg/graphiks/kodec/internal/jvm/generated/kdc_chroma$Companion;
+	public static final field KDC_CHROMA_410 Lorg/graphiks/kodec/internal/jvm/generated/kdc_chroma;
+	public static final field KDC_CHROMA_411 Lorg/graphiks/kodec/internal/jvm/generated/kdc_chroma;
+	public static final field KDC_CHROMA_420 Lorg/graphiks/kodec/internal/jvm/generated/kdc_chroma;
+	public static final field KDC_CHROMA_422 Lorg/graphiks/kodec/internal/jvm/generated/kdc_chroma;
+	public static final field KDC_CHROMA_440 Lorg/graphiks/kodec/internal/jvm/generated/kdc_chroma;
+	public static final field KDC_CHROMA_444 Lorg/graphiks/kodec/internal/jvm/generated/kdc_chroma;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()J
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_chroma;
+	public static fun values ()[Lorg/graphiks/kodec/internal/jvm/generated/kdc_chroma;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_chroma$Companion {
+	public final fun fromValue (J)Lorg/graphiks/kodec/internal/jvm/generated/kdc_chroma;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_disposal : java/lang/Enum {
+	public static final field Companion Lorg/graphiks/kodec/internal/jvm/generated/kdc_disposal$Companion;
+	public static final field KDC_DISPOSE_BACKGROUND Lorg/graphiks/kodec/internal/jvm/generated/kdc_disposal;
+	public static final field KDC_DISPOSE_NONE Lorg/graphiks/kodec/internal/jvm/generated/kdc_disposal;
+	public static final field KDC_DISPOSE_PREVIOUS Lorg/graphiks/kodec/internal/jvm/generated/kdc_disposal;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()J
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_disposal;
+	public static fun values ()[Lorg/graphiks/kodec/internal/jvm/generated/kdc_disposal;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_disposal$Companion {
+	public final fun fromValue (J)Lorg/graphiks/kodec/internal/jvm/generated/kdc_disposal;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_format : java/lang/Enum {
+	public static final field Companion Lorg/graphiks/kodec/internal/jvm/generated/kdc_format$Companion;
+	public static final field KDC_FORMAT_JPEG Lorg/graphiks/kodec/internal/jvm/generated/kdc_format;
+	public static final field KDC_FORMAT_NONE Lorg/graphiks/kodec/internal/jvm/generated/kdc_format;
+	public static final field KDC_FORMAT_PNG Lorg/graphiks/kodec/internal/jvm/generated/kdc_format;
+	public static final field KDC_FORMAT_WEBP Lorg/graphiks/kodec/internal/jvm/generated/kdc_format;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()J
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_format;
+	public static fun values ()[Lorg/graphiks/kodec/internal/jvm/generated/kdc_format;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_format$Companion {
+	public final fun fromValue (J)Lorg/graphiks/kodec/internal/jvm/generated/kdc_format;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_frame {
+	public static final field Companion Lorg/graphiks/kodec/internal/jvm/generated/kdc_frame$Companion;
+	public fun <init> ()V
+	public final fun blend (Ljava/lang/foreign/MemorySegment;)I
+	public final fun blend (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun disposal (Ljava/lang/foreign/MemorySegment;)I
+	public final fun disposal (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun duration_ms (Ljava/lang/foreign/MemorySegment;)I
+	public final fun duration_ms (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun getBlend_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getDisposal_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getDuration_ms_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getHeight_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getRequired_frame_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getWidth_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getX_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getY_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun height (Ljava/lang/foreign/MemorySegment;)I
+	public final fun height (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun required_frame (Ljava/lang/foreign/MemorySegment;)I
+	public final fun required_frame (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun width (Ljava/lang/foreign/MemorySegment;)I
+	public final fun width (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun x (Ljava/lang/foreign/MemorySegment;)I
+	public final fun x (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun y (Ljava/lang/foreign/MemorySegment;)I
+	public final fun y (Ljava/lang/foreign/MemorySegment;I)V
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_frame$Companion {
+	public final fun allocate (Ljava/lang/foreign/SegmentAllocator;)Ljava/lang/foreign/MemorySegment;
+	public final fun allocateArray (JLjava/lang/foreign/SegmentAllocator;)Ljava/lang/foreign/MemorySegment;
+	public final fun asSlice (Ljava/lang/foreign/MemorySegment;J)Ljava/lang/foreign/MemorySegment;
+	public final fun getByteSize ()J
+	public final fun getLayout ()Ljava/lang/foreign/GroupLayout;
+	public final fun reinterpret (Ljava/lang/foreign/MemorySegment;)Ljava/lang/foreign/MemorySegment;
+	public final fun reinterpret (Ljava/lang/foreign/MemorySegment;J)Ljava/lang/foreign/MemorySegment;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_info {
+	public static final field Companion Lorg/graphiks/kodec/internal/jvm/generated/kdc_info$Companion;
+	public fun <init> ()V
+	public final fun format (Ljava/lang/foreign/MemorySegment;)I
+	public final fun format (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun frame_count (Ljava/lang/foreign/MemorySegment;)I
+	public final fun frame_count (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun getFormat_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getFrame_count_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getHas_alpha_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getHeight_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getOrientation_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getProfile_kind_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getProfile_size_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getRepetition_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getWidth_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun has_alpha (Ljava/lang/foreign/MemorySegment;)I
+	public final fun has_alpha (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun height (Ljava/lang/foreign/MemorySegment;)I
+	public final fun height (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun orientation (Ljava/lang/foreign/MemorySegment;)I
+	public final fun orientation (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun profile_kind (Ljava/lang/foreign/MemorySegment;)I
+	public final fun profile_kind (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun profile_size (Ljava/lang/foreign/MemorySegment;)I
+	public final fun profile_size (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun repetition (Ljava/lang/foreign/MemorySegment;)I
+	public final fun repetition (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun width (Ljava/lang/foreign/MemorySegment;)I
+	public final fun width (Ljava/lang/foreign/MemorySegment;I)V
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_info$Companion {
+	public final fun allocate (Ljava/lang/foreign/SegmentAllocator;)Ljava/lang/foreign/MemorySegment;
+	public final fun allocateArray (JLjava/lang/foreign/SegmentAllocator;)Ljava/lang/foreign/MemorySegment;
+	public final fun asSlice (Ljava/lang/foreign/MemorySegment;J)Ljava/lang/foreign/MemorySegment;
+	public final fun getByteSize ()J
+	public final fun getLayout ()Ljava/lang/foreign/GroupLayout;
+	public final fun reinterpret (Ljava/lang/foreign/MemorySegment;)Ljava/lang/foreign/MemorySegment;
+	public final fun reinterpret (Ljava/lang/foreign/MemorySegment;J)Ljava/lang/foreign/MemorySegment;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_output {
+	public static final field Companion Lorg/graphiks/kodec/internal/jvm/generated/kdc_output$Companion;
+	public fun <init> ()V
+	public final fun crop_height (Ljava/lang/foreign/MemorySegment;)I
+	public final fun crop_height (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun crop_width (Ljava/lang/foreign/MemorySegment;)I
+	public final fun crop_width (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun crop_x (Ljava/lang/foreign/MemorySegment;)I
+	public final fun crop_x (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun crop_y (Ljava/lang/foreign/MemorySegment;)I
+	public final fun crop_y (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun frame (Ljava/lang/foreign/MemorySegment;)I
+	public final fun frame (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun getCrop_height_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getCrop_width_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getCrop_x_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getCrop_y_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getFrame_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getMax_height_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getMax_width_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getPremultiplied_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun max_height (Ljava/lang/foreign/MemorySegment;)I
+	public final fun max_height (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun max_width (Ljava/lang/foreign/MemorySegment;)I
+	public final fun max_width (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun premultiplied (Ljava/lang/foreign/MemorySegment;)I
+	public final fun premultiplied (Ljava/lang/foreign/MemorySegment;I)V
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_output$Companion {
+	public final fun allocate (Ljava/lang/foreign/SegmentAllocator;)Ljava/lang/foreign/MemorySegment;
+	public final fun allocateArray (JLjava/lang/foreign/SegmentAllocator;)Ljava/lang/foreign/MemorySegment;
+	public final fun asSlice (Ljava/lang/foreign/MemorySegment;J)Ljava/lang/foreign/MemorySegment;
+	public final fun getByteSize ()J
+	public final fun getLayout ()Ljava/lang/foreign/GroupLayout;
+	public final fun reinterpret (Ljava/lang/foreign/MemorySegment;)Ljava/lang/foreign/MemorySegment;
+	public final fun reinterpret (Ljava/lang/foreign/MemorySegment;J)Ljava/lang/foreign/MemorySegment;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_planes {
+	public static final field Companion Lorg/graphiks/kodec/internal/jvm/generated/kdc_planes$Companion;
+	public fun <init> ()V
+	public final fun chroma (Ljava/lang/foreign/MemorySegment;)I
+	public final fun chroma (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun chroma_height (Ljava/lang/foreign/MemorySegment;)I
+	public final fun chroma_height (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun chroma_width (Ljava/lang/foreign/MemorySegment;)I
+	public final fun chroma_width (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun getChroma_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getChroma_height_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getChroma_width_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getStride_u_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getStride_v_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getStride_y_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun stride_u (Ljava/lang/foreign/MemorySegment;)I
+	public final fun stride_u (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun stride_v (Ljava/lang/foreign/MemorySegment;)I
+	public final fun stride_v (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun stride_y (Ljava/lang/foreign/MemorySegment;)I
+	public final fun stride_y (Ljava/lang/foreign/MemorySegment;I)V
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_planes$Companion {
+	public final fun allocate (Ljava/lang/foreign/SegmentAllocator;)Ljava/lang/foreign/MemorySegment;
+	public final fun allocateArray (JLjava/lang/foreign/SegmentAllocator;)Ljava/lang/foreign/MemorySegment;
+	public final fun asSlice (Ljava/lang/foreign/MemorySegment;J)Ljava/lang/foreign/MemorySegment;
+	public final fun getByteSize ()J
+	public final fun getLayout ()Ljava/lang/foreign/GroupLayout;
+	public final fun reinterpret (Ljava/lang/foreign/MemorySegment;)Ljava/lang/foreign/MemorySegment;
+	public final fun reinterpret (Ljava/lang/foreign/MemorySegment;J)Ljava/lang/foreign/MemorySegment;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_profile_kind : java/lang/Enum {
+	public static final field Companion Lorg/graphiks/kodec/internal/jvm/generated/kdc_profile_kind$Companion;
+	public static final field KDC_PROFILE_ICC Lorg/graphiks/kodec/internal/jvm/generated/kdc_profile_kind;
+	public static final field KDC_PROFILE_NONE Lorg/graphiks/kodec/internal/jvm/generated/kdc_profile_kind;
+	public static final field KDC_PROFILE_SRGB Lorg/graphiks/kodec/internal/jvm/generated/kdc_profile_kind;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()J
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_profile_kind;
+	public static fun values ()[Lorg/graphiks/kodec/internal/jvm/generated/kdc_profile_kind;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_profile_kind$Companion {
+	public final fun fromValue (J)Lorg/graphiks/kodec/internal/jvm/generated/kdc_profile_kind;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_status : java/lang/Enum {
+	public static final field Companion Lorg/graphiks/kodec/internal/jvm/generated/kdc_status$Companion;
+	public static final field KDC_CORRUPT Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final field KDC_FRAME_DONE Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final field KDC_INFO_READY Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final field KDC_INTERNAL Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final field KDC_INVALID_ARGUMENT Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final field KDC_LIMIT Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final field KDC_NEED_INPUT Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final field KDC_OUT_OF_MEMORY Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final field KDC_ROWS Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final field KDC_TRUNCATED Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final field KDC_UNSUPPORTED Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getValue ()J
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static fun values ()[Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+}
+
+public final class org/graphiks/kodec/internal/jvm/generated/kdc_status$Companion {
+	public final fun fromValue (J)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+}
+

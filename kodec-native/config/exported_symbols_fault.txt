@@ -1,0 +1,17 @@
+_kdc_decoder_new
+_kdc_decoder_free
+_kdc_decoder_push
+_kdc_decoder_eof
+_kdc_decoder_info
+_kdc_decoder_profile
+_kdc_decoder_frame
+_kdc_decoder_planes
+_kdc_decoder_configure
+_kdc_decoder_output_size
+_kdc_decoder_read
+_kdc_decoder_read_planes
+_kdc_fault_reset
+_kdc_fault_arm
+_kdc_fault_disarm
+_kdc_fault_count
+_kdc_fault_new_tier_at
