@@ -296,6 +296,95 @@ static void reconfigure_redecodes(const char* test_data) {
     kdc_decoder_free(d);
 }
 
+/* The retained-decoder re-arm path, pinned for the sanitizer build — the
+ * re-arm sequence is the memory hotspot (staging, DecBuffer and canvas
+ * lifecycles across drop/recreate). D6 never grows a fragment, so a
+ * resumed read is output-identical to a fresh read: what this pins is the
+ * LIFECYCLE — read → re-arm → read stays consistent and free-safe, and a
+ * frame switch recomposites to a solo-identical canvas. The libwebp demux
+ * stores only complete frames, so the truncated animated fixture opens
+ * with a single frame: its reads re-decode identically and the absent
+ * index is refused without touching the engine; the truncated static
+ * fixture re-arms through the bitstream-error (drop/recreate) cycle; the
+ * full animated file carries the real 0 → 1 switch. */
+static void webp_resume_and_frameswitch_no_crash(const char* test_data) {
+    int32_t rows = 0;
+    const kdc_output f0{0, 0, 0, 0}, f1{1, 0, 0, 0};
+    // <test_data>/images/webp.animated-truncated.webp: the animated
+    // fixture cut at ~60 % (128 of 212 bytes — frame 1 complete, frame 2
+    // absent; one byte earlier the demux stores no frame at all).
+    {
+        kdc_decoder* d = open_image((std::string(test_data) + "/images/webp.animated-truncated.webp").c_str());
+        kdc_info info{};
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        CHECK(info.format == KDC_FORMAT_WEBP && info.frame_count == 1);
+        const size_t stride = static_cast<size_t>(info.width) * 4;
+        const size_t size = stride * static_cast<size_t>(info.height);
+        std::vector<uint8_t> buf(size, 0);
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+        CHECK(kdc_decoder_read(d, buf.data(), size, stride, info.height, &rows) == KDC_FRAME_DONE);
+        CHECK(rows >= 0 && rows <= info.height);
+        CHECK(rows == info.height);
+        const std::vector<uint8_t> first(buf);
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY); // re-arm
+        CHECK(kdc_decoder_read(d, buf.data(), size, stride, info.height, &rows) == KDC_FRAME_DONE);
+        CHECK(rows >= 0 && rows <= info.height);
+        CHECK(buf == first); // consistent: the re-armed read is output-identical
+        CHECK(kdc_decoder_configure(d, &f1) == KDC_INVALID_ARGUMENT); // absent frame: refused, no crash
+        kdc_decoder_free(d);
+    }
+    // Truncated static <test_data>/images/webp.truncated.webp: the
+    // bitstream error is terminal per read; re-arming walks the
+    // drop/recreate cycle and repeats the identical verdict.
+    {
+        kdc_decoder* d = open_image((std::string(test_data) + "/images/webp.truncated.webp").c_str());
+        kdc_info info{};
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        CHECK(info.format == KDC_FORMAT_WEBP && info.frame_count == 1);
+        const size_t stride = static_cast<size_t>(info.width) * 4;
+        const size_t size = stride * static_cast<size_t>(info.height);
+        std::vector<uint8_t> buf(size, 0);
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+        CHECK(kdc_decoder_read(d, buf.data(), size, stride, info.height, &rows) == KDC_CORRUPT);
+        CHECK(rows == 0);
+        const std::vector<uint8_t> first(buf);
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY); // re-arm
+        CHECK(kdc_decoder_read(d, buf.data(), size, stride, info.height, &rows) == KDC_CORRUPT);
+        CHECK(rows == 0);
+        CHECK(buf == first); // consistent: the re-armed decode repeats the verdict
+        CHECK(kdc_decoder_configure(d, &f1) == KDC_INVALID_ARGUMENT); // absent frame: refused, no crash
+        kdc_decoder_free(d);
+    }
+    // Full animated <test_data>/images/webp.animated.webp (2 frames): the
+    // frame switch 0 → 1 drops the retained state and recomposites the
+    // canvas from frame 0; the switched canvas must equal a solo frame-1
+    // decode — decode_frame_rgba ran for the new fragment.
+    {
+        const std::string path = std::string(test_data) + "/images/webp.animated.webp";
+        kdc_decoder* d = open_image(path.c_str());
+        kdc_info info{};
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        CHECK(info.format == KDC_FORMAT_WEBP && info.frame_count == 2);
+        const size_t stride = static_cast<size_t>(info.width) * 4;
+        const size_t size = stride * static_cast<size_t>(info.height);
+        std::vector<uint8_t> frame0(size, 0), frame1(size, 0);
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+        CHECK(kdc_decoder_read(d, frame0.data(), size, stride, info.height, &rows) == KDC_FRAME_DONE);
+        CHECK(rows == info.height);
+        CHECK(kdc_decoder_configure(d, &f1) == KDC_INFO_READY);
+        CHECK(kdc_decoder_read(d, frame1.data(), size, stride, info.height, &rows) == KDC_FRAME_DONE);
+        CHECK(rows == info.height);
+        kdc_decoder* solo = open_image(path.c_str());
+        std::vector<uint8_t> solo_bytes(size, 0);
+        CHECK(kdc_decoder_configure(solo, &f1) == KDC_INFO_READY);
+        CHECK(kdc_decoder_read(solo, solo_bytes.data(), size, stride, info.height, &rows) == KDC_FRAME_DONE);
+        CHECK(rows == info.height);
+        CHECK(frame1 == solo_bytes); // solo-identical canvas after the switch
+        kdc_decoder_free(solo);
+        kdc_decoder_free(d);
+    }
+}
+
 /* JPEG streaming invariant: kdc_info is available as soon as the headers
  * through SOS have been pushed (BEFORE eof), and feeding the same file in
  * chunks of 1 byte, 7 bytes (a genuinely distinct split), 64 KiB, whole or
@@ -710,6 +799,7 @@ int main(int argc, char** argv) {
     cmyk_writes_nothing(test_data);
     animated_premul_maps_unsupported(test_data);
     reconfigure_redecodes(test_data);
+    webp_resume_and_frameswitch_no_crash(test_data);
     jpeg_streaming_matches_whole(test_data);
     png_streaming_matches_whole(test_data);
     png_info_arrives_at_first_idat(test_data);

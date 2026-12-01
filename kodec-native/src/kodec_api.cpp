@@ -428,9 +428,11 @@ kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, siz
         int32_t delivered = decoder->engine->decoded_rows();
         if (delivered < 0) delivered = 0;
         if (delivered > metadata.height) delivered = metadata.height;
-        // Whole-buffer delivery: Success and IncompleteInput (the engine
-        // zero-fills beyond the complete rows), and for PNG/JPEG also
-        // ErrorInInput/InvalidInput (partial rows and Adam7 pixels
+        // Whole-buffer delivery: Success and IncompleteInput — for WebP
+        // the zero-init of temp is load-bearing, the engine exporting
+        // complete rows only and no longer zero-filling beyond them
+        // (suspended rows stay at the facade's zeros) — and for PNG/JPEG
+        // also ErrorInInput/InvalidInput (partial rows and Adam7 pixels
         // included, zeros beyond — behavior pinned by the corpus).
         // WebP bitstream error: facade rule outside the engine — only the
         // completed rows are written; the buffer's padding (0x5a)

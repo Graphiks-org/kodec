@@ -83,6 +83,7 @@ class WebpDecoder final : public Decoder {
     WebPDecoderConfig stage_config_{};  // the DecBuffer owner while retained
     std::unique_ptr<WebPIDecoder, decltype(&WebPIDelete)> idec_{nullptr, WebPIDelete};
     size_t pushed_ = 0;                 // fragment size already handed to idec_
+    VP8StatusCode last_status_ = VP8_STATUS_SUSPENDED; // retained decoder's status
     bool premul_stage_ = false;         // static: colorspace of the retained decoder
     int frame_stage_ = -1;              // -1: static retained; >= 0: frame index mid-decode
     int anim_target_ = -1;              // animation: composition index served by the retained state
@@ -189,6 +190,14 @@ private:
         stage_config_ = WebPDecoderConfig{};
         pushed_ = 0;
         frame_stage_ = -1;
+        premul_stage_ = false;
+        anim_target_ = -1;
+        anim_next_ = 0;
+        // Swap-with-empty: the staging does not survive the decoder —
+        // nothing is held between reads (external memory is freed by the
+        // DecBuffer reset above, never by the swap).
+        std::vector<uint8_t>().swap(stage_);
+        std::vector<uint8_t>().swap(fbuf_);
     }
     /* Starts a decoder over engine-owned staging (external memory). */
     Status start_incremental(uint8_t* memory, int stride, size_t size, WEBP_CSP_MODE mode) {
@@ -200,6 +209,7 @@ private:
         idec_.reset(WebPIDecode(nullptr, 0, &stage_config_));
         if (!idec_) return Status::OutOfMemory;
         pushed_ = 0;
+        last_status_ = VP8_STATUS_SUSPENDED;
         return Status::Success;
     }
     /* Feeds the fragment to the retained decoder. WebPIUpdate takes the
@@ -207,12 +217,19 @@ private:
      * size means no new bytes — the retained suspension stands without a
      * redundant parse pass (and without re-appending anything). */
     VP8StatusCode feed(const WebPData& fragment, bool resumed) {
+        // bytes_/demux_/frames_ are built once in initialize() and are NOT
+        // stream-ready: a pre-EOF push feeding a growing stream is future work.
         if (!resumed || fragment.size != pushed_) {
             const auto s = WebPIUpdate(idec_.get(), fragment.bytes, fragment.size);
             pushed_ = fragment.size;
+            last_status_ = s;
             return s;
         }
-        return VP8_STATUS_SUSPENDED;
+        // Carried status: the decoder is retained if and only if its last
+        // reported status was a suspension, and only WebPIUpdate can move
+        // that status — so the shortcut reports the recorded status
+        // instead of asserting one. (libwebp exposes no status query.)
+        return last_status_;
     }
     /* Copies the staging rows into the caller's buffer. Only whole pixel
      * rows cross: the stride padding is never written. */
