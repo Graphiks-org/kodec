@@ -10,7 +10,11 @@ enum class Status : int {
     Success = 0, IncompleteInput = 1, ErrorInInput = 2,
     InvalidConversion = 3, InvalidScale = 4, InvalidParameters = 5,
     InvalidInput = 6, CouldNotRewind = 7, InternalError = 8,
-    Unimplemented = 9, OutOfMemory = 10
+    Unimplemented = 9, OutOfMemory = 10,
+    // The image exceeds an engine's open-time dimension guard (libjpeg's
+    // JPEG_MAX_DIMENSION, WebP's WEBP_MAX_DIMENSION canvas, the PNG
+    // envelope): mapped to KDC_LIMIT on the C surface — never a data error.
+    LimitExceeded = 11
 };
 
 struct Metadata {

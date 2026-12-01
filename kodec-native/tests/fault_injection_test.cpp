@@ -1,4 +1,5 @@
-/* Matrice de fautes sur l'API session kdc_* (task 5 — port sans JNI).
+/* Allocation-fault matrix over the kdc_* session API (task 5 — JNI-free
+ * port).
  *
  * Re-establishes the fault-matrix VALUE of the JNI-era
  * backend_contract_test.cpp on the JNI-free session API: for each probe an
@@ -15,7 +16,7 @@
  *
  * Two injection tiers:
  *   - operator new/delete (all C++17 variants): always active — every C++
- *     allocation of the session layer and engines (RingBuffer growth, the
+ *     allocation of the session layer and engines (InputBuffer growth, the
  *     PngStream staging canvas, metadata/ICC vectors, Decoder publication,
  *     EncodeResult publication).
  *   - malloc/calloc/realloc/free/posix_memalign/aligned_alloc (macOS,
@@ -26,7 +27,7 @@
  *     executable-side override would sit under its interposition (untracked
  *     allocations, quarantine false positives). The sanitizer build thus
  *     sweeps the new-tier sites only; the C-tier sites are covered by the
- *     regular build, leak-verified with `leaks -atExit`.
+ *     regular build, leak-verified with `leaks -atExit` (CI).
  *
  * The measurement pass logs every counted allocation's tier (new vs libc)
  * and size, and the probes hold the tier discipline: a NEW-tier k must
@@ -48,6 +49,7 @@
 
 #include "kodec.h"
 #include "codec_backend.h"
+#include "test_read_file.h"
 
 #include <zlib.h>
 
@@ -317,19 +319,6 @@ void* aligned_alloc(size_t align, size_t n) {
 static const char* leaf(const char* path) {
     const char* slash = std::strrchr(path, '/');
     return slash ? slash + 1 : path;
-}
-
-static std::vector<uint8_t> read_file(const char* path) {
-    std::FILE* f = std::fopen(path, "rb");
-    CHECK(f != nullptr);
-    std::vector<uint8_t> bytes;
-    if (f) {
-        uint8_t chunk[4096];
-        size_t n;
-        while ((n = std::fread(chunk, 1, sizeof chunk, f)) > 0) bytes.insert(bytes.end(), chunk, chunk + n);
-        std::fclose(f);
-    }
-    return bytes;
 }
 
 struct Decode {
@@ -731,6 +720,77 @@ KODEC_FAULT_PROBE static void read_staging_denial_writes_nothing(const char* pat
                 tiers.new_tier, tiers.c_tier);
 }
 
+/* The SCALED read (JPEG n/8, WebP use_scaling) and the REGION read
+ * (output-space crop served from the scaled staging) under allocator
+ * denial: same discipline as read_staging — kodec's own staging denial
+ * (new tier) precedes any engine output and must give the exact
+ * KDC_OUT_OF_MEMORY with nothing written; a C-tier k may degenerate to
+ * the mapped statuses. Recovery: a fresh configure re-arms and the SAME
+ * session decodes byte-identically to the unfaulted reference. */
+KODEC_FAULT_PROBE static void scaled_and_region_read_denial_is_clean(const char* path) {
+    const std::vector<uint8_t> file = read_file(path);
+    // Reference A: the whole image (the scaled cell compares against it).
+    const Decode reference = decode_file(file);
+    CHECK(reference.open == KDC_INFO_READY && reference.read == KDC_FRAME_DONE);
+    for (int variant = 0; variant < 2; ++variant) {
+        const kdc_output request = variant == 0
+            ? kdc_output{0, 3, 0, 0}                     // scaled: JPEG 1/2 → 3×1
+            : kdc_output{0, 0, 0, 0, 1, 0, 2, 1};        // region: columns 1..2, output space
+        const size_t out_w = variant == 0 ? 3 : 2;
+        const size_t out_h = variant == 0 ? 1 : 1;
+        ProbeStamp stamp(variant == 0 ? "scaled read" : "region read");
+        const size_t stride = out_w * 4;
+        const size_t size = stride * out_h;
+        kdc_decoder* m = driven_session(file, true);
+        CHECK(kdc_decoder_configure(m, &request) == KDC_INFO_READY);
+        std::vector<uint8_t> mbuf(size, 0);
+        fault::reset();
+        int32_t mrows = 0;
+        CHECK(kdc_decoder_read(m, mbuf.data(), mbuf.size(), stride, static_cast<int32_t>(out_h), &mrows) ==
+              KDC_FRAME_DONE);
+        const size_t total = fault::count();
+        const fault::TierInfo tiers = fault::snapshot();
+        kdc_decoder_free(m);
+        CHECK(total > 0 && total <= kSweepCap);
+        for (size_t k = 1; k <= total; ++k) {
+            stamp.at(k);
+            kdc_decoder* f = driven_session(file, true);
+            CHECK(kdc_decoder_configure(f, &request) == KDC_INFO_READY);
+            std::vector<uint8_t> buf(size, 0x5a);
+            const std::vector<uint8_t> intact(buf);
+            const bool new_tier = tiers.tier[k - 1] == fault::NEW_TIER;
+            fault::arm(k);
+            int32_t rows = -1;
+            const kdc_status st = kdc_decoder_read(f, buf.data(), buf.size(), stride,
+                                                   static_cast<int32_t>(out_h), &rows);
+            fault::disarm();
+            if (new_tier) {
+                CHECK(st == KDC_OUT_OF_MEMORY);
+                CHECK(rows == 0);
+                CHECK(buf == intact);  // nothing written, no stale byte
+            } else {
+                CHECK(st == KDC_OUT_OF_MEMORY || st == KDC_CORRUPT);
+                CHECK(rows == 0 || rows == static_cast<int32_t>(out_h));
+            }
+            // Re-arm on the SAME session and recover byte-identically.
+            CHECK(kdc_decoder_configure(f, &request) == KDC_INFO_READY);
+            buf.assign(buf.size(), 0);
+            int32_t rows2 = 0;
+            CHECK(kdc_decoder_read(f, buf.data(), buf.size(), stride,
+                                   static_cast<int32_t>(out_h), &rows2) == KDC_FRAME_DONE);
+            if (variant == 1) {
+                // The region is a pure view of the whole-image read.
+                CHECK(std::memcmp(buf.data(), reference.pixels.data() + 4, size) == 0);
+            } else {
+                CHECK(buf == mbuf);
+            }
+            kdc_decoder_free(f);
+        }
+        std::printf("  %s %s: k=1..%zu (new %zu, c %zu)\n", variant == 0 ? "scaled read" : "region read",
+                    leaf(path), total, tiers.new_tier, tiers.c_tier);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Probe family 4 — the encode path (zlib, destination growth, publication).
 // ---------------------------------------------------------------------------
@@ -976,6 +1036,7 @@ int main(int argc, char** argv) {
     read_staging_denial_writes_nothing((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str(), false);
     read_staging_denial_writes_nothing((std::string(test_data) + "/images/jpeg.progressive.jpeg").c_str(), false);
     read_staging_denial_writes_nothing((std::string(test_data) + "/images/webp.lossy.webp").c_str(), true);
+    scaled_and_region_read_denial_is_clean((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str());
     {
         ProbeStamp stamp("icc_from_png");
         png_encode_allocation_matrix(icc_from_png(test_data));

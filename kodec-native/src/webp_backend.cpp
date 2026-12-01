@@ -105,6 +105,10 @@ public:
         const auto w = WebPDemuxGetI(demux_.get(), WEBP_FF_CANVAS_WIDTH);
         const auto h = WebPDemuxGetI(demux_.get(), WEBP_FF_CANVAS_HEIGHT);
         if (!w || !h || uint64_t(w) * h > INT_MAX / 4) return Status::InvalidInput;
+        /* libwebp's own open-time dimension guard: beyond WEBP_MAX_DIMENSION
+           the bitstream cannot be decoded (the per-frame features would fail
+           the same way) — a limit, mapped to KDC_LIMIT, not a data error. */
+        if (w > WEBP_MAX_DIMENSION || h > WEBP_MAX_DIMENSION) return Status::LimitExceeded;
         frame_count_ = animated_ ? WebPDemuxGetI(demux_.get(), WEBP_FF_FRAME_COUNT) : 1;
         if (frame_count_ < 1) return Status::InvalidInput;
         if (animated_) {

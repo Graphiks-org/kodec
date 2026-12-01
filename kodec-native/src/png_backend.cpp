@@ -8,10 +8,11 @@
 
 namespace kodec {
 namespace {
-/* The chunk-scan primitives (be32, Chunk, ChunkCursor) and the two byte
+/* The chunk-scan primitives (be32, Chunk, ChunkCursor), the libpng
+ * error/allocation/pixel-format policy (png_policy::) and the two byte
  * scanners the streaming adapter reuses (raw_icc, exif_origin) live in
- * png_stream.{h,cpp}: one bounds rule, one definition, two users — this
- * engine file and the session's PNG stream. */
+ * png_stream.{h,cpp}: one bounds rule and one policy, one definition,
+ * two users — this engine file and the session's PNG stream. */
 struct ReadState {
     const uint8_t* data;
     size_t size, offset;
@@ -23,41 +24,10 @@ struct ReadState {
     bool rows_complete;
     int height, final_pass;
 };
-/* A libpng allocation denial reports through two channels, and neither
- * alone classifies: direct png_malloc failures png_error with a message
- * containing "memory", but the zlib window allocation goes through
- * png_malloc_warn — warning + NULL, no error — so the ensuing inflate
- * failure reads as the generic "Decompression error in IDAT". The read
- * structs therefore get this malloc_fn: a denied allocation latches the
- * oom flag, and error_fn maps ANY ensuing png_error to OutOfMemory. The
- * strstr stays as the second channel (and for the write struct, which
- * keeps libpng's default allocator and its "Out of memory" message). */
-void* png_malloc_latch(png_structp p, png_alloc_size_t size) {
-    auto* oom = static_cast<bool*>(png_get_mem_ptr(p));
-    void* ptr = std::malloc(size);
-    if (!ptr && oom) *oom = true;
-    return ptr;
-}
-void png_free_latch(png_structp, void* ptr) { std::free(ptr); }
-void error_fn(png_structp p, png_const_charp message) {
-    auto* status = static_cast<Status*>(png_get_error_ptr(p));
-    auto* oom = static_cast<bool*>(png_get_mem_ptr(p));
-    if (status && ((oom && *oom) || (message && std::strstr(message, "memory"))))
-        *status = Status::OutOfMemory;
-    png_longjmp(p, 1);
-}
-void warning_fn(png_structp, png_const_charp) {}
-int ignore_unknown(png_structp, png_unknown_chunkp) { return 1; }
-void unknown_policy(png_structp p) {
-    // Original Skia's composite chunk reader accepts unknown critical chunks,
-    // but libpng still checks their critical CRC. Do not suppress fatal errors.
-    png_set_keep_unknown_chunks(p, PNG_HANDLE_CHUNK_ALWAYS, nullptr, 0);
-    png_set_read_user_chunk_fn(p, nullptr, ignore_unknown);
-}
 bool read_header(png_structp p, png_infop i, ReadState* s) {
     if (setjmp(png_jmpbuf(p))) return false;
     png_set_crc_action(p, PNG_CRC_ERROR_QUIT, PNG_CRC_WARN_DISCARD);
-    unknown_policy(p);
+    png_policy::unknown_policy(p);
     png_set_progressive_read_fn(p, nullptr, nullptr, nullptr, nullptr);
     png_process_data(p, i, const_cast<png_bytep>(s->data), 8);
     // Original Skia opens after seeing the IDAT header without validating or
@@ -71,22 +41,11 @@ bool read_header(png_structp p, png_infop i, ReadState* s) {
     }
     return false;
 }
-void transforms(png_structp p, png_infop i) {
-    const int type = png_get_color_type(p, i);
-    const int depth = png_get_bit_depth(p, i);
-    if (depth == 16) png_set_strip_16(p);
-    if (type == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(p);
-    if (type == PNG_COLOR_TYPE_GRAY && depth < 8) png_set_expand_gray_1_2_4_to_8(p);
-    if (png_get_valid(p, i, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(p);
-    if (type == PNG_COLOR_TYPE_GRAY || type == PNG_COLOR_TYPE_GRAY_ALPHA) png_set_gray_to_rgb(p);
-    if (!(type & PNG_COLOR_MASK_ALPHA) && !png_get_valid(p, i, PNG_INFO_tRNS)) png_set_add_alpha(p, 255, PNG_FILLER_AFTER);
-    png_set_interlace_handling(p);
-}
 void info_fn(png_structp p, png_infop i) {
     auto* s = static_cast<ReadState*>(png_get_progressive_ptr(p));
     s->height = int(png_get_image_height(p, i));
     s->final_pass = png_get_interlace_type(p, i) == PNG_INTERLACE_ADAM7 ? 6 : 0;
-    transforms(p, i);
+    png_policy::transforms(p, i);
     png_read_update_info(p, i);
 }
 void row_fn(png_structp p, png_bytep row, png_uint_32 y, int pass) {
@@ -100,7 +59,7 @@ void end_fn(png_structp p, png_infop) {
 Status read_pixels(png_structp p, png_infop i, ReadState* s) {
     if (setjmp(png_jmpbuf(p))) return s->status;
     png_set_crc_action(p, PNG_CRC_ERROR_QUIT, PNG_CRC_WARN_DISCARD);
-    unknown_policy(p);
+    png_policy::unknown_policy(p);
     png_set_progressive_read_fn(p, s, info_fn, row_fn, end_fn);
     png_process_data(p, i, const_cast<png_bytep>(s->data), 8);
     ChunkCursor cursor{s->data, s->size}; Chunk chunk{};
@@ -214,8 +173,9 @@ public:
             if (m_.opaque) for (int x = 0; x < m_.width; ++x) dst[size_t(y) * stride + size_t(x) * 4 + 3] = 255;
         }
         ReadState s{input_.data(), input_.size(), 0, Status::ErrorInInput, false, dst, stride, false};
-        png_structp p = png_create_read_struct_2(PNG_LIBPNG_VER_STRING, &s.status, error_fn,
-                                                 warning_fn, &s.oom, png_malloc_latch, png_free_latch);
+        png_structp p = png_create_read_struct_2(PNG_LIBPNG_VER_STRING, &s.status, png_policy::error_fn,
+                                                 png_policy::warning_fn, &s.oom, png_policy::png_malloc_latch,
+                                                 png_policy::png_free_latch);
         if (!p) return Status::OutOfMemory;
         png_infop i = png_create_info_struct(p);
         if (!i) { png_destroy_read_struct(&p, nullptr, nullptr); return Status::OutOfMemory; }
@@ -269,8 +229,9 @@ OpenResult open_png(const uint8_t* data, size_t size) {
     }
     auto icc = raw_icc(data, size);
     ReadState s{data, size, 0, Status::ErrorInInput, false, nullptr, 0, false};
-    png_structp p = png_create_read_struct_2(PNG_LIBPNG_VER_STRING, &s.status, error_fn,
-                                             warning_fn, &s.oom, png_malloc_latch, png_free_latch);
+    png_structp p = png_create_read_struct_2(PNG_LIBPNG_VER_STRING, &s.status, png_policy::error_fn,
+                                             png_policy::warning_fn, &s.oom, png_policy::png_malloc_latch,
+                                             png_policy::png_free_latch);
     if (!p) return {Status::OutOfMemory, nullptr};
     png_infop i = png_create_info_struct(p);
     if (!i) { png_destroy_read_struct(&p, nullptr, nullptr); return {Status::OutOfMemory, nullptr}; }
@@ -283,8 +244,14 @@ OpenResult open_png(const uint8_t* data, size_t size) {
     if (!icc.empty()) { m.icc = std::move(icc); m.color_kind = 2; }
     else if (png_get_valid(p, i, PNG_INFO_sRGB)) m.color_kind = 1;
     png_destroy_read_struct(&p, &i, nullptr);
-    if (m.width <= 0 || m.height <= 0 || uint64_t(m.width) * 4 * uint64_t(m.height) > uint64_t(std::numeric_limits<int32_t>::max()))
-        return {Status::InvalidInput, nullptr};
+    /* The engine's open-time dimension guards: zero dimensions are a
+     * malformed image (InvalidInput); the envelope (w×4×h over INT32_MAX)
+     * is the limit the session maps to KDC_LIMIT. The corpus never
+     * reaches either from here (its zero/oversized fixtures carry no
+     * IDAT: read_header already fails IncompleteInput). */
+    if (m.width <= 0 || m.height <= 0) return {Status::InvalidInput, nullptr};
+    if (uint64_t(m.width) * 4 * uint64_t(m.height) > uint64_t(std::numeric_limits<int32_t>::max()))
+        return {Status::LimitExceeded, nullptr};
     return {Status::Success, std::make_unique<PngDecoder>(std::move(m), data, size)};
 }
 EncodeResult encode_png(const Metadata& m, const uint8_t* rgba, size_t stride, const EncodeOptions& o) {
@@ -324,7 +291,7 @@ EncodeResult encode_png(const Metadata& m, const uint8_t* rgba, size_t stride, c
         }
     }
     WriteState s{nullptr, 0, 0, Status::InvalidInput};
-    png_structp p = png_create_write_struct(PNG_LIBPNG_VER_STRING, &s.status, error_fn, warning_fn);
+    png_structp p = png_create_write_struct(PNG_LIBPNG_VER_STRING, &s.status, png_policy::error_fn, png_policy::warning_fn);
     if (!p) return {Status::OutOfMemory, {}};
     png_infop i = png_create_info_struct(p);
     if (!i) { png_destroy_write_struct(&p, nullptr); return {Status::OutOfMemory, {}}; }

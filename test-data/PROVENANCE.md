@@ -77,3 +77,12 @@ decode oracles — not part of the as-is import above:
   Decodes exactly uniform (52,131,200 — the DC quantization shift).
 - `images/webp.20x20.webp`: the same solid colour as a lossless WebP
   (libwebp): exact colour at every scale.
+
+Generated for the final-review fix wave (2026-12-01), as the lossless-JPEG
+scale-refusal oracle — not part of the as-is import above:
+
+- `images/jpeg.lossless.jpeg`: the same solid colour as a 20×20 lossless
+  (SOF3) JPEG, written by `cjpeg -lossless 1` (libjpeg-turbo 3.2.1) from
+  the same solid P6 PPM. Pins the configure-time refusal of a scaled
+  request (lossless JPEG has no DCT scale: KDC_UNSUPPORTED) and the exact
+  identity decode.

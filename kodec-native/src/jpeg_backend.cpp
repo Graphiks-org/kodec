@@ -17,7 +17,11 @@ struct JpegError { jpeg_error_mgr base; jmp_buf jump; };
 void jpeg_failure(j_common_ptr c) { longjmp(reinterpret_cast<JpegError*>(c->err)->jump, 1); }
 void jpeg_quiet(j_common_ptr) {}
 Status failure(const JpegError& e) {
-    return e.base.msg_code == JERR_OUT_OF_MEMORY ? Status::OutOfMemory : Status::InvalidInput;
+    if (e.base.msg_code == JERR_OUT_OF_MEMORY) return Status::OutOfMemory;
+    /* The libjpeg open-time dimension guard (JPEG_MAX_DIMENSION, jdinput.c)
+       is a limit, not a data error: the session maps it to KDC_LIMIT. */
+    if (e.base.msg_code == JERR_IMAGE_TOO_BIG) return Status::LimitExceeded;
+    return Status::InvalidInput;
 }
 void source_init(j_decompress_ptr) {}
 boolean source_fill(j_decompress_ptr c) {
@@ -145,6 +149,36 @@ int jpeg_exif_origin(const uint8_t* p, size_t size) {
     return 1;
 }
 constexpr char icc_signature[] = "ICC_PROFILE";
+/* Lossless SOF detection over the stable bytes: the first SOF marker
+ * decides (a SOF always precedes SOS, so the header prefix the decoder
+ * and the streaming verdict hold is enough). SOF3 (0xC3, Huffman) and
+ * SOF11 (0xCB, arithmetic) are lossless — libjpeg ignores scale_num/
+ * scale_denom there; the differential SOFs (0xC5/0xC6/0xC7/0xCD..) never
+ * reach a decoder at all (libjpeg refuses them at open). A length-bearing
+ * segment is skipped by its two-byte length; stand-alone markers without
+ * one (TEM, RST, SOI, EOI) advance by their two bytes. Malformed input
+ * degrades to "not lossless": the engine's expected-geometry guard still
+ * refuses any scaled request a misdetection could let through. */
+bool jpeg_lossless_sof(const uint8_t* data, size_t size) {
+    if (size < 4 || data[0] != 0xff || data[1] != 0xd8) return false;
+    size_t pos = 2;
+    while (pos + 2 <= size) {
+        if (data[pos] != 0xff) return false;
+        const uint8_t marker = data[pos + 1];
+        if (marker == 0xff) { ++pos; continue; }  // fill bytes
+        if (marker == 0x00 || marker == 0x01 || (marker >= 0xd0 && marker <= 0xd9)) {
+            pos += 2;
+            continue;  // no length: TEM, RST0-7 (and a stuffed 0xFF 0x00)
+        }
+        if (marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc)
+            return marker == 0xc3 || marker == 0xcb;  // the first SOF decides
+        if (pos + 4 > size) return false;
+        const size_t length = (size_t(data[pos + 2]) << 8) | data[pos + 3];
+        if (length < 2) return false;
+        pos += 2 + length;
+    }
+    return false;
+}
 Metadata jpeg_metadata(const ReadOwner& o) {
     Metadata m{static_cast<int>(o.c.image_width), static_cast<int>(o.c.image_height), 1, 1, 1, 0, {}};
     jpeg_saved_marker_ptr parts[256]{};
@@ -180,6 +214,19 @@ class JpegDecoder final : public Decoder {
     // Cached for query_yuva: -2 = not computed.
     mutable int yuva_subsampling_ = -2;
     mutable int yuva_row_bytes_[3] = {0, 0, 0};
+    // Cached for supports_scale. Lossless JPEG (SOF3/SOF11, see
+    // jpeg_lossless_sof) has no DCT scaling — libjpeg ignores scale_num/
+    // scale_denom there, so a scaled request would silently decode at
+    // full size into a scaled staging.
+    mutable bool lossless_ = false;
+    mutable bool lossless_computed_ = false;
+    bool is_lossless() const {
+        if (!lossless_computed_) {
+            lossless_ = jpeg_lossless_sof(bytes_.data(), bytes_.size());
+            lossless_computed_ = true;
+        }
+        return lossless_;
+    }
     // Computes the YUVA subsampling like SkJpegCodec::is_yuv_supported (k444/422/420/440/411/410).
     int compute_yuva() const {
         ReadOwner owner(bytes_.data(), bytes_.size());
@@ -205,7 +252,10 @@ public:
     JpegDecoder(const uint8_t* data, size_t size, Metadata metadata)
         : bytes_(data, data + size), metadata_(std::move(metadata)) {}
     const Metadata& metadata() const override { return metadata_; }
-    bool supports_scale() const override { return true; }
+    /* Native scale exists only for lossy JPEG: lossless (SOF3/SOF11) is
+       refused with KDC_UNSUPPORTED at configure, mirroring animated WebP
+       (identity delivery 1/1). */
+    bool supports_scale() const override { return !is_lossless(); }
     int query_yuva(int* rowBytesY, int* rowBytesU, int* rowBytesV) const override {
         if (yuva_subsampling_ == -2) yuva_subsampling_ = compute_yuva();
         if (yuva_subsampling_ < 0) return -1;

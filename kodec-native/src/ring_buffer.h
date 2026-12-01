@@ -20,7 +20,7 @@
  * across calls that grow or compact the buffer. append() may allocate
  * (bad_alloc propagates; session entry points map it to KDC_OUT_OF_MEMORY).
  */
-class RingBuffer {
+class InputBuffer {
 public:
     /* Copies the bytes; grows the buffer as needed. */
     void append(const uint8_t* data, size_t size);

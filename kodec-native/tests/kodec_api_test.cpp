@@ -1,4 +1,6 @@
 #include "kodec.h"
+#include "test_read_file.h"
+
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -69,29 +71,9 @@ static void null_arguments_are_rejected() {
     kdc_decoder_free(d);
 }
 
-static std::vector<uint8_t> read_file(const char* path) {
-    std::FILE* f = std::fopen(path, "rb");
-    CHECK(f != nullptr);
-    std::vector<uint8_t> bytes;
-    if (f) {
-        uint8_t chunk[4096];
-        size_t n;
-        while ((n = std::fread(chunk, 1, sizeof chunk, f)) > 0) bytes.insert(bytes.end(), chunk, chunk + n);
-        std::fclose(f);
-    }
-    return bytes;
-}
-
 static void push_file(kdc_decoder* d, const char* path) {
-    std::FILE* f = std::fopen(path, "rb");
-    CHECK(f != nullptr);
-    std::vector<uint8_t> bytes;
-    if (f) {
-        uint8_t chunk[4096];
-        size_t n;
-        while ((n = std::fread(chunk, 1, sizeof chunk, f)) > 0) bytes.insert(bytes.end(), chunk, chunk + n);
-        std::fclose(f);
-    }
+    const std::vector<uint8_t> bytes = read_file(path);
+    CHECK(!bytes.empty());
     CHECK(kdc_decoder_push(d, bytes.data(), bytes.size()) == KDC_NEED_INPUT);
     kdc_decoder_eof(d);
 }
@@ -392,9 +374,9 @@ static void webp_resume_and_frameswitch_no_crash(const char* test_data) {
  * fixtures above whose verdicts carry zero rows. The re-arm is a
  * reconfigure to the same index — no new push, no new eof — and the
  * retained decoder replays its carried suspension through the
- * unchanged-size shortcut of feed(): le décodeur incrémental est RETENU
- * (suspended-with-rows) ; le ré-arm livre exactement les mêmes lignes et
- * octets. Pinned whole-file AND under a genuinely distinct two-chunk
+ * unchanged-size shortcut of feed(): the incremental decoder is RETAINED
+ * (suspended-with-rows); the re-arm delivers exactly the same rows and
+ * bytes. Pinned whole-file AND under a genuinely distinct two-chunk
  * split, byte-identical across sessions. */
 static void webp_retained_rearm_is_deterministic(const char* test_data) {
     int32_t rows = 0;
@@ -994,16 +976,21 @@ static void native_scaling_is_coherent(const char* test_data) {
         CHECK(kdc_decoder_read(p, buf, sizeof buf, 12, 1, &rows) == KDC_FRAME_DONE && rows == 1);
         kdc_decoder_free(p);
     }
-    // Combined region + scale: crop {1,0,2,2} maps proportionally to
-    // {0,0,1,1} on the 3×1 output — the scaled first pixel.
+    // Combined region + scale: the crop is an OUTPUT-space rect (what
+    // output_size reports after configure): columns 1..2 of the 3×1 scaled
+    // output — the session scales first, then crops the scaled staging.
     {
         kdc_decoder* c = open_image((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str());
-        const kdc_output crop_scaled{0, 3, 0, 0, 1, 0, 2, 2};
+        const kdc_output crop_scaled{0, 3, 0, 0, 1, 0, 2, 1};
         CHECK(kdc_decoder_configure(c, &crop_scaled) == KDC_INFO_READY);
-        CHECK(kdc_decoder_output_size(c, &w, &h) == KDC_INFO_READY && w == 1 && h == 1);
-        uint8_t cell[4] = {};
-        CHECK(kdc_decoder_read(c, cell, sizeof cell, 4, 1, &rows) == KDC_FRAME_DONE && rows == 1);
-        CHECK(std::memcmp(cell, jpeg_scaled, 4) == 0);
+        CHECK(kdc_decoder_output_size(c, &w, &h) == KDC_INFO_READY && w == 2 && h == 1);
+        uint8_t cell[8] = {};
+        CHECK(kdc_decoder_read(c, cell, sizeof cell, 8, 1, &rows) == KDC_FRAME_DONE && rows == 1);
+        CHECK(std::memcmp(cell, jpeg_scaled + 4, 8) == 0);
+        // A rect outside the SCALED output is refused (output-space rule):
+        // crop {0,0,4,1} exceeds the 3-wide scaled image.
+        const kdc_output crop_past_scaled{0, 3, 0, 0, 0, 0, 4, 1};
+        CHECK(kdc_decoder_configure(c, &crop_past_scaled) == KDC_INVALID_ARGUMENT);
         kdc_decoder_free(c);
     }
     // WebP use_scaling, lossy and lossless, 6×2 at max_width 3: 1/2 → 3×1,
@@ -1176,6 +1163,442 @@ static void region_requests_are_validated(const char* test_data) {
     }
 }
 
+/* Pre-EOF row streaming (spec §6.2, decision D6: JPEG baseline oui, PNG
+ * oui): a session fed byte-wise serves rows from the live decode BEFORE
+ * eof — at most max_rows per read, resuming after the previous read, with
+ * KDC_ROWS while rows flow, KDC_NEED_INPUT when the ring is exhausted and
+ * the decode suspended, KDC_FRAME_DONE once the frame is complete and
+ * fully delivered. The assembled bytes equal the whole-file one-pass
+ * read, and the flow is genuinely incremental (a NEED_INPUT state is
+ * observed before the final row). */
+static void rows_stream_before_eof(const char* test_data) {
+    for (const char* name : {"images/jpeg.rgb.jpeg", "images/png.rgba.png"}) {
+        const std::string path = std::string(test_data) + "/" + name;
+        const std::vector<uint8_t> file = read_file(path.c_str());
+        CHECK(!file.empty());
+        // Reference: whole file, one-pass read.
+        kdc_decoder* ref = kdc_decoder_new();
+        CHECK(ref != nullptr);
+        CHECK(kdc_decoder_push(ref, file.data(), file.size()) == KDC_NEED_INPUT);
+        kdc_decoder_eof(ref);
+        kdc_info ref_info{};
+        CHECK(kdc_decoder_info(ref, &ref_info) == KDC_INFO_READY);
+        const kdc_output base{0, 0, 0, 0};
+        CHECK(kdc_decoder_configure(ref, &base) == KDC_INFO_READY);
+        const size_t stride = static_cast<size_t>(ref_info.width) * 4;
+        std::vector<uint8_t> ref_pixels(stride * static_cast<size_t>(ref_info.height), 0);
+        int32_t ref_rows = 0;
+        CHECK(kdc_decoder_read(ref, ref_pixels.data(), ref_pixels.size(), stride,
+                               ref_info.height, &ref_rows) == KDC_FRAME_DONE);
+        kdc_decoder_free(ref);
+        // Streaming: byte-wise pushes; once the info is READY, the session
+        // is configured and reads deliver one row at a time, driven to the
+        // dry state after every byte.
+        kdc_decoder* d = kdc_decoder_new();
+        CHECK(d != nullptr);
+        std::vector<uint8_t> streamed(stride * static_cast<size_t>(ref_info.height), 0);
+        int32_t assembled_rows = 0;
+        bool ready = false;
+        bool saw_need_input = false;
+        int32_t rows = -1;
+        size_t offset = 0;
+        while (offset < file.size()) {
+            CHECK(kdc_decoder_push(d, file.data() + offset, 1) == KDC_NEED_INPUT);
+            ++offset;
+            kdc_info now{};
+            if (!ready) {
+                if (kdc_decoder_info(d, &now) == KDC_INFO_READY) {
+                    ready = true;
+                    CHECK(now.width == ref_info.width && now.height == ref_info.height);
+                    CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+                }
+                continue;
+            }
+            for (int round = 0; round < 8; ++round) {
+                rows = -1;
+                const size_t done = stride * static_cast<size_t>(assembled_rows);
+                const kdc_status st = kdc_decoder_read(d, streamed.data() + done,
+                                                       streamed.size() - done, stride, 1, &rows);
+                if (st == KDC_NEED_INPUT) {
+                    CHECK(rows == 0);
+                    saw_need_input = true;
+                    break;
+                }
+                if (st == KDC_ROWS || st == KDC_FRAME_DONE) {
+                    CHECK(rows == 1);  // one row per call, the verdict with the last
+                    ++assembled_rows;
+                    if (st == KDC_FRAME_DONE) { offset = file.size(); break; }
+                    continue;
+                }
+                std::fprintf(stderr, "stream status %d rows %d assembled %d of %d\n",
+                             st, rows, assembled_rows, ref_info.height);
+                CHECK(false);  // no other status mid-stream
+            }
+        }
+        CHECK(ready);             // the headers are READY well before EOF
+        CHECK(saw_need_input);    // the incremental decode really suspends
+        CHECK(assembled_rows == ref_info.height);  // the whole frame crossed pre-EOF
+        CHECK(streamed == ref_pixels);  // byte-identical to the one-pass read
+        // Terminal repetition at EOF: the completed frame repeats its
+        // verdict with *rows = 0.
+        kdc_decoder_eof(d);
+        kdc_info at_eof{};
+        CHECK(kdc_decoder_info(d, &at_eof) == KDC_INFO_READY);
+        CHECK(at_eof.format == ref_info.format && at_eof.width == ref_info.width &&
+              at_eof.height == ref_info.height);
+        rows = -1;
+        CHECK(kdc_decoder_read(d, streamed.data(), streamed.size(), stride, 1, &rows) ==
+              KDC_FRAME_DONE);
+        CHECK(rows == 0);
+        kdc_decoder_free(d);
+    }
+}
+
+/* Streaming at end of stream converges on the whole-frame read: a regime
+ * entered before EOF (rows delivered pre-EOF) drains the remaining rows
+ * after EOF with the same verdict and the same bytes as the whole-frame
+ * one-pass read of the same file — for a truncated JPEG (engine rows
+ * beyond the suspension are the zero fill), a truncated PNG (partial
+ * Adam7 pixels included) and a complete PNG. */
+static void streaming_at_eof_matches_whole_frame(const char* test_data) {
+    int32_t rows = 0;
+    const kdc_output base{0, 0, 0, 0};
+    for (const char* name : {"images/jpeg.truncated.jpeg", "images/png.truncated.png",
+                             "png-task5/interlace-truncate-43.png", "images/png.rgba.png",
+                             "images/jpeg.progressive.jpeg"}) {
+        const std::string path = std::string(test_data) + "/" + name;
+        const std::vector<uint8_t> file = read_file(path.c_str());
+        CHECK(!file.empty());
+        // Regime A: whole file, one-pass read (the pre-streaming contract).
+        kdc_status a_read = KDC_NEED_INPUT;
+        kdc_info a_info{};
+        std::vector<uint8_t> a_pixels;
+        int32_t a_rows = 0;
+        {
+            kdc_decoder* a = kdc_decoder_new();
+            CHECK(a != nullptr);
+            CHECK(kdc_decoder_push(a, file.data(), file.size()) == KDC_NEED_INPUT);
+            kdc_decoder_eof(a);
+            a_read = kdc_decoder_info(a, &a_info);
+            if (a_read == KDC_INFO_READY) {
+                CHECK(kdc_decoder_configure(a, &base) == KDC_INFO_READY);
+                const size_t stride = static_cast<size_t>(a_info.width) * 4;
+                a_pixels.assign(stride * static_cast<size_t>(a_info.height), 0);
+                a_read = kdc_decoder_read(a, a_pixels.data(), a_pixels.size(), stride,
+                                          a_info.height, &a_rows);
+            }
+            kdc_decoder_free(a);
+        }
+        if (a_read != KDC_INFO_READY) continue;  // a failed open: regime B pins nothing here
+        // Regime B: byte-wise feed, pre-EOF reads one row at a time, then
+        // EOF and the remaining rows.
+        kdc_decoder* b = kdc_decoder_new();
+        CHECK(b != nullptr);
+        const size_t stride = static_cast<size_t>(a_info.width) * 4;
+        std::vector<uint8_t> b_pixels(stride * static_cast<size_t>(a_info.height), 0);
+        int32_t delivered = 0;
+        bool ready = false;
+        size_t offset = 0;
+        while (offset < file.size()) {
+            const size_t take = offset + 7 <= file.size() ? 7 : file.size() - offset;
+            CHECK(kdc_decoder_push(b, file.data() + offset, take) == KDC_NEED_INPUT);
+            offset += take;
+            kdc_info now{};
+            if (!ready && kdc_decoder_info(b, &now) == KDC_INFO_READY) {
+                ready = true;
+                CHECK(kdc_decoder_configure(b, &base) == KDC_INFO_READY);
+                for (int round = 0; round < 8; ++round) {
+                    rows = -1;
+                    const kdc_status st = kdc_decoder_read(b, b_pixels.data() + stride * static_cast<size_t>(delivered),
+                                                           b_pixels.size() - stride * static_cast<size_t>(delivered),
+                                                           stride, 1, &rows);
+                    if (st == KDC_NEED_INPUT || st == KDC_FRAME_DONE) break;
+                    CHECK(st == KDC_ROWS && rows == 1);
+                    ++delivered;
+                }
+            }
+        }
+        CHECK(ready);
+        kdc_decoder_eof(b);
+        // Drain: reads deliver the remaining rows under the settled
+        // verdict, then repeat it with *rows = 0.
+        kdc_status b_read = KDC_NEED_INPUT;
+        for (int round = 0; round <= a_info.height; ++round) {
+            rows = -1;
+            const int32_t before = delivered;
+            b_read = kdc_decoder_read(b, b_pixels.data() + stride * static_cast<size_t>(delivered),
+                                      b_pixels.size() - stride * static_cast<size_t>(delivered),
+                                      stride, 1, &rows);
+            if (rows > 0) {
+                ++delivered;
+                continue;
+            }
+            break;  // verdict settled and fully delivered
+        }
+        CHECK(delivered == a_info.height);  // the whole buffer crossed the regime
+        CHECK(b_read == a_read);            // the same verdict as the whole-frame read
+        CHECK(b_pixels == a_pixels);        // the same bytes
+        kdc_decoder_free(b);
+    }
+}
+
+/* A corrupt HEADER settles the verdict BEFORE end of stream and the
+ * verdict is sticky: a header libjpeg rejects (a corrupted SOF precision;
+ * the corpus zero-width fixture, refused by the engine's open) reports
+ * the same mapped status pre-EOF as the end-of-stream open of the same
+ * bytes, on every later call. A truncated HEADER, by contrast, is a
+ * suspension, not a verdict: pre-EOF the session keeps asking for input
+ * (README's streaming claim, pinned both ways). */
+static void jpeg_corrupt_header_is_sticky_pre_eof(const char* test_data) {
+    const std::vector<uint8_t> clean = read_file((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str());
+    CHECK(clean.size() > 40);
+    // Corrupt the SOF0 precision byte (FF C0 <len 2> <precision>): 12-bit
+    // precision parses fine (the 12-bit tables are linked) but the engine's
+    // open refuses it — the definitive InvalidInput lands at the verdict,
+    // before end of stream, byte-wise.
+    std::vector<uint8_t> corrupt = clean;
+    size_t sof = 0;
+    for (size_t i = 2; i + 1 < clean.size(); ++i)
+        if (clean[i] == 0xff && clean[i + 1] == 0xc0) { sof = i; break; }
+    CHECK(sof != 0);
+    corrupt[sof + 4] = 12;
+    kdc_decoder* ref = kdc_decoder_new();
+    CHECK(ref != nullptr);
+    CHECK(kdc_decoder_push(ref, corrupt.data(), corrupt.size()) == KDC_NEED_INPUT);
+    kdc_decoder_eof(ref);
+    kdc_info info{};
+    const kdc_status at_eof = kdc_decoder_info(ref, &info);
+    CHECK(at_eof == KDC_CORRUPT);
+    kdc_decoder_free(ref);
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    bool pre_eof_verdict = false;
+    kdc_status pre_status = KDC_NEED_INPUT;
+    for (size_t i = 0; i < corrupt.size(); ++i) {
+        CHECK(kdc_decoder_push(d, corrupt.data() + i, 1) == KDC_NEED_INPUT);
+        kdc_status st = kdc_decoder_info(d, &info);
+        if (st != KDC_NEED_INPUT) {
+            pre_eof_verdict = true;
+            pre_status = st;
+            break;
+        }
+    }
+    CHECK(pre_eof_verdict);
+    CHECK(pre_status == at_eof);  // the same bytes decide both
+    kdc_info again{};
+    CHECK(kdc_decoder_info(d, &again) == pre_status);      // sticky
+    uint8_t scratch[16] = {};
+    size_t written = 0;
+    CHECK(kdc_decoder_profile(d, scratch, sizeof scratch, &written) == pre_status);
+    const kdc_output base{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &base) == pre_status);
+    int32_t rows = -1;
+    CHECK(kdc_decoder_read(d, scratch, sizeof scratch, 16, 1, &rows) == pre_status);
+    // And the end-of-stream verdict is the same one.
+    kdc_decoder_eof(d);
+    CHECK(kdc_decoder_info(d, &info) == pre_status);
+    kdc_decoder_free(d);
+    // The corpus's own zero-width fixture: refused at the open verdict,
+    // sticky before EOF alike.
+    const std::vector<uint8_t> zero = read_file((std::string(test_data) + "/jpeg-task6/zero-width.jpg").c_str());
+    CHECK(!zero.empty());
+    kdc_decoder* z = kdc_decoder_new();
+    CHECK(z != nullptr);
+    pre_eof_verdict = false;
+    for (size_t i = 0; i < zero.size(); ++i) {
+        CHECK(kdc_decoder_push(z, zero.data() + i, 1) == KDC_NEED_INPUT);
+        kdc_status st = kdc_decoder_info(z, &info);
+        if (st != KDC_NEED_INPUT) { pre_eof_verdict = true; pre_status = st; break; }
+    }
+    CHECK(pre_eof_verdict);
+    CHECK(pre_status == KDC_CORRUPT);
+    kdc_decoder_eof(z);
+    CHECK(kdc_decoder_info(z, &info) == pre_status);
+    kdc_decoder_free(z);
+    // Contrast: a truncated HEADER is a suspension, never a verdict — the
+    // session keeps asking for input until EOF, which settles TRUNCATED.
+    const std::vector<uint8_t> cut(corrupt.begin(), corrupt.begin() + 20);  // mid APP0
+    kdc_decoder* t = kdc_decoder_new();
+    CHECK(t != nullptr);
+    CHECK(kdc_decoder_push(t, cut.data(), cut.size()) == KDC_NEED_INPUT);
+    for (int i = 0; i < 3; ++i)
+        CHECK(kdc_decoder_info(t, &info) == KDC_NEED_INPUT);
+    kdc_decoder_eof(t);
+    CHECK(kdc_decoder_info(t, &info) == KDC_TRUNCATED);
+    kdc_decoder_free(t);
+}
+
+/* Lossless JPEG (SOF3) has no native scale: a scaled configure is refused
+ * with KDC_UNSUPPORTED at configure (mirroring animated WebP), the
+ * identity delivery stays 1/1, and the lossless decode is exact. */
+static void lossless_jpeg_refuses_scale(const char* test_data) {
+    const std::string path = std::string(test_data) + "/images/jpeg.lossless.jpeg";
+    const std::vector<uint8_t> file = read_file(path.c_str());
+    CHECK(!file.empty());
+    // SOF3 (lossless, Huffman) in the fixture.
+    bool sof3 = false;
+    for (size_t i = 0; i + 1 < file.size(); ++i)
+        if (file[i] == 0xff && file[i + 1] == 0xc3) sof3 = true;
+    CHECK(sof3);
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    CHECK(kdc_decoder_push(d, file.data(), file.size()) == KDC_NEED_INPUT);
+    kdc_decoder_eof(d);
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.format == KDC_FORMAT_JPEG && info.width == 20 && info.height == 20);
+    const kdc_output half{0, 10, 0, 0};
+    CHECK(kdc_decoder_configure(d, &half) == KDC_UNSUPPORTED);
+    const kdc_output base{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+    int32_t w = 0, h = 0;
+    CHECK(kdc_decoder_output_size(d, &w, &h) == KDC_INFO_READY && w == 20 && h == 20);
+    const size_t stride = static_cast<size_t>(info.width) * 4;
+    std::vector<uint8_t> pixels(stride * static_cast<size_t>(info.height), 0);
+    int32_t rows = 0;
+    CHECK(kdc_decoder_read(d, pixels.data(), pixels.size(), stride, info.height, &rows) ==
+          KDC_FRAME_DONE);
+    CHECK(rows == 20);
+    // Lossless is exact: the solid fixture decodes to its encoded colour.
+    for (size_t i = 0; i < pixels.size(); i += 4)
+        CHECK(pixels[i] == 52 && pixels[i + 1] == 130 && pixels[i + 2] == 200 && pixels[i + 3] == 255);
+    kdc_decoder_free(d);
+}
+
+/* The profile is stream metadata (spec §6.2): served BEFORE end of stream
+ * once its bytes are complete in the stream — the JPEG APP2 set at SOS
+ * (jpeg.icc.split.jpeg: the profile spans APP2 segments), the PNG iCCP
+ * before the first IDAT — and byte-identical to the end-of-stream
+ * profile. Before the headers: KDC_NEED_INPUT; frame/planes stay
+ * EOF-gated. */
+static void profile_is_stream_metadata(const char* test_data) {
+    const std::string path = std::string(test_data) + "/images/jpeg.icc.split.jpeg";
+    const std::vector<uint8_t> file = read_file(path.c_str());
+    CHECK(!file.empty());
+    // Reference bytes: the end-of-stream profile.
+    kdc_decoder* ref = kdc_decoder_new();
+    CHECK(ref != nullptr);
+    CHECK(kdc_decoder_push(ref, file.data(), file.size()) == KDC_NEED_INPUT);
+    kdc_decoder_eof(ref);
+    kdc_info ref_info{};
+    CHECK(kdc_decoder_info(ref, &ref_info) == KDC_INFO_READY);
+    CHECK(ref_info.profile_kind == KDC_PROFILE_ICC && ref_info.profile_size > 0);
+    std::vector<uint8_t> ref_icc(static_cast<size_t>(ref_info.profile_size), 0);
+    size_t written = 0;
+    CHECK(kdc_decoder_profile(ref, ref_icc.data(), ref_icc.size(), &written) == KDC_INFO_READY);
+    CHECK(written == ref_icc.size());
+    kdc_decoder_free(ref);
+    // Byte-wise: the profile serves at the first READY (pre-EOF), the same
+    // bytes; before the READY it is KDC_NEED_INPUT.
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    uint8_t scratch[8] = {};
+    size_t probe_written = 0;
+    CHECK(kdc_decoder_profile(d, scratch, sizeof scratch, &probe_written) == KDC_NEED_INPUT);
+    kdc_frame frame{};
+    CHECK(kdc_decoder_frame(d, 0, &frame) == KDC_NEED_INPUT);  // EOF-gated by contract
+    kdc_info info{};
+    bool ready = false;
+    for (size_t i = 0; i < file.size() && !ready; ++i) {
+        CHECK(kdc_decoder_push(d, file.data() + i, 1) == KDC_NEED_INPUT);
+        if (kdc_decoder_info(d, &info) == KDC_INFO_READY) ready = true;
+    }
+    CHECK(ready);
+    CHECK(info.profile_kind == KDC_PROFILE_ICC && info.profile_size == ref_info.profile_size);
+    std::vector<uint8_t> pre_icc(static_cast<size_t>(info.profile_size), 0);
+    CHECK(kdc_decoder_profile(d, pre_icc.data(), pre_icc.size(), &written) == KDC_INFO_READY);
+    CHECK(written == pre_icc.size());
+    CHECK(pre_icc == ref_icc);
+    kdc_decoder_eof(d);
+    std::vector<uint8_t> post_icc(static_cast<size_t>(info.profile_size), 0);
+    CHECK(kdc_decoder_profile(d, post_icc.data(), post_icc.size(), &written) == KDC_INFO_READY);
+    CHECK(post_icc == ref_icc);
+    kdc_decoder_free(d);
+    // PNG: the iCCP is complete before the first IDAT [D6] — the profile
+    // serves at the IDAT-header READY, pre-EOF.
+    const std::vector<uint8_t> png_file = read_file((std::string(test_data) + "/images/png.icc.png").c_str());
+    CHECK(png_file.size() > 41);
+    kdc_decoder* p = kdc_decoder_new();
+    CHECK(p != nullptr);
+    size_t idat = 8;
+    while (idat + 8 <= png_file.size()) {
+        const uint32_t length = uint32_t(png_file[idat]) << 24 | uint32_t(png_file[idat + 1]) << 16 |
+                                uint32_t(png_file[idat + 2]) << 8 | png_file[idat + 3];
+        if (std::memcmp(png_file.data() + idat + 4, "IDAT", 4) == 0) break;
+        idat += 12 + length;
+    }
+    CHECK(kdc_decoder_push(p, png_file.data(), idat + 8) == KDC_NEED_INPUT);
+    kdc_info pinfo{};
+    CHECK(kdc_decoder_info(p, &pinfo) == KDC_INFO_READY);
+    CHECK(pinfo.profile_kind == KDC_PROFILE_ICC && pinfo.profile_size == 488);
+    std::vector<uint8_t> png_icc(488, 0);
+    CHECK(kdc_decoder_profile(p, png_icc.data(), png_icc.size(), &written) == KDC_INFO_READY);
+    CHECK(written == 488 && png_icc[0] == 0 && png_icc[1] == 0 && png_icc[2] == 1 && png_icc[3] == 0xe8);
+    kdc_decoder_free(p);
+}
+
+/* The configure is served BEFORE end of stream once the info is READY
+ * (spec §6.2): scale resolution and output_size work off the stream's
+ * metadata, and the first pre-EOF read delivers the scaled geometry.
+ * WebP keeps the whole-input path: its configure stays KDC_NEED_INPUT
+ * before EOF [D6]. */
+static void configure_served_before_eof(const char* test_data) {
+    const std::string path = std::string(test_data) + "/images/jpeg.rgb.jpeg";
+    const std::vector<uint8_t> file = read_file(path.c_str());
+    CHECK(!file.empty());
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    const kdc_output half{0, 3, 0, 0}, base{0, 0, 0, 0};
+    int32_t w = 0, h = 0;
+    CHECK(kdc_decoder_configure(d, &base) == KDC_NEED_INPUT);  // not READY yet
+    bool ready = false;
+    kdc_info info{};
+    for (size_t i = 0; i < file.size(); ++i) {
+        CHECK(kdc_decoder_push(d, file.data() + i, 1) == KDC_NEED_INPUT);
+        if (!ready && kdc_decoder_info(d, &info) == KDC_INFO_READY) {
+            ready = true;
+            // The configure is served from the stream's metadata: the
+            // rest of the stream is still unpushed.
+            CHECK(kdc_decoder_configure(d, &half) == KDC_INFO_READY);  // scaled, pre-EOF
+            CHECK(kdc_decoder_output_size(d, &w, &h) == KDC_INFO_READY && w == 3 && h == 1);
+            int32_t rows = -1;
+            std::vector<uint8_t> nothing(12, 0);
+            CHECK(kdc_decoder_read(d, nothing.data(), nothing.size(), 12, 1, &rows) == KDC_NEED_INPUT);
+        }
+    }
+    CHECK(ready);
+    std::vector<uint8_t> scaled(12, 0);
+    int32_t rows = 0;
+    // The whole file is now pushed: the pre-EOF read delivers the scaled
+    // frame (a 6×2 at 1/2 — everything crosses before EOF).
+    kdc_status st = kdc_decoder_read(d, scaled.data(), scaled.size(), 12, 1, &rows);
+    while (st == KDC_NEED_INPUT) st = kdc_decoder_read(d, scaled.data(), scaled.size(), 12, 1, &rows);
+    CHECK(st == KDC_FRAME_DONE && rows == 1);
+    // Determinism: the same scaled bytes as a whole-file session.
+    kdc_decoder* r = kdc_decoder_new();
+    CHECK(r != nullptr);
+    CHECK(kdc_decoder_push(r, file.data(), file.size()) == KDC_NEED_INPUT);
+    kdc_decoder_eof(r);
+    kdc_info rinfo{};
+    CHECK(kdc_decoder_info(r, &rinfo) == KDC_INFO_READY);
+    CHECK(kdc_decoder_configure(r, &half) == KDC_INFO_READY);
+    std::vector<uint8_t> again(12, 0);
+    int32_t rrows = 0;
+    CHECK(kdc_decoder_read(r, again.data(), again.size(), 12, rinfo.height, &rrows) == KDC_FRAME_DONE);
+    CHECK(scaled == again);
+    kdc_decoder_free(r);
+    kdc_decoder_free(d);
+    // WebP: whole input at open [D6] — the configure waits for EOF.
+    const std::vector<uint8_t> webp_file = read_file((std::string(test_data) + "/images/webp.lossy.webp").c_str());
+    kdc_decoder* v = kdc_decoder_new();
+    CHECK(v != nullptr);
+    CHECK(kdc_decoder_push(v, webp_file.data(), webp_file.size()) == KDC_NEED_INPUT);
+    CHECK(kdc_decoder_configure(v, &base) == KDC_NEED_INPUT);
+    kdc_decoder_eof(v);
+    CHECK(kdc_decoder_configure(v, &base) == KDC_INFO_READY);
+    kdc_decoder_free(v);
+}
+
 int main(int argc, char** argv) {
     const char* test_data = argc > 1 ? argv[1] : ".";
     lifetime_is_safe();
@@ -1201,6 +1624,12 @@ int main(int argc, char** argv) {
     native_scaling_is_coherent(test_data);
     scaled_pixels_stay_solid(test_data);
     region_requests_are_validated(test_data);
+    rows_stream_before_eof(test_data);
+    streaming_at_eof_matches_whole_frame(test_data);
+    jpeg_corrupt_header_is_sticky_pre_eof(test_data);
+    lossless_jpeg_refuses_scale(test_data);
+    profile_is_stream_metadata(test_data);
+    configure_served_before_eof(test_data);
     if (failures) std::printf("kodec_api: %d failure(s)\n", failures);
     else std::printf("kodec_api: OK\n");
     return failures ? 1 : 0;

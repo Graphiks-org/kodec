@@ -2,8 +2,14 @@
 // libkodec — twice in the whole-file feeding mode, then once under each
 // alternative feeding mode (1 byte, 64 KiB chunks, seeded pseudo-random
 // chunks of 1..64 bytes, LCG seed 42) — and compares statuses, kdc_info
-// fields and delivered bytes between the passes and the modes, as well as
-// against the golden files. Usage:
+// fields, *rows and delivered bytes between the passes and the modes, as
+// well as against the golden files. Every pass polls kdc_info after EVERY
+// push: the streaming adapters (JPEG/PNG, decision D6) are genuinely
+// driven, and each pass records the first pre-EOF READY — its byte offset
+// and its kdc_info — which is compared across the modes (availability is
+// chunking-independent, the pre-EOF info is the at-EOF one, the whole mode
+// flips READY exactly at its single push, no mode is READY before the
+// byte-precise one). Usage:
 //   corpus_decode_test <corpus-dir> <test-data-dir>
 //
 // BGRA rows — the Kotlin toPixelFormat swizzle, phase 4 — and the five
@@ -116,16 +122,6 @@ const char* map_decode(kdc_status status, bool png) {
    bytes must be identical: the delivery does not depend on chunking. */
 enum class Feed { whole, one_byte, chunk_64k, random_1_64 };
 
-const char* feed_name(Feed mode) {
-    switch (mode) {
-        case Feed::whole: return "whole";
-        case Feed::one_byte: return "1-byte";
-        case Feed::chunk_64k: return "64KiB";
-        case Feed::random_1_64: return "random-1-64";
-    }
-    return "?";
-}
-
 /* The full kdc_info must be mode- and pass-invariant, not just the two
    dimensions the TSV pins: format, alpha, orientation, profile and the
    animation fields too (a static image: 1 frame, 0 extra loops). */
@@ -232,7 +228,19 @@ struct Attempt {
     kdc_info info{};       // valid only when open_ok
     int32_t width = 0;
     int32_t height = 0;
+    int32_t rows = 0;      // *rows of the read (compared across the modes)
     std::vector<uint8_t> buffer;
+    /* Streaming-adapter observation: the session polls kdc_info after
+       EVERY push (once READY, the polls keep driving the adapters). The
+       first pre-EOF READY — its byte offset and its kdc_info — is the
+       streaming path's only user-visible output, recorded here and
+       compared across the modes: pre-EOF availability is
+       chunking-independent, the pre-EOF info equals the at-EOF info (D6:
+       the metadata is final at the headers), and no mode may flip READY
+       before the byte-precise 1-byte mode does. */
+    bool pre_ready = false;
+    size_t ready_offset = 0;
+    kdc_info pre_info{};
 };
 
 Attempt run_pass(const Case& c, const std::vector<uint8_t>& encoded, bool png, Feed mode) {
@@ -243,9 +251,12 @@ Attempt run_pass(const Case& c, const std::vector<uint8_t>& encoded, bool png, F
         attempt.open_status = "KDC_OUT_OF_MEMORY";
         return attempt;
     }
-    /* Push the encoded bytes in the mode's chunk sizes. A push only ever
-       answers KDC_NEED_INPUT here (KDC_INVALID_ARGUMENT would be harness
-       misuse): anything else stops the pass with a visible anomaly. */
+    /* Push the encoded bytes in the mode's chunk sizes, polling info
+       after every push (the streaming adapters are driven by the polls;
+       JPEG sessions reach their header parse through them, PNG theirs).
+       A push only ever answers KDC_NEED_INPUT here (KDC_INVALID_ARGUMENT
+       would be harness misuse): anything else stops the pass with a
+       visible anomaly. */
     uint32_t lcg = 42;
     size_t offset = 0;
     while (offset < encoded.size()) {
@@ -268,6 +279,14 @@ Attempt run_pass(const Case& c, const std::vector<uint8_t>& encoded, bool png, F
             return attempt;
         }
         offset += chunk;
+        if (!attempt.pre_ready) {
+            kdc_info now{};
+            if (kdc_decoder_info(d, &now) == KDC_INFO_READY) {
+                attempt.pre_ready = true;
+                attempt.ready_offset = offset;
+                attempt.pre_info = now;
+            }
+        }
     }
     kdc_decoder_eof(d);
     kdc_info info{};
@@ -290,6 +309,7 @@ Attempt run_pass(const Case& c, const std::vector<uint8_t>& encoded, bool png, F
         int32_t rows = 0;
         const kdc_status status = kdc_decoder_read(d, attempt.buffer.data(), attempt.buffer.size(),
                                                    c.row_bytes, c.height, &rows);
+        attempt.rows = rows;
         attempt.decode_status = map_decode(status, png);
         attempt.reached_read = true;
     }
@@ -329,6 +349,11 @@ bool case_fails(const Case& c, const fs::path& corpus_dir, const fs::path& test_
     if (second.open_status != first.open_status)
         fail("pass 2: open " + first.open_status + " then " + second.open_status);
 
+    /* [D6] The pre-EOF verdict is final: the kdc_info seen at the first
+       READY equals the end-of-stream one, field by field. */
+    if (first.pre_ready && !info_equal(first.pre_info, first.info))
+        fail("the pre-EOF kdc_info differs from the at-EOF one");
+
     /* Pass-1 and pass-2 verification, whole mode. BGRA rows: only the open
        is part of the C contract (the expected bytes describe the Kotlin
        toPixelFormat layer's swizzle, phase 4) — the feeding-mode loop below
@@ -357,18 +382,25 @@ bool case_fails(const Case& c, const fs::path& corpus_dir, const fs::path& test_
                 fail("pixels: first differing offset " + std::to_string(offset));
         }
 
-        /* The second pass must return the same statuses and the same bytes. */
+        /* The second pass must return the same statuses, the same bytes and
+           the same pre-EOF streaming observation. */
         if (second.width != first.width || second.height != first.height)
             fail("pass 2: dimensions " + std::to_string(first.width) + "x" +
                  std::to_string(first.height) + " then " + std::to_string(second.width) + "x" +
                  std::to_string(second.height));
         if (!info_equal(second.info, first.info))
             fail("pass 2: kdc_info fields differ");
+        if (second.pre_ready != first.pre_ready || second.ready_offset != first.ready_offset ||
+            !info_equal(second.pre_info, first.pre_info))
+            fail("pass 2: the pre-EOF READY observation differs");
         if (!second.reached_read) {
             fail("pass 2: read not reached");
         } else {
             if (second.decode_status != first.decode_status)
                 fail("pass 2: decode " + first.decode_status + " then " + second.decode_status);
+            if (second.rows != first.rows)
+                fail("pass 2: *rows " + std::to_string(first.rows) + " then " +
+                     std::to_string(second.rows));
             if (second.buffer.size() != first.buffer.size()) {
                 fail("pass 2: buffer of " + std::to_string(first.buffer.size()) + " then " +
                      std::to_string(second.buffer.size()) + " bytes");
@@ -382,39 +414,69 @@ bool case_fails(const Case& c, const fs::path& corpus_dir, const fs::path& test_
 
     /* Feeding-mode invariants: each alternative mode replays the case once
        and must reproduce the whole mode's open verdict, kdc_info fields
-       and — for a reached read — decode status and delivered bytes. The
-       skip policy is mode-independent: BGRA rows compare the open and the
-       info only, capability non-goals never reach this function. */
+       and — for a reached read — decode status, *rows and delivered bytes.
+       The streaming observation is compared too: pre-EOF availability is
+       chunking-independent (all modes or none), the pre-EOF kdc_info is
+       the at-EOF one (the metadata is final at the headers, D6), the
+       whole mode flips READY exactly when its single push lands (offset ==
+       size), and no mode may flip READY before the byte-precise 1-byte
+       mode does. The skip policy is mode-independent: BGRA rows compare
+       the open and the info only, capability non-goals never reach this
+       function. */
     const auto mfail = [&fail](const std::string& detail) {
         ++g_mode_mismatches;
         fail(detail);
     };
-    for (const Feed mode : {Feed::one_byte, Feed::chunk_64k, Feed::random_1_64}) {
-        const Attempt alt = run_pass(c, encoded, png, mode);
+    const auto compare_attempt = [&](const char* name, const Attempt& alt) {
         if (alt.open_status != first.open_status)
-            mfail(std::string(feed_name(mode)) + ": open " + first.open_status + " then " +
+            mfail(std::string(name) + ": open " + first.open_status + " then " +
                   alt.open_status);
-        if (!first.open_ok) continue;
+        if (alt.pre_ready != first.pre_ready)
+            mfail(first.pre_ready ? std::string(name) + ": READY before EOF, whole mode not"
+                                  : std::string(name) + ": no pre-EOF READY where the whole mode had one");
+        if (first.pre_ready && !info_equal(alt.pre_info, first.pre_info))
+            mfail(std::string(name) + ": the pre-EOF kdc_info differs from the at-EOF one");
+        if (!first.open_ok) return;
         if (!info_equal(alt.info, first.info))
-            mfail(std::string(feed_name(mode)) + ": kdc_info fields differ");
-        if (c.color == "BGRA") continue;
+            mfail(std::string(name) + ": kdc_info fields differ");
+        if (c.color == "BGRA") return;
         if (!alt.reached_read) {
-            mfail(std::string(feed_name(mode)) + ": read not reached");
-            continue;
+            mfail(std::string(name) + ": read not reached");
+            return;
         }
         if (alt.decode_status != first.decode_status)
-            mfail(std::string(feed_name(mode)) + ": decode " + first.decode_status + " then " +
+            mfail(std::string(name) + ": decode " + first.decode_status + " then " +
                   alt.decode_status);
+        if (alt.rows != first.rows)
+            mfail(std::string(name) + ": *rows " + std::to_string(first.rows) + " then " +
+                  std::to_string(alt.rows));
         if (alt.buffer.size() != first.buffer.size()) {
-            mfail(std::string(feed_name(mode)) + ": buffer of " +
+            mfail(std::string(name) + ": buffer of " +
                   std::to_string(first.buffer.size()) + " then " +
                   std::to_string(alt.buffer.size()) + " bytes");
         } else {
             const ptrdiff_t offset = first_mismatch(first.buffer, alt.buffer);
             if (offset >= 0)
-                mfail(std::string(feed_name(mode)) + ": bytes first differing offset " +
+                mfail(std::string(name) + ": bytes first differing offset " +
                       std::to_string(offset));
         }
+    };
+    /* The byte-precise mode first: its first-READY offset is the floor the
+       coarser modes must respect. The whole mode flipped READY exactly at
+       its single push (offset == size) — asserted once here. */
+    const Attempt byte_precise = run_pass(c, encoded, png, Feed::one_byte);
+    compare_attempt("1-byte", byte_precise);
+    if (first.pre_ready && first.ready_offset != encoded.size())
+        fail("whole mode: pre-EOF READY before the whole file was pushed (" +
+             std::to_string(first.ready_offset) + " of " + std::to_string(encoded.size()) + ")");
+    for (const Feed mode : {Feed::chunk_64k, Feed::random_1_64}) {
+        const Attempt alt = run_pass(c, encoded, png, mode);
+        compare_attempt(mode == Feed::chunk_64k ? "64KiB" : "random-1-64", alt);
+        if (first.pre_ready && alt.pre_ready && byte_precise.pre_ready &&
+            alt.ready_offset < byte_precise.ready_offset)
+            mfail("flipped READY at byte " + std::to_string(alt.ready_offset) +
+                  ", before the byte-precise mode's " +
+                  std::to_string(byte_precise.ready_offset));
     }
     return failed;
 }
@@ -432,6 +494,7 @@ bool case_fails(const Case& c, const fs::path& corpus_dir, const fs::path& test_
 struct SweepObservation {
     kdc_status status = KDC_NEED_INPUT;
     int32_t rows = 0;       // *rows as the read reported it (engine bookkeeping)
+    int32_t height = 0;     // the decode height (0: never READY)
     int32_t delivered = 0;  // dst rows actually WRITTEN: the buffer's 0x5a fill
                             // survives only beyond the delivered rows
 };
@@ -466,6 +529,7 @@ SweepObservation sweep_probe(const uint8_t* data, size_t size) {
     kdc_info info{};
     obs.status = kdc_decoder_info(d, &info);
     if (obs.status == KDC_INFO_READY && info.width > 0 && info.height > 0) {
+        obs.height = info.height;
         const kdc_output output{0, 0, 0, 0};
         obs.status = kdc_decoder_configure(d, &output);
         if (obs.status == KDC_INFO_READY) {
@@ -604,6 +668,14 @@ size_t truncation_sweep_fails(const std::vector<Case>& cases, const fs::path& te
             }
             const std::string where = point->family + "@" + std::to_string(point->offset) +
                                       " (" + point->file + ")";
+            /* The name IS the size: the -cut-N / -truncate-N offset must
+               equal the file's actual byte count, or the family's
+               monotonicity order and the corpus's record are both lies. */
+            if (point->offset >= 0 && bytes.size() != static_cast<size_t>(point->offset)) {
+                std::printf("FAIL sweep %s: the file is %zu bytes, the name says %ld\n",
+                            where.c_str(), bytes.size(), point->offset);
+                ++problems;
+            }
             const SweepObservation obs = probe(bytes.data(), bytes.size(), where);
             if (point->offset >= 0) {  // monotone only within a real offset sweep
                 if (previous_rows >= 0 && obs.delivered < previous_rows) {
@@ -671,6 +743,15 @@ size_t truncation_sweep_fails(const std::vector<Case>& cases, const fs::path& te
             const std::string where = "prefix " + sample.file + "@" + std::to_string(cut) +
                                       "/" + std::to_string(bytes.size());
             const SweepObservation obs = probe(bytes.data(), cut, where);
+            /* Pad-fill vacuity guard: at the FULL cut the complete file
+               decodes FRAME_DONE and the delivery is complete — every row
+               written (the pad-derived count is never vacuously full). */
+            if (cut == bytes.size() && obs.status == KDC_FRAME_DONE &&
+                obs.height > 0 && obs.delivered != obs.height) {
+                std::printf("FAIL sweep %s: FRAME_DONE but %d of %d delivered rows\n",
+                            where.c_str(), obs.delivered, obs.height);
+                ++problems;
+            }
             if (previous_rows >= 0 && obs.delivered < previous_rows) {
                 std::printf("FAIL sweep %s: %d delivered rows at offset %zu after %d at the "
                             "previous (shorter) prefix (*rows=%d, status %s)\n",
