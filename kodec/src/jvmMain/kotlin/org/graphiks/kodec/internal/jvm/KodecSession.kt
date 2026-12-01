@@ -189,11 +189,16 @@ internal class KodecSession private constructor(
         }
     }
 
-    /** Pushes bitstream bytes — any chunking (kodec.h), the adapters resume where they stopped. */
+    /**
+     * Pushes bitstream bytes — any chunking (kodec.h), the adapters resume where they stopped.
+     * A zero-length view (`length == 0`) is the C contract's zero-byte re-sniff tick: the
+     * corpus harness's recovery idiom after a refused push — it re-arms the sniff windows
+     * over whatever the ring retained and allocates nothing.
+     */
     fun push(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset): Status {
         checkOpen()
         checkBounds(bytes, offset, length)
-        require(length > 0) { "empty push: the C contract has no zero-byte push" }
+        if (length == 0) return statusOf(kdc_decoder_push(decoder, MemorySegment.NULL, 0L))
         val segment = arena.allocate(length.toLong())
         MemorySegment.copy(bytes, offset, segment, ValueLayout.JAVA_BYTE, 0L, length)
         return statusOf(kdc_decoder_push(decoder, segment, length.toLong()))
@@ -373,14 +378,21 @@ internal class KodecSession private constructor(
 
     /**
      * Frees the decoder and the arena together. Idempotent: the second close is a no-op
-     * (the native decoder is freed exactly once; methods after close throw). The arena is
-     * closed in a `finally`, so a failing `kdc_decoder_free` still unwinds the arena.
+     * (the native decoder is freed exactly once; methods after close throw).
+     *
+     * Thread affinity: the arena is confined to its creating thread. The decoder itself is
+     * freed through an unrestricted address segment, so the NATIVE decoder is released
+     * whatever thread calls close — a close from the wrong thread still never leaks it;
+     * the confined arena's close then throws [WrongThreadException] (propagated: misusing
+     * the confinement must be loud) and the staging segment is reclaimed by the FFM
+     * cleaner. Call close on the creating thread — that is the only path that closes the
+     * arena eagerly.
      */
     override fun close() {
         if (closed) return
         closed = true
         try {
-            kdc_decoder_free(decoder)
+            kdc_decoder_free(MemorySegment.ofAddress(decoder.address()))
         } finally {
             arena.close()
         }

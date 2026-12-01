@@ -70,7 +70,7 @@ val corpusTsv = tasks.register<Exec>("corpusTsv") {
 }
 
 tasks.named<Test>("jvmTest") {
-    dependsOn(buildNative, corpusTsv)
+    dependsOn(buildNative, corpusTsv, tasks.named("jvmFaultTest"))
     // The generated FFM bindings are restricted native access: the test JVM must allow them.
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     // KodecLibrary resolves the library through this override (the embedded-resource
@@ -78,7 +78,35 @@ tasks.named<Test>("jvmTest") {
     environment("KODEC_NATIVE_LIB", libkodecFile.absolutePath)
     systemProperty("kodec.test.data", rootProject.projectDir.resolve("test-data").absolutePath)
     systemProperty("kodec.corpus.dir", corpusDir.get().asFile.absolutePath)
+    // The fault matrix runs in its own JVM against the libkodec_fault variant (see
+    // jvmFaultTest): the two session libraries must never coexist in one process.
+    exclude("**/KodecFaultMatrixTest*")
     // On the deep CI track prepareNative fetches the dependency sources first; build the
     // library from them, not before.
+    mustRunAfter(tasks.named("prepareNative"))
+}
+
+// The allocation-fault matrix through the binding: a separate Test JVM whose
+// KODEC_NATIVE_LIB points at the TEST-ONLY libkodec_fault variant, so
+// KodecLibrary/KodecSession run genuinely faulted sessions while the main
+// library stays independent. Chained into jvmTest above — `./gradlew
+// :kodec:jvmTest` runs the whole JVM suite, matrix included.
+tasks.register<Test>("jvmFaultTest") {
+    group = "verification"
+    description = "Allocation-fault matrix through the binding (libkodec_fault variant)."
+    val jvmTestTask = tasks.named<Test>("jvmTest")
+    testClassesDirs = jvmTestTask.get().testClassesDirs
+    classpath = jvmTestTask.get().classpath
+    dependsOn(buildNative, corpusTsv, tasks.named("compileTestKotlinJvm"))
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    val faultLibFileName = when {
+        System.getProperty("os.name").startsWith("Windows", ignoreCase = true) -> "kodec_fault.dll"
+        System.getProperty("os.name").startsWith("Linux", ignoreCase = true) -> "libkodec_fault.so"
+        else -> "libkodec_fault.dylib"
+    }
+    environment("KODEC_NATIVE_LIB", native.resolve("build/native").resolve(faultLibFileName).absolutePath)
+    systemProperty("kodec.test.data", rootProject.projectDir.resolve("test-data").absolutePath)
+    systemProperty("kodec.corpus.dir", corpusDir.get().asFile.absolutePath)
+    include("**/KodecFaultMatrixTest*")
     mustRunAfter(tasks.named("prepareNative"))
 }

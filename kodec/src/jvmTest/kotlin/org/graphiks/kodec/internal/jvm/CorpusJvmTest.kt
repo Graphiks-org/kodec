@@ -58,7 +58,10 @@ class CorpusJvmTest {
     @Test
     fun replayWholeCorpus() {
         // Explicit, visible skip when the library cannot be resolved — never a silent green.
-        Assume.assumeTrue(KodecLibrary.isAvailable())
+        Assume.assumeTrue(
+            "libkodec unavailable: set KODEC_NATIVE_LIB to the built library (kodec-native/build/native)",
+            KodecLibrary.isAvailable(),
+        )
         val corpusDir = System.getProperty("kodec.corpus.dir")
             ?: error("kodec.corpus.dir is not set (wired by the Gradle jvmTest task)")
         val dataDir = requireNotNull(System.getProperty("kodec.test.data")) {
@@ -68,20 +71,30 @@ class CorpusJvmTest {
         val failures = mutableListOf<String>()
         var bgraSkipped = 0
         var capabilitySkipped = 0
+        var comparedGoldens = 0
+        var successDecodes = 0
         val capabilitySeen = mutableMapOf<String, Int>()
         val startedAt = System.currentTimeMillis()
 
         for (case in cases) {
             when {
                 case.color == "BGRA" -> {
-                    replay(case, dataDir, corpusDir, failures, compareOutput = false)
+                    println("SKIPPED ${case.id} (BGRA output: spec §2 non-goal, Kotlin toPixelFormat layer)")
+                    val (goldens, successes) = replay(case, dataDir, corpusDir, failures, compareOutput = false)
+                    comparedGoldens += goldens
+                    successDecodes += successes
                     bgraSkipped++
                 }
                 case.id in capabilitySkips -> {
+                    println("SKIPPED ${case.id} (spec §2 non-goal: APNG / CMYK / colour conversion)")
                     capabilitySeen.merge(case.id, 1, Int::plus)
                     capabilitySkipped++
                 }
-                else -> replay(case, dataDir, corpusDir, failures, compareOutput = true)
+                else -> {
+                    val (goldens, successes) = replay(case, dataDir, corpusDir, failures, compareOutput = true)
+                    comparedGoldens += goldens
+                    successDecodes += successes
+                }
             }
         }
         // The capability list must actually match the TSV: each id exactly once
@@ -94,13 +107,20 @@ class CorpusJvmTest {
         val skipped = bgraSkipped + capabilitySkipped
         println(
             "corpus: ${cases.size} cases, ${failures.size} failures, $skipped skipped " +
-                "(BGRA skipped: $bgraSkipped, capability skipped: $capabilitySkipped) in ${elapsed}s",
+                "(BGRA skipped: $bgraSkipped, capability skipped: $capabilitySkipped) in ${elapsed}s; " +
+                "goldens compared byte-for-byte: $comparedGoldens; " +
+                "Success decodes with rows == height asserted: $successDecodes",
         )
         // The corpus is a frozen capture: any drift is an unexamined change.
         assertEquals(4168, cases.size, "case count drifted")
         assertEquals(342, bgraSkipped, "BGRA skip count drifted")
         assertEquals(5, capabilitySkipped, "capability skip count drifted")
         assertEquals(347, bgraSkipped + capabilitySkipped, "total skip count drifted")
+        // The compared-golden arithmetic: 2968 Success opens − 318 BGRA-Success rows
+        // (never decoded) − 5 capability-Success rows (never executed) = 2645 — the
+        // honest count of byte comparisons, NOT the 2968 golden files the TSV carries.
+        assertEquals(2645, comparedGoldens, "compared-golden count drifted")
+        assertEquals(580, successDecodes, "Success-decode count drifted")
         assertTrue(failures.isEmpty(), "${failures.size} corpus failures; first:\n${failures.take(20).joinToString("\n")}")
     }
 
@@ -132,7 +152,8 @@ class CorpusJvmTest {
      * (the open verdict, `mapOpen`'s output compared against the TSV cell), then — for a
      * `Success` open with [compareOutput] — `configure`, the pad-filled buffer and the
      * byte-for-byte golden comparison. A push answering anything but `NeedInput` is the
-     * harness's "KDC_INVALID_ARGUMENT(push)" anomaly.
+     * harness's "KDC_INVALID_ARGUMENT(push)" anomaly. Returns the pair (goldens compared,
+     * Success decodes with `rows == height` asserted).
      */
     private fun replay(
         case: Case,
@@ -140,13 +161,15 @@ class CorpusJvmTest {
         corpusDir: String,
         failures: MutableList<String>,
         compareOutput: Boolean,
-    ) {
+    ): Pair<Int, Int> {
         val fail: (String) -> Unit = { detail -> failures.add("FAIL ${case.id}: $detail") }
+        var goldens = 0
+        var successes = 0
         val bytes = try {
             Files.readAllBytes(Path.of(dataDir, case.file))
         } catch (error: java.io.IOException) {
             fail("unreadable image: ${case.file} (${error.message})")
-            return
+            return Pair(goldens, successes)
         }
         try {
             KodecSession.open().use { session ->
@@ -155,7 +178,7 @@ class CorpusJvmTest {
                     val chunk = minOf(512, bytes.size - offset)
                     if (session.push(bytes, offset, chunk) != Status.NeedInput) {
                         fail("push anomaly at offset $offset (the harness answers NEED_INPUT only)")
-                        return
+                        return Pair(goldens, successes)
                     }
                     offset += chunk
                 }
@@ -163,9 +186,9 @@ class CorpusJvmTest {
                 val verdict = session.info()
                 if (verdict.status.name != case.open) {
                     fail("open: expected ${case.open}, got ${verdict.status.name}")
-                    return
+                    return Pair(goldens, successes)
                 }
-                if (verdict.status != Status.Success || !compareOutput) return
+                if (verdict.status != Status.Success || !compareOutput) return Pair(goldens, successes)
                 val info = requireNotNull(verdict.value)
                 if (info.width != case.width) fail("width: expected ${case.width}, got ${info.width}")
                 if (info.height != case.height) fail("height: expected ${case.height}, got ${info.height}")
@@ -176,9 +199,15 @@ class CorpusJvmTest {
                 val read = session.read(buffer, stride = case.rowBytes, maxRows = case.height)
                 if (read.status.name != case.decode) {
                     fail("decode: expected ${case.decode}, got ${read.status.name}")
-                    return
+                    return Pair(goldens, successes)
                 }
-                if (case.pixels == "-") return
+                // FRAME_DONE means the frame is complete and fully delivered: the row
+                // count is pinned, never discarded (rider 4).
+                if (read.status == Status.Success) {
+                    successes++
+                    assertEquals(case.height, read.value, "FRAME_DONE must deliver every row")
+                }
+                if (case.pixels == "-") return Pair(goldens, successes)
                 val goldenPath = Path.of(case.pixels).let { path ->
                     if (path.isAbsolute) path else Path.of(corpusDir).resolve(path)
                 }
@@ -186,12 +215,13 @@ class CorpusJvmTest {
                     Files.readAllBytes(goldenPath)
                 } catch (error: java.io.IOException) {
                     fail("unreadable golden: ${case.pixels} (${error.message})")
-                    return
+                    return Pair(goldens, successes)
                 }
                 if (golden.size != size) {
                     fail("pixels: golden of ${golden.size} bytes, buffer of $size")
-                    return
+                    return Pair(goldens, successes)
                 }
+                goldens++
                 val mismatch = golden.indices.firstOrNull { golden[it] != buffer[it] }
                 if (mismatch != null) fail("pixels: first differing offset $mismatch (of $size)")
             }
@@ -199,5 +229,6 @@ class CorpusJvmTest {
             // Session-lifecycle guards must never fire mid-replay; surface as a failure, not a crash.
             fail("unexpected session failure: ${error.message}")
         }
+        return Pair(goldens, successes)
     }
 }

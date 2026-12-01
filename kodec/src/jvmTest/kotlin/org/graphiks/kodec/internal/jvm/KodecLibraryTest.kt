@@ -122,9 +122,11 @@ class KodecLibraryTest {
     }
 
     @Test
-    fun emptyAndOutOfRangePushesAreProgrammerErrors() = withLibrary {
+    fun emptyPushIsTheContractTickAndOutOfRangeViewsAreProgrammerErrors() = withLibrary {
         KodecSession.open().use { session ->
-            assertFailsWith<IllegalArgumentException> { session.push(ByteArray(0)) }
+            // The zero-byte push is the contract's re-sniff tick (the corpus harness's
+            // recovery idiom); on a fresh session it answers NeedInput.
+            assertEquals(Status.NeedInput, session.push(ByteArray(0)))
             assertFailsWith<IllegalArgumentException> { session.push(ByteArray(4), offset = 2, length = 8) }
             assertFailsWith<IllegalArgumentException> { session.push(ByteArray(4), offset = -1) }
         }
