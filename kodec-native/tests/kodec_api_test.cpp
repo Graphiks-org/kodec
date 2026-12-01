@@ -385,6 +385,84 @@ static void webp_resume_and_frameswitch_no_crash(const char* test_data) {
     }
 }
 
+/* The RETAINED decoder, on committed corpus data: the truncated static
+ * fixture tall0-cut-1006.webp suspends mid-fragment WITH rows decoded —
+ * the engine keeps the incremental decoder (retained return of decode(),
+ * export + IncompleteInput without a drop), unlike the drop/recreate
+ * fixtures above whose verdicts carry zero rows. The re-arm is a
+ * reconfigure to the same index — no new push, no new eof — and the
+ * retained decoder replays its carried suspension through the
+ * unchanged-size shortcut of feed(): le décodeur incrémental est RETENU
+ * (suspended-with-rows) ; le ré-arm livre exactement les mêmes lignes et
+ * octets. Pinned whole-file AND under a genuinely distinct two-chunk
+ * split, byte-identical across sessions. */
+static void webp_retained_rearm_is_deterministic(const char* test_data) {
+    int32_t rows = 0;
+    const kdc_output f0{0, 0, 0, 0};
+    // <test_data>/webp-task7/tall0-cut-1006.webp: 17 × 65, bitstream cut
+    // mid-fragment (committed corpus, task-7 cut extract).
+    const std::string path = std::string(test_data) + "/webp-task7/tall0-cut-1006.webp";
+    std::vector<uint8_t> reference;
+    {
+        kdc_decoder* d = open_image(path.c_str());
+        kdc_info info{};
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        CHECK(info.format == KDC_FORMAT_WEBP && info.frame_count == 1);
+        CHECK(info.width == 17 && info.height == 65);
+        const size_t stride = static_cast<size_t>(info.width) * 4;
+        const size_t size = stride * static_cast<size_t>(info.height);
+        std::vector<uint8_t> buf(size, 0);
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+        CHECK(kdc_decoder_read(d, buf.data(), size, stride, info.height, &rows) == KDC_TRUNCATED);
+        CHECK(rows == 31); // recorded from the first run: 31 of 65 rows decoded
+        // Delivered: the decoded rows stand out against the zero fill…
+        bool delivered = false;
+        for (const uint8_t b : buf) if (b) { delivered = true; break; }
+        CHECK(delivered);
+        // …and everything beyond the suspension is the facade's zeros.
+        bool beyond_is_zero = true;
+        for (size_t i = stride * static_cast<size_t>(rows); i < size; ++i)
+            if (buf[i]) { beyond_is_zero = false; break; }
+        CHECK(beyond_is_zero);
+        const std::vector<uint8_t> first(buf);
+        // Re-arm WITHOUT any new push/eof: reconfiguring the same index
+        // re-arms the facade and re-enters the RETAINED engine decoder.
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+        CHECK(kdc_decoder_read(d, buf.data(), size, stride, info.height, &rows) == KDC_TRUNCATED);
+        CHECK(rows == 31);
+        CHECK(buf == first); // deterministic re-delivery: same rows, same bytes
+        reference = first;
+        kdc_decoder_free(d);
+    }
+    // Same fixture, distinct split (37-byte head, then the rest): the
+    // suspended read and the retained re-arm must reproduce the whole-file
+    // verdict, rows and bytes.
+    {
+        kdc_decoder* d = kdc_decoder_new();
+        CHECK(d != nullptr);
+        const std::vector<uint8_t> file = read_file(path.c_str());
+        CHECK(file.size() > 37);
+        CHECK(kdc_decoder_push(d, file.data(), 37) == KDC_NEED_INPUT);
+        CHECK(kdc_decoder_push(d, file.data() + 37, file.size() - 37) == KDC_NEED_INPUT);
+        kdc_decoder_eof(d);
+        kdc_info info{};
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        CHECK(info.format == KDC_FORMAT_WEBP && info.width == 17 && info.height == 65);
+        const size_t stride = static_cast<size_t>(info.width) * 4;
+        const size_t size = stride * static_cast<size_t>(info.height);
+        std::vector<uint8_t> buf(size, 0);
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+        CHECK(kdc_decoder_read(d, buf.data(), size, stride, info.height, &rows) == KDC_TRUNCATED);
+        CHECK(rows == 31);
+        CHECK(buf == reference); // split-invariant, like the whole-file run
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY); // re-arm
+        CHECK(kdc_decoder_read(d, buf.data(), size, stride, info.height, &rows) == KDC_TRUNCATED);
+        CHECK(rows == 31);
+        CHECK(buf == reference); // byte-identical again
+        kdc_decoder_free(d);
+    }
+}
+
 /* JPEG streaming invariant: kdc_info is available as soon as the headers
  * through SOS have been pushed (BEFORE eof), and feeding the same file in
  * chunks of 1 byte, 7 bytes (a genuinely distinct split), 64 KiB, whole or
@@ -800,6 +878,7 @@ int main(int argc, char** argv) {
     animated_premul_maps_unsupported(test_data);
     reconfigure_redecodes(test_data);
     webp_resume_and_frameswitch_no_crash(test_data);
+    webp_retained_rearm_is_deterministic(test_data);
     jpeg_streaming_matches_whole(test_data);
     png_streaming_matches_whole(test_data);
     png_info_arrives_at_first_idat(test_data);

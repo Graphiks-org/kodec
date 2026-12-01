@@ -193,9 +193,9 @@ private:
         premul_stage_ = false;
         anim_target_ = -1;
         anim_next_ = 0;
-        // Swap-with-empty: the staging does not survive the decoder —
-        // nothing is held between reads (external memory is freed by the
-        // DecBuffer reset above, never by the swap).
+        // Swap-with-empty: the swap is what releases the staging — nothing
+        // is held between reads. The DecBuffer reset above frees nothing
+        // (the staging is external memory, never freed by WebPFreeDecBuffer).
         std::vector<uint8_t>().swap(stage_);
         std::vector<uint8_t>().swap(fbuf_);
     }
@@ -335,6 +335,7 @@ public:
                     canvas_ = saved_canvas_;
                 }
             }
+            // Pinned AFTER the drop: the drop zeroes anim_next_ — reordered, the next read recomposites from frame 0.
             drop_incremental();
             anim_next_ = i + 1;
         }
