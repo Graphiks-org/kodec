@@ -73,11 +73,44 @@ internal class IcoEngine private constructor(
     override val height: Int = entries[0].height
     override val frameCount: Int = entries.size
 
-    /** The per-entry DIB geometry (the directory's declared canvas for [frame]). */
+    /**
+     * The PRODUCED geometry of [frame]: the entry's DIB header — the directory's
+     * declared size is informational and KNOWN to lie (the T3-M2 record: ico_oversized
+     * declares 256×256 over a 512×384 image), and the frames are produced at the DIB's
+     * geometry (`decodeEntry` builds every `Frame` from the embedded engine's
+     * width/height). The header is parsed through `openEmbeddedDib` itself — the same
+     * dispatch, validation and refusal logic the decode will run — and cached. When
+     * the DIB cannot be parsed (a truncated header) or is refused, the decode fails
+     * truthfully with nothing written, so the directory declaration is a safe
+     * fallback for the caller's sizing.
+     */
     override fun frameSize(frame: Int): ImageSize {
         if (frame < 0 || frame >= entries.size) return ImageSize(width, height)
+        return frameGeometry[frame] ?: computeFrameSize(frame).also { frameGeometry[frame] = it }
+    }
+
+    /** The per-frame produced sizes (F2: the DIB truth, computed on demand). */
+    private val frameGeometry = arrayOfNulls<ImageSize>(entries.size)
+
+    private fun computeFrameSize(frame: Int): ImageSize {
         val entry = entries[frame]
-        return ImageSize(entry.width, entry.height)
+        val declared = ImageSize(entry.width, entry.height)
+        ensureBodyThrough(entry.imageOffset + entry.bytesInRes) // EOF caps the cache
+        val available = bodyFilled + bodyStart - entry.imageOffset
+        if (available <= 0L) return declared
+        val bounded = WindowSource(
+            (entry.imageOffset - bodyStart),
+            minOf(entry.bytesInRes, available),
+        )
+        return when (val opened = BmpEngine.openEmbeddedDib(bounded, Buffer())) {
+            is EngineOpen.Ready -> {
+                val engine = opened.engine as BmpEngine
+                val size = ImageSize(engine.width, engine.height)
+                engine.close()
+                size
+            }
+            is EngineOpen.Refused -> declared
+        }
     }
 
     /** Pulls the directory (open); the body cache fills through it afterwards. */
@@ -110,6 +143,9 @@ internal class IcoEngine private constructor(
     /** The decoded-row counts of the failed entries (the settled lift's truth). */
     private val entryDecoded = IntArray(entries.size)
 
+    /** The decoded TOP-prefix counts of the failed entries (0 for bottom-up DIBs). */
+    private val entryTop = IntArray(entries.size)
+
     /** The truthful refusal details (the read verdicts carry only statuses). */
     private val entryDetails = arrayOfNulls<String>(entries.size)
 
@@ -131,7 +167,7 @@ internal class IcoEngine private constructor(
             if (verdict != null && next == frame) {
                 // The requested entry itself failed: settle it now (one call, the
                 // inner's verdict, the DECODED-row count).
-                return settle(frame, dst, offset, stride, verdict.first, verdict.second)
+                return settle(frame, dst, offset, stride, verdict.first, verdict.second, verdict.third)
             }
             // An intermediate entry's failure must not block deeper frames: its
             // payload rest is consumed, the pass moves on, and its own read settles
@@ -139,12 +175,12 @@ internal class IcoEngine private constructor(
         }
         val failure = entryVerdicts[frame]
         if (failure != null) {
-            return settle(frame, dst, offset, stride, failure, entryDecoded[frame])
+            return settle(frame, dst, offset, stride, failure, entryDecoded[frame], entryTop[frame])
         }
         val decoded = frames[frame]
         if (decoded == null) {
             // The pass could not reach this entry (EOF mid-payload earlier).
-            return settle(frame, dst, offset, stride, EngineStatus.IncompleteInput, 0)
+            return settle(frame, dst, offset, stride, EngineStatus.IncompleteInput, 0, 0)
         }
         var written = 0
         while (cursors[frame] < decoded.height && written < maxRows) {
@@ -168,14 +204,14 @@ internal class IcoEngine private constructor(
      * pixels still staged — the inner lift zero-filled the gaps), or `null` on
      * success.
      */
-    private fun decodeEntry(index: Int): Pair<EngineStatus, Int>? {
+    private fun decodeEntry(index: Int): Triple<EngineStatus, Int, Int>? {
         pulledThrough = index // staged or verdicted by the end of this call
         val entry = entries[index]
         if (entry.imageOffset < bodyStart) {
             entryVerdicts[index] = EngineStatus.InvalidInput
             entryDetails[index] =
                 "the entry imageOffset (${entry.imageOffset}) lies inside the directory (ends at $bodyStart)"
-            return EngineStatus.InvalidInput to 0
+            return Triple(EngineStatus.InvalidInput, 0, 0)
         }
         ensureBodyThrough(entry.imageOffset + entry.bytesInRes) // EOF caps the cache (RR2: grows on read)
         val available = bodyFilled + bodyStart - entry.imageOffset
@@ -184,13 +220,13 @@ internal class IcoEngine private constructor(
             entryVerdicts[index] = EngineStatus.IncompleteInput
             entryDetails[index] = "the stream ends before the entry window"
             entryDecoded[index] = 0
-            return EngineStatus.IncompleteInput to 0
+            return Triple(EngineStatus.IncompleteInput, 0, 0)
         }
         if (overlapsADecodedWindow(entry)) {
             entryVerdicts[index] = EngineStatus.InvalidInput
             entryDetails[index] =
                 "the entry window [${entry.imageOffset}, ${entry.imageOffset + entry.bytesInRes}) overlaps an already-decoded entry"
-            return EngineStatus.InvalidInput to 0
+            return Triple(EngineStatus.InvalidInput, 0, 0)
         }
         val off = (entry.imageOffset - bodyStart).toInt()
         if (available >= 4 &&
@@ -202,7 +238,7 @@ internal class IcoEngine private constructor(
             entryDetails[index] =
                 "a PNG-typed ICO entry needs a PNG decoder (the scoping decision in the task-3 report)"
             entryDecoded[index] = 0
-            return EngineStatus.Unsupported to 0
+            return Triple(EngineStatus.Unsupported, 0, 0)
         }
         // RR1: a window cut by EOF decodes the CACHED PREFIX — the inner engine
         // settles IncompleteInput with the truthful decoded-row count.
@@ -213,7 +249,7 @@ internal class IcoEngine private constructor(
                 entryVerdicts[index] = opened.status
                 entryDetails[index] = opened.detail
                 entryDecoded[index] = 0
-                return opened.status to 0
+                return Triple(opened.status, 0, 0)
             }
         }
         val width = inner.width
@@ -227,7 +263,7 @@ internal class IcoEngine private constructor(
             entryDetails[index] =
                 "the decoded canvas $width×$height (${planeBytes / (1L shl 20)} MiB) exceeds the frame budget (${MAX_FRAME_BYTES / (1L shl 20)} MiB)"
             entryDecoded[index] = 0
-            return EngineStatus.Limit to 0
+            return Triple(EngineStatus.Limit, 0, 0)
         }
         val plane = ByteArray(planeBytes.toInt())
         val innerRead = inner.read(0, plane, 0, width * 4, height)
@@ -237,7 +273,8 @@ internal class IcoEngine private constructor(
             frames[index] = Frame(width, height, plane) // the inner lift zero-filled the gaps
             entryVerdicts[index] = innerRead.status
             entryDecoded[index] = innerRead.rows ?: 0
-            return innerRead.status to (innerRead.rows ?: 0)
+            entryTop[index] = innerRead.topRows ?: entryDecoded[index]
+            return Triple(innerRead.status, entryDecoded[index], entryTop[index])
         }
         // The inner embedded engine already applied the AND-mask combination rule.
         frames[index] = Frame(width, height, plane)
@@ -296,6 +333,7 @@ internal class IcoEngine private constructor(
         stride: Int,
         verdict: EngineStatus,
         decodedRows: Int,
+        topRows: Int,
     ): EngineRead {
         if (verdict == EngineStatus.Unsupported || verdict == EngineStatus.Limit) {
             cursors[frame] = frames[frame]?.height ?: entries[frame].height
@@ -318,7 +356,7 @@ internal class IcoEngine private constructor(
         }
         cursors[frame] = height
         latches[frame] = verdict
-        return EngineRead(verdict, decodedRows)
+        return EngineRead(verdict, decodedRows, topRows)
     }
 
     override fun restart(frame: Int) {

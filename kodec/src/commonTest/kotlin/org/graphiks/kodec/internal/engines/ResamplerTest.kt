@@ -610,4 +610,205 @@ class ResamplerTest {
         assertEquals(EngineStatus.Done, gifTarget.read(0, ByteArray(2 * 4 * 2), 0, 8, 2).status)
         gifTarget.close()
     }
+
+    // ── FIX ROUND 2: F1 per-frame coverage, F2 DIB-true geometry, F3 bottom-up
+    // truthful staging, F4 the cut-aware floor ──────────────────────────────
+
+    /** Non-uniform opaque RGBA pixels (the channel pattern indexed per pixel). */
+    private fun nonUniform(w: Int, h: Int): ByteArray {
+        val out = ByteArray(w * h * 4)
+        for (i in 0 until w * h) {
+            out[i * 4] = ((i * 31) % 251).toByte()
+            out[i * 4 + 1] = ((i * 7) % 253).toByte()
+            out[i * 4 + 2] = ((i * 13) % 249).toByte()
+            out[i * 4 + 3] = 0xFF.toByte()
+        }
+        return out
+    }
+
+    @Test
+    fun perFrameCoverageFillsTheWholeBufferBothOrders() {
+        // F1/R4a-R4b: [16×16, 32×32] with target 24×24 — every frame slices its
+        // OWN produced width: the 16×16 frame clamps (identity), the 32×32 frame
+        // scales at 6/8 → 24×24; sentinel-prefilled buffers must be fully
+        // rewritten (byte-exact vs the independent resample of the bare decode),
+        // in both directory orders (the reverse order used to overrun).
+        for (order in 0 until 2) {
+            val entries = if (order == 0) {
+                listOf(IcoEntry(16, 16, icoBmpEntry(16, 16, 32, nonUniform(16, 16))), IcoEntry(32, 32, icoBmpEntry(32, 32, 32, nonUniform(32, 32))))
+            } else {
+                listOf(IcoEntry(32, 32, icoBmpEntry(32, 32, 32, nonUniform(32, 32))), IcoEntry(16, 16, icoBmpEntry(16, 16, 32, nonUniform(16, 16))))
+            }
+            val bytes = icoFile(entries)
+            val wrapped = maybeResampled(icoOpenShared(bytes), ImageSize(24, 24), null) as ResampledEngine
+            val bare = icoOpenShared(bytes)
+            for (frame in 0 until 2) {
+                val fw = wrapped.frameSize(frame).width
+                val fh = wrapped.frameSize(frame).height
+                val buffer = ByteArray(fw * 4 * fh) { 0x5A.toByte() } // the sentinel prefill
+                assertEquals(EngineStatus.Done, wrapped.read(frame, buffer, 0, fw * 4, fh).status, "order $order frame $frame")
+                // The independent reference: the bare decode, resampled directly.
+                val dib = entries[frame].dirWidth // the honest fixture: dir == DIB
+                val bareCanvas = ByteArray(dib * 4 * dib)
+                bare.restart(frame)
+                assertEquals(EngineStatus.Done, bare.read(frame, bareCanvas, 0, dib * 4, dib).status, "bare order $order frame $frame")
+                val n = Resampler.chooseScale(dib, dib, 24, 24)
+                val (sw, sh) = Resampler.scaledSize(dib, dib, n)
+                val scaled = ByteArray(sw * 4 * sh)
+                Resampler.resampleRgba(bareCanvas, dib, dib, n, scaled, sw, sh)
+                // The centred cut to 24×24 (target == encoded for the 16×16 frame: N = 8, no cut).
+                val tw = minOf(24, sw)
+                val th = minOf(24, sh)
+                assertEquals(ImageSize(tw, th), wrapped.frameSize(frame), "order $order frame $frame produced size")
+                val cutX = (sw - tw) / 2
+                val cutY = (sh - th) / 2
+                val expected = ByteArray(tw * 4 * th)
+                for (y in 0 until th) {
+                    for (x in 0 until tw) {
+                        for (c in 0 until 4) expected[(y * tw + x) * 4 + c] = scaled[(y + cutY) * sw * 4 + (x + cutX) * 4 + c]
+                    }
+                }
+                assertTrue(buffer.contentEquals(expected), "order $order frame $frame: every byte written (no stale sentinel)")
+            }
+            wrapped.close()
+            bare.close()
+        }
+    }
+
+    @Test
+    fun lyingDirectoryDecodesAtDibGeometry() {
+        // F2/R5: the directory bytes lie (the T3-M2 case) — frameSize must report
+        // the PRODUCED (DIB) geometry: declared 16×16 over a 32×32 DIB used to
+        // overrun the wrapper's inner buffer; declared 32×32 over a 16×16 DIB
+        // resampled invented padding. Both lies, both orders, target 8×8.
+        val big = IcoEntry(16, 16, icoBmpEntry(32, 32, 32, nonUniform(32, 32))) // declares SMALL
+        val small = IcoEntry(32, 32, icoBmpEntry(16, 16, 32, nonUniform(16, 16))) // declares BIG
+        for (order in 0 until 2) {
+            val entries = if (order == 0) listOf(big, small) else listOf(small, big)
+            val bytes = icoFile(entries)
+            val wrapped = maybeResampled(icoOpenShared(bytes), ImageSize(8, 8), null) as ResampledEngine
+            val bare = icoOpenShared(bytes)
+            for (frame in 0 until 2) {
+                // The DIB wins (the produced geometry), not the directory.
+                val declared = entries[frame].dirWidth
+                val dib = if (declared == 16) 32 else 16
+                assertEquals(ImageSize(dib, dib), bare.frameSize(frame), "order $order frame $frame: the DIB truth (not the directory)")
+                val produced = wrapped.frameSize(frame)
+                assertEquals(ImageSize(8, 8), produced, "order $order frame $frame: the produced size")
+                val buffer = ByteArray(produced.width * 4 * produced.height) { 0x5A.toByte() }
+                assertEquals(EngineStatus.Done, wrapped.read(frame, buffer, 0, produced.width * 4, produced.height).status, "order $order frame $frame decodes at the DIB size")
+                val bareCanvas = ByteArray(dib * 4 * dib)
+                bare.restart(frame)
+                assertEquals(EngineStatus.Done, bare.read(frame, bareCanvas, 0, dib * 4, dib).status)
+                val n = Resampler.chooseScale(dib, dib, 8, 8)
+                val (sw, sh) = Resampler.scaledSize(dib, dib, n)
+                assertEquals(ImageSize(8, 8), ImageSize(sw, sh), "8×8 exact on the grid")
+                val scaled = ByteArray(sw * 4 * sh)
+                Resampler.resampleRgba(bareCanvas, dib, dib, n, scaled, sw, sh)
+                assertTrue(buffer.contentEquals(scaled), "order $order frame $frame: the DIB-truth bytes")
+            }
+            wrapped.close()
+            bare.close()
+        }
+    }
+
+    @Test
+    fun bottomUpTruncatedBmpDeliversTheDecodedSuffix() {
+        // F3/R3a-b-c: a bottom-up BMP (positive height) truncated after 2 file
+        // rows decodes a BOTTOM suffix (image rows 2,3). The wrapped identity
+        // must deliver exactly the bare lift (the decoded rows at their
+        // positions, not the zero-filled top) with the inner decoded count; at
+        // N = 4 the full resample of the lifted image is delivered.
+        val file = bmp24File(4, 4, topDown = false, pixels = greyRowPaddedBgr(4, 4))
+        val cut = file.copyOfRange(0, 14 + 40 + 2 * 12) // 2 of 4 file rows
+        val bare = bmpOpen(cut)
+        val bareCanvas = ByteArray(4 * 4 * 4)
+        val bareRead = bare.read(0, bareCanvas, 0, 16, 4)
+        assertEquals(EngineStatus.IncompleteInput, bareRead.status)
+        assertEquals(2, bareRead.rows, "the bare decoded count")
+        // The decoded rows are the bottom ones (2,3): rows 0,1 zero.
+        assertEquals(0, bareCanvas[0].toInt() and 0xFF)
+        assertEquals(32, bareCanvas[(2 * 4 + 0) * 4].toInt() and 0xFF, "image row 2 decoded")
+        assertEquals(48, bareCanvas[(3 * 4 + 0) * 4].toInt() and 0xFF, "image row 3 decoded")
+
+        val wrapped = maybeResampled(bmpOpen(cut), ImageSize(4, 4), null) as ResampledEngine
+        val canvas = ByteArray(4 * 4 * 4) { 0x5A.toByte() }
+        val read = wrapped.read(0, canvas, 0, 16, 4)
+        assertEquals(EngineStatus.IncompleteInput, read.status)
+        assertEquals(2, read.rows, "the inner decoded count travels (the T2 convention)")
+        assertTrue(canvas.contentEquals(bareCanvas), "the identity delivery == the bare lift (the decoded suffix at its positions)")
+
+        val wrapped4 = maybeResampled(bmpOpen(cut), ImageSize(2, 2), null) as ResampledEngine
+        val canvas4 = ByteArray(2 * 4 * 2)
+        val read4 = wrapped4.read(0, canvas4, 0, 8, 2)
+        assertEquals(EngineStatus.IncompleteInput, read4.status)
+        assertEquals(2, read4.rows, "the inner decoded count")
+        // The full resample of the lifted image: the top output row (zero rows) is
+        // transparent black; the bottom output row is the decoded pair's box.
+        assertEquals(0, canvas4[3].toInt() and 0xFF, "the undecoded top: transparent")
+        assertEquals(40, canvas4[(1 * 2 + 0) * 4].toInt() and 0xFF, "(32+33+48+49)/4")
+        assertEquals(42, canvas4[(1 * 2 + 1) * 4].toInt() and 0xFF, "(34+35+50+51)/4")
+        assertEquals(255, canvas4[(1 * 2 + 1) * 4 + 3].toInt() and 0xFF, "the decoded rows stay opaque")
+        bare.close()
+        wrapped.close()
+        wrapped4.close()
+    }
+
+    /** A grey 24-bpp BMP pixel region in FILE order (BGR, row-padded): bottom-up
+     *  stores file row 0 at the bottom, so file row f carries image row h−1−f
+     *  (v = (h−1−f)·16+x); a top-down build passes the same region (the engine's
+     *  topDown flag reads file row f as image row f — this builder is only used
+     *  for the bottom-up fixture). */
+    private fun greyRowPaddedBgr(w: Int, h: Int): ByteArray {
+        val rowSize = (w * 3 + 3) / 4 * 4
+        val out = ByteArray(rowSize * h)
+        for (f in 0 until h) for (x in 0 until w) {
+            val v = ((h - 1 - f) * 16 + x).toByte()
+            out[f * rowSize + x * 3] = v
+            out[f * rowSize + x * 3 + 1] = v
+            out[f * rowSize + x * 3 + 2] = v
+        }
+        return out
+    }
+
+    @Test
+    fun truncatedIcoEntryDeliversTheDecodedSuffix() {
+        // F3/R3d-e: an ICO entry (embedded DIBs are bottom-up) cut after 2 of 4
+        // file rows: the wrapped identity delivers the bare lift (the decoded
+        // bottom rows at their positions) with the inner count.
+        val dib = icoBmpEntry(4, 4, 32, nonUniform(4, 4))
+        val full = icoFile(listOf(IcoEntry(4, 4, dib)))
+        val cut = full.copyOfRange(0, 6 + 16 + 40 + 2 * 16) // 2 of 4 file rows of xor
+        val bare = icoOpenShared(cut)
+        val bareCanvas = ByteArray(4 * 4 * 4)
+        val bareRead = bare.read(0, bareCanvas, 0, 16, 4)
+        assertEquals(EngineStatus.IncompleteInput, bareRead.status)
+        assertEquals(2, bareRead.rows, "the bare decoded count")
+
+        val wrapped = maybeResampled(icoOpenShared(cut), ImageSize(4, 4), null) as ResampledEngine
+        val canvas = ByteArray(4 * 4 * 4) { 0x5A.toByte() }
+        val read = wrapped.read(0, canvas, 0, 16, 4)
+        assertEquals(EngineStatus.IncompleteInput, read.status)
+        assertEquals(2, read.rows, "the inner decoded count travels")
+        assertTrue(canvas.contentEquals(bareCanvas), "the identity delivery == the bare lift")
+        bare.close()
+        wrapped.close()
+    }
+
+    @Test
+    fun truncatedUnderNonZeroCutIsTruthful() {
+        // F4/R2: WBMP 4×6 truncated after 3 rows, target 2×1 (N = 4, the scaled
+        // 2×3, cutY = 1): the one candidate row's window reaches UNDECODED source
+        // row 3 — the truthful count is 0 (floor(3·4/8) − cutY = 0), nothing
+        // written.
+        val file = wbmpFile(4, 6, rows = 3, pattern = 0xFF.toByte())
+        val engine = maybeResampled(wbmpOpen(file), ImageSize(2, 1), null) as ResampledEngine
+        assertEquals(ImageSize(2, 1), engine.frameSize(0))
+        val buffer = ByteArray(2 * 4) { 0x5A.toByte() }
+        val read = engine.read(0, buffer, 0, 8, 1)
+        assertEquals(EngineStatus.IncompleteInput, read.status)
+        assertEquals(0, read.rows, "floor(3·4/8) − cutY = 0: the candidate row reaches an undecoded row")
+        assertTrue(buffer.all { it == 0x5A.toByte() }, "nothing delivered")
+        engine.close()
+    }
 }

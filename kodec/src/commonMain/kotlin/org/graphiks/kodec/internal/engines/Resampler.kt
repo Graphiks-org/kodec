@@ -76,7 +76,7 @@ internal object Resampler {
     /**
      * Chooses the N/8 scale per the discipline above: the fraction whose output
      * most closely CONTAINS the clamped target (least scaled-excess, ties prefer
-     * the coarser scale), 8 = identity. The same loop shape as the JPEG branch of
+     * the FINER scale — larger N decimates less), 8 = identity. The same loop shape as the JPEG branch of
      * the native-mirrored selection.
      */
     internal fun chooseScale(srcWidth: Int, srcHeight: Int, targetWidth: Int, targetHeight: Int): Int {
@@ -212,7 +212,7 @@ internal object Resampler {
         // A = Σ a·weightY / (the in-image weight coverage); the color channels are
         // the ALPHA-WEIGHTED averages C = Σ (c·a)·weightY / Σ a·weightY (the
         // premultiplied-space box, exact). Weights of rows/columns beyond the
-        // source are excluded from the alpha's normalization (the edge-clamped
+        // source are excluded from the alpha's normalization (the edge-dropped
         // box — a 1-row source downscaled 3/8 stays fully opaque, not diluted).
         // All-transparent → transparent black (the color sums are 0 too).
         for (y in 0 until outHeight) {
@@ -258,11 +258,16 @@ internal object Resampler {
  * wiring constructs this wrapper from `DecodeOptions` for the Kotlin-engine
  * formats; the native formats stay on the plan-4 path.
  *
- * The frame axis passes through: every frame renders at ITS geometry (T4's
- * canvas-bounds frames) and is resampled to the same target — `width`/`height`
- * are coherent for every frame. A frame whose inner read fails (truncation)
- * settles the wrapper's frame with the inner verdict, the staged prefix lifted
- * (the decode-the-prefix discipline).
+ * The frame axis passes through per frame: every frame is planned, staged and
+ * delivered at ITS OWN produced geometry (`frameSize(frame)` — the engines with
+ * per-frame geometries, ICO's per-entry DIBs, produce at their own size; the
+ * class `width`/`height` are frame 0's, the SPI facts for single-canvas callers).
+ * A frame whose inner read fails (truncation) settles the wrapper's frame with
+ * the inner verdict: a TOP-prefix truncation delivers the resampled rows fully
+ * derived from the decoded rows (floor mapped, cut-aware); a non-top-prefix
+ * truncation (a bottom-up BMP / ICO-DIB, the decoded rows a bottom suffix)
+ * mirrors the bare engines — the full resample of the lifted image with the
+ * inner decoded-row count.
  */
 internal class ResampledEngine internal constructor(
     private val engine: ImageEngine,
@@ -336,6 +341,12 @@ internal class ResampledEngine internal constructor(
     private var stagedRows = 0
     private var stagedStatus: EngineStatus? = null
 
+    /** The staged frame's own produced width (F1: rows are sliced per frame). */
+    private var stagedOutW = 0
+
+    /** The settled count a failure verdict reports (the truth, per the orientation). */
+    private var stagedTruthRows = 0
+
     override fun read(frame: Int, dst: ByteArray, offset: Int, stride: Int, maxRows: Int): EngineRead {
         if (frame < 0 || frame >= frameCount) {
             return EngineRead(EngineStatus.InvalidArgument, 0)
@@ -352,16 +363,19 @@ internal class ResampledEngine internal constructor(
         var written = 0
         while (cursors[frame] < stagedRows && written < maxRows) {
             val staged = requireNotNull(staged)
-            staged.copyInto(dst, offset + written * stride, cursors[frame] * width * 4, (cursors[frame] + 1) * width * 4)
+            // F1: the staged rows belong to THIS frame's produced width — slicing
+            // with frame 0's width leaves stale buffer bytes (or overruns).
+            staged.copyInto(dst, offset + written * stride, cursors[frame] * stagedOutW * 4, (cursors[frame] + 1) * stagedOutW * 4)
             cursors[frame]++
             written++
         }
         if (cursors[frame] >= stagedRows) {
             val verdict = failure ?: EngineStatus.Done
             latches[frame] = verdict
-            // The settled rows = the DECODED-row truth (the inner engine's count)
-            // for a failed frame; the delivered count for a complete one.
-            return EngineRead(verdict, if (failure != null) stagedRows else written)
+            // The settled count: the truth per orientation (F3) — the floor-mapped
+            // output rows for a top prefix, the inner decoded count for a bottom
+            // suffix; the delivered count for a complete frame.
+            return EngineRead(verdict, if (failure != null) stagedTruthRows else written)
         }
         return EngineRead(EngineStatus.Rows, written) // progress; call again
     }
@@ -400,11 +414,13 @@ internal class ResampledEngine internal constructor(
         stagedFrame = frame
         val fs = engine.frameSize(frame)
         val plan = planFor(frame)
+        stagedOutW = plan.outW // F1: this frame's delivery width
         engine.restart(frame) // B3: re-arm — a latched frame would write nothing
         val buffer = ByteArray(fs.width * 4 * (fs.height + 1))
         var delivered = 0
         var status: EngineStatus
         var decodedRows: Int
+        var topRows: Int
         while (true) {
             // The SPI read protocol (the driver's consumption, mirrored): ask until
             // a TERMINAL verdict — BMP/WBMP answer a non-terminal `Rows` on
@@ -419,6 +435,7 @@ internal class ResampledEngine internal constructor(
                     // decoded prefix truthfully instead of looping forever.
                     status = EngineStatus.IncompleteInput
                     decodedRows = delivered
+                    topRows = delivered
                     break
                 }
                 delivered += rows
@@ -426,6 +443,9 @@ internal class ResampledEngine internal constructor(
             }
             status = read.status
             decodedRows = if (status == EngineStatus.Done) delivered else (read.rows ?: delivered)
+            // F3: how many decoded rows are contiguous from the TOP (null = the
+            // top-prefix sources; 0 with rows > 0 = a bottom-up suffix).
+            topRows = if (status == EngineStatus.Done) decodedRows else (read.topRows ?: decodedRows)
             break
         }
         when (status) {
@@ -440,19 +460,32 @@ internal class ResampledEngine internal constructor(
                 stagedStatus = status
             }
             else -> {
-                // Truncation or corruption: the inner engine decoded a prefix of
-                // [decodedRows] source rows. The honest delivery = the resampled
-                // rows FULLY derived from them (floor(decoded·N/8) — a row whose
-                // source window reaches an undecoded pixel is not trustworthy),
-                // bounded by the plan's cut. kodec.h: the decoded-row truth is the
-                // settled count, in the wrapper's OUTPUT space.
-                val scaledHt = Resampler.scaledSize(fs.width, decodedRows, plan.n).second
-                val outRows = (decodedRows * plan.n / 8)
-                    .coerceAtMost(plan.outH)
-                    .coerceAtMost((scaledHt - plan.cutY).coerceAtLeast(0))
-                    .coerceAtLeast(0)
-                staged = compose(buffer, fs.width, decodedRows, plan, outRows)
-                stagedRows = outRows
+                if (topRows > 0) {
+                    // A TOP prefix of [topRows] decoded source rows: the honest
+                    // delivery = the resampled output rows FULLY derived from them
+                    // (a delivered row is scaled row cutY+y; it is fully derived iff
+                    // cutY + y < floor(top·N/8) — F4: the cut offset is part of the
+                    // floor term). kodec.h: the settled count is the truthful
+                    // deliverable row count, in the wrapper's OUTPUT space.
+                    val scaledHt = Resampler.scaledSize(fs.width, topRows, plan.n).second
+                    val outRows = ((topRows * plan.n) / 8 - plan.cutY)
+                        .coerceAtLeast(0)
+                        .coerceAtMost(plan.outH)
+                        .coerceAtMost((scaledHt - plan.cutY).coerceAtLeast(0))
+                    staged = compose(buffer, fs.width, topRows, plan, outRows)
+                    stagedRows = outRows
+                    stagedTruthRows = outRows
+                } else {
+                    // A NON-TOP prefix (a bottom-up BMP / ICO-DIB: the decoded rows
+                    // are a bottom suffix lifted at their positions): mirror the
+                    // bare engines — deliver the FULL resample of the lifted image
+                    // (the never-decoded top rows blend as the transparent canvas
+                    // state through the box), and the settled count = the inner
+                    // decoded count (the T2 convention: rows wherever they are).
+                    staged = compose(buffer, fs.width, fs.height, plan, plan.outH)
+                    stagedRows = plan.outH
+                    stagedTruthRows = decodedRows
+                }
                 stagedStatus = status
             }
         }

@@ -189,7 +189,10 @@ internal class BmpEngine private constructor(
         val decoded = decodedRowCount()
         row = height
         latched = verdict
-        return EngineRead(verdict, decoded)
+        // The orientation truth: a bottom-up truncation decodes a BOTTOM suffix
+        // (file rows fill slots height−1−f) — no decoded row is contiguous from
+        // the top; a top-down truncation is a true top prefix.
+        return EngineRead(verdict, decoded, if (topDown) decoded else 0)
     }
 
     /** The decoded-row truth at this moment: staged image rows (each counted once). */
