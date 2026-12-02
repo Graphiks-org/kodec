@@ -139,6 +139,53 @@ public class ImageDecodeSession internal constructor(
     }
 
     /**
+     * Reads the raw 8-bit Y/U/V planes of a JPEG frame, INSTEAD of the RGBA
+     * rows (experimental — opt-in with [ExperimentalKodecApi]; design §6.2
+     * «Plans bruts»).
+     *
+     * The planes are the ENCODED-domain data: they cover the whole encoded
+     * image regardless of the options — [DecodeOptions.outputSize],
+     * [DecodeOptions.crop] and [DecodeOptions.pixelFormat] do NOT apply
+     * (kodec.h `kdc_read_planes` is full-frame by contract). The plane
+     * geometry (strides, chroma dimensions) derives from the JPEG's own
+     * subsampling; see [YuvPlanes].
+     *
+     * libjpeg does not mix the two delivery modes on one decode: the call
+     * requires a frame whose rows were NEVER read — after any [read],
+     * [readFrame] or [ImageDecoder.decode] delivered rows of this frame it
+     * throws [IllegalArgumentException] (the argument-rejection convention of
+     * the session, the public INVALID_ARGUMENT refusal). The same guard works
+     * the other way: once this frame's planes were read, its RGBA reads throw
+     * too. The guard is enforced Kotlin-side and is sticky for the session's
+     * lifetime; the native layer itself would silently re-decode (belt and
+     * suspenders — the refusal here is deterministic). Repeated
+     * `readRawPlanes` calls on the same frame are allowed and re-decode
+     * byte-identically. An [outputSize] call is not a row read and keeps the
+     * frame eligible.
+     *
+     * Returns `null` when the session is not a JPEG — PNG and WebP carry no
+     * raw YUV planes (GIF/BMP/ICO/WBMP do not open through this pipeline at
+     * all). A JPEG that has no raw planes — grayscale, CMYK, an exotic
+     * sampling or a lossless JPEG — throws
+     * [ImageDecodingException] with [DecodeError.UNSUPPORTED_FEATURE]; a
+     * truncated or corrupt stream throws with [DecodeError.TRUNCATED] /
+     * [DecodeError.CORRUPT]. The planes are served at end of stream: the
+     * call drains the remainder of the source (the session's later reads
+     * would be refused by the mixing guard anyway).
+     *
+     * @throws IllegalArgumentException if [frame] is out of range or the
+     * frame's rows were already read (or its planes were read and the rows
+     * are requested afterwards — on the RGBA side of the guard).
+     */
+    @ExperimentalKodecApi
+    public fun readRawPlanes(frame: Int = 0): YuvPlanes? {
+        checkOpen()
+        requireFrame(frame)
+        if (info.format != ImageFormat.JPEG) return null
+        return driver.readRawPlanes(frame)
+    }
+
+    /**
      * Closes the session and the native decoder behind it. Idempotent: the
      * second close is a no-op. After close, every method throws
      * [IllegalStateException]. The source handed to [ImageDecoder.open] is
@@ -158,6 +205,14 @@ public class ImageDecodeSession internal constructor(
 
         /** Reads the next rows of [frame] into [buffer]; never mutates the input. */
         fun readRows(buffer: ImageBuffer, frame: Int): DriverOutcome
+
+        /**
+         * Reads the raw YUV planes of a JPEG [frame] (the format gate and the
+         * mixing guard live in the session/driver pair). Throws the public
+         * argument rejection when the frame's rows were already read.
+         */
+        @OptIn(ExperimentalKodecApi::class)
+        fun readRawPlanes(frame: Int): YuvPlanes
 
         /** Drops any partial delivery of [frame] so the next read rewrites it from row 0. */
         fun restart(frame: Int)

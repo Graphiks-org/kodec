@@ -5,6 +5,9 @@ import kotlinx.io.RawSource
 import kotlin.time.Duration.Companion.milliseconds
 import org.graphiks.kodec.AlphaMode
 import org.graphiks.kodec.Blend
+import org.graphiks.kodec.ChromaSubsampling
+import org.graphiks.kodec.ExperimentalKodecApi
+import org.graphiks.kodec.YuvPlanes
 import org.graphiks.kodec.ColorProfile
 import org.graphiks.kodec.DecodeError
 import org.graphiks.kodec.DecodeOptions
@@ -331,6 +334,7 @@ internal object PublicSessionAdapter {
  * verdict settled at end of stream): the source is fully consumed at open
  * and one read settles the frame.
  */
+@OptIn(ExperimentalKodecApi::class)
 internal class JvmDecodeDriver internal constructor(
     private val session: KodecSession,
     private val source: RawSource,
@@ -365,6 +369,104 @@ internal class JvmDecodeDriver internal constructor(
     /** Whether `session.eof()` was signalled on the read path. */
     private var eofSignaled = false
 
+    /** The frames whose raw YUV planes were read (the mixing guard, planes side). */
+    private val planesFrames = mutableSetOf<Int>()
+
+    /** The frames whose RGBA rows were delivered (the mixing guard, rows side). */
+    private val rowFrames = mutableSetOf<Int>()
+
+    override fun readRawPlanes(frame: Int): YuvPlanes {
+        if (frame in rowFrames) {
+            throw IllegalArgumentException(
+                "the raw YUV planes of frame $frame are not available: RGBA rows were already " +
+                    "read for this frame, and libjpeg does not mix the two modes on one decode (design §6.2)",
+            )
+        }
+        // The raw planes are served at end of stream (kodec.h): drain the source
+        // remainder and signal EOF before asking.
+        while (feed()) { /* drain */ }
+        if (!eofSignaled) {
+            eofSignaled = true
+            session.eof()
+        }
+        val layout = session.planes()
+        val planes = when (layout.status) {
+            Status.Success -> requireNotNull(layout.value) { "the plane layout answered without a payload" }
+            Status.Unimplemented -> throw ImageDecodingException(
+                DecodeError.UNSUPPORTED_FEATURE,
+                "the JPEG has no raw YUV planes (grayscale, CMYK, an exotic sampling or a lossless JPEG)",
+                null,
+            )
+            Status.NeedInput -> throw IllegalStateException("the raw planes need input after end of stream")
+            Status.IncompleteInput -> throw ImageDecodingException(
+                DecodeError.TRUNCATED, "the stream ended before the raw YUV planes could be served", null,
+            )
+            Status.InvalidInput, Status.ErrorInInput -> throw ImageDecodingException(
+                DecodeError.CORRUPT, "the stream is too malformed for the raw YUV planes", null,
+            )
+            Status.Limit -> throw ImageDecodingException(
+                DecodeError.LIMIT_EXCEEDED, "the image exceeds the raw-plane geometry guard", null,
+            )
+            Status.OutOfMemory -> throw ImageDecodingException(
+                DecodeError.OUT_OF_MEMORY, "the raw YUV planes ran out of memory; the attempt may be retried", null,
+            )
+            else -> throw ImageDecodingException(
+                DecodeError.INTERNAL, "the native session reported ${layout.status} for the plane layout", null,
+            )
+        }
+        // The native chroma constant maps 1:1 onto the public enum (kodec.h kdc_chroma).
+        // A value outside 0..5 cannot arrive (the native refuses such JPEGs with
+        // KDC_UNSUPPORTED above — grayscale, CMYK, exotic samplings, lossless): the
+        // truthful mapping for everything outside the enum is that refusal, never a
+        // made-up value.
+        val subsampling = when (planes.chroma) {
+            0 -> ChromaSubsampling.S444
+            1 -> ChromaSubsampling.S422
+            2 -> ChromaSubsampling.S420
+            3 -> ChromaSubsampling.S440
+            4 -> ChromaSubsampling.S411
+            5 -> ChromaSubsampling.S410
+            else -> throw ImageDecodingException(
+                DecodeError.INTERNAL,
+                "the native session reported an unknown chroma layout ${planes.chroma}",
+                null,
+            )
+        }
+        // The plane sizes exactly match the native's own requirement check
+        // (kodec.h kdc_decoder_read_planes: the last delivered line needs only the
+        // line width; the MCU surplus of the final block never lands in the caller's
+        // plane — kodec-native jpeg_backend's scratch row).
+        val sizeY = (encoded.height - 1) * planes.strideY + encoded.width
+        val sizeU = (planes.chromaHeight - 1) * planes.strideU + planes.chromaWidth
+        val sizeV = (planes.chromaHeight - 1) * planes.strideV + planes.chromaWidth
+        val y = ByteArray(sizeY)
+        val u = ByteArray(sizeU)
+        val v = ByteArray(sizeV)
+        when (session.readPlanes(y, u, v)) {
+            Status.Success -> {}
+            Status.IncompleteInput -> throw ImageDecodingException(
+                DecodeError.TRUNCATED, "the stream ended before the raw YUV planes completed", null,
+            )
+            Status.InvalidInput, Status.ErrorInInput -> throw ImageDecodingException(
+                DecodeError.CORRUPT, "the stream is too malformed for the raw YUV planes", null,
+            )
+            Status.Unsupported -> throw ImageDecodingException(
+                DecodeError.UNSUPPORTED_FEATURE, "the JPEG has no raw YUV planes for this feature set", null,
+            )
+            Status.Limit -> throw ImageDecodingException(
+                DecodeError.LIMIT_EXCEEDED, "the image exceeds the raw-plane geometry guard", null,
+            )
+            Status.OutOfMemory -> throw ImageDecodingException(
+                DecodeError.OUT_OF_MEMORY, "the raw YUV planes ran out of memory; the attempt may be retried", null,
+            )
+            else -> throw ImageDecodingException(
+                DecodeError.INTERNAL, "the native session reported an unexpected raw-plane verdict", null,
+            )
+        }
+        planesFrames.add(frame)
+        return YuvPlanes(subsampling, y, planes.strideY, u, planes.strideU, v, planes.strideV)
+    }
+
     override fun outputSize(frame: Int): ImageSize {
         configureFor(frame)
         val size = session.outputSize()
@@ -374,6 +476,15 @@ internal class JvmDecodeDriver internal constructor(
     }
 
     override fun readRows(buffer: ImageBuffer, frame: Int): ImageDecodeSession.DriverOutcome {
+        // §6.2 no-mixing guard (the RGBA side): the frame's raw planes were read —
+        // libjpeg does not mix the two modes on one decode. The native layer would
+        // silently re-decode fresh rows; the Kotlin-side refusal is deterministic.
+        if (frame in planesFrames) {
+            throw IllegalArgumentException(
+                "the RGBA rows of frame $frame are not available: its raw YUV planes were already " +
+                    "read, and libjpeg does not mix the two modes on one decode (design §6.2)",
+            )
+        }
         configureFor(frame)
         val total = buffer.size.height
         while (true) {
@@ -420,6 +531,7 @@ internal class JvmDecodeDriver internal constructor(
                                 delivered = 0
                                 decodedRows = 0
                                 configuredFrame = null
+                                rowFrames.add(frame)
                                 return ImageDecodeSession.DriverOutcome.Complete
                             }
                             Status.Rows -> {
@@ -428,6 +540,7 @@ internal class JvmDecodeDriver internal constructor(
                                 delivered += n
                                 decodedRows += n
                                 swapRange(buffer, before, delivered)
+                                rowFrames.add(frame)
                                 return ImageDecodeSession.DriverOutcome.Rows(n)
                             }
                             Status.IncompleteInput, Status.ErrorInInput, Status.InvalidInput ->
@@ -449,6 +562,7 @@ internal class JvmDecodeDriver internal constructor(
                     delivered += n
                     decodedRows += n
                     swapRange(buffer, before, delivered)
+                    rowFrames.add(frame)
                     return ImageDecodeSession.DriverOutcome.Rows(n)
                 }
                 Status.Success -> {
@@ -459,6 +573,7 @@ internal class JvmDecodeDriver internal constructor(
                     // a successful configure re-arms the native read (kodec.h),
                     // so the same frame can be read twice (design §6.2).
                     configuredFrame = null
+                    rowFrames.add(frame)
                     return ImageDecodeSession.DriverOutcome.Complete
                 }
                 Status.IncompleteInput, Status.ErrorInInput, Status.InvalidInput ->
@@ -517,6 +632,7 @@ internal class JvmDecodeDriver internal constructor(
         status: Status,
         rows: Int,
     ): ImageDecodeSession.DriverOutcome {
+        rowFrames.add(frame)
         val truncated = status == Status.IncompleteInput
         if (streaming || truncated) swapRange(buffer, before, total) else swapRange(buffer, before, before + rows)
         var decoded = if (streaming) decodedRows else maxOf(decodedRows, rows)
