@@ -95,7 +95,14 @@ internal class IcoEngine private constructor(
     private fun computeFrameSize(frame: Int): ImageSize {
         val entry = entries[frame]
         val declared = ImageSize(entry.width, entry.height)
-        ensureBodyThrough(entry.imageOffset + entry.bytesInRes) // EOF caps the cache
+        // The same directory-level guard `decodeEntry` applies first: an offset
+        // inside the directory is refused `InvalidInput` by the decode — the
+        // fallback here keeps `frameSize` exception-free (the wrapped path then
+        // settles the identical refusal, the lift sized by the same `declared`).
+        if (entry.imageOffset < bodyStart) return declared
+        // G2: the DIB HEADER is all frameSize needs (124 = the V5 maximum) — the
+        // pixel payload is not pulled at plan time (the D6 read profile).
+        ensureBodyThrough(entry.imageOffset + 124L) // EOF caps the cache
         val available = bodyFilled + bodyStart - entry.imageOffset
         if (available <= 0L) return declared
         val bounded = WindowSource(

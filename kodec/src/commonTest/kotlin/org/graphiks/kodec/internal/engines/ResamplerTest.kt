@@ -811,4 +811,43 @@ class ResamplerTest {
         assertTrue(buffer.all { it == 0x5A.toByte() }, "nothing delivered")
         engine.close()
     }
+
+    @Test
+    fun lyingOffsetInsideDirectoryRefusesTruthfullyThroughWrapper() {
+        // G1/C1: an entry whose imageOffset lies INSIDE the directory (4 < 22) —
+        // the bare engine refuses InvalidInput; frameSize (and the wrapper's
+        // construction with a target or a crop) must stay exception-free and the
+        // wrapped read must settle the identical refusal.
+        val payload = icoBmpEntry(2, 2, 32, px(1, 0, 0, 255, 1, 0, 0, 255, 1, 0, 0, 255, 1, 0, 0, 255))
+        val bytes = icoFile(listOf(IcoEntry(2, 2, payload, offset = 4L)))
+        val bare = icoOpenShared(bytes)
+        assertEquals(ImageSize(2, 2), bare.frameSize(0), "the declared fallback, no throw")
+        val bareRead = bare.read(0, ByteArray(2 * 4 * 2), 0, 8, 2)
+        assertEquals(EngineStatus.InvalidInput, bareRead.status, "the bare truthful refusal")
+        assertEquals(0, bareRead.rows)
+        bare.close()
+
+        // The wrapper with a TARGET: the construction (frameSize(0) in the width/height
+        // initializers) and the read settle the identical refusal.
+        val wrapped = maybeResampled(icoOpenShared(bytes), ImageSize(1, 1), null) as ResampledEngine
+        val buffer = ByteArray(1 * 4) { 0x5A.toByte() }
+        val read = wrapped.read(0, buffer, 0, 4, 1)
+        assertEquals(EngineStatus.InvalidInput, read.status, "the wrapped refusal (was an AIOOBE at construction)")
+        assertEquals(0, read.rows)
+        // kodec.h delivery: InvalidInput delivers the whole frame zero-filled (the
+        // bare settle's shape — only Unsupported/Limit write nothing). The wrapped
+        // mirror writes the same zero lift, resampled.
+        assertTrue(buffer.contentEquals(ByteArray(4)), "the zero lift, the bare settle's shape")
+        val bareCanvas = ByteArray(2 * 4 * 2)
+        val bareAgain = icoOpenShared(bytes)
+        bareAgain.read(0, bareCanvas, 0, 8, 2)
+        assertTrue(bareCanvas.all { it.toInt() == 0 }, "the bare lift: the zero fill")
+        bareAgain.close()
+        wrapped.close()
+
+        // The wrapper with a CROP only: the same construction path, no throw.
+        val wrappedCrop = maybeResampled(icoOpenShared(bytes), null, IntRect(0, 0, 1, 1)) as ResampledEngine
+        assertEquals(EngineStatus.InvalidInput, wrappedCrop.read(0, ByteArray(4), 0, 4, 1).status)
+        wrappedCrop.close()
+    }
 }
