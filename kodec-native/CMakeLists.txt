@@ -78,6 +78,7 @@ add_dependencies(kodec_backend verify_codec_dependencies)
 # allocations — see fault_injection_test below). One list, no drift.
 set(KODEC_SESSION_SOURCES
     src/kodec_api.cpp
+    src/kodec_encoder.cpp
     src/ring_buffer.cpp
     src/jpeg_stream.cpp
     src/png_stream.cpp)
@@ -103,7 +104,10 @@ add_test(NAME kodec_api COMMAND kodec_api_test "${KODEC_TEST_DATA}")
 add_executable(malformed_input_test tests/malformed_input_test.cpp)
 target_link_libraries(malformed_input_test PRIVATE kodec_backend)
 add_test(NAME malformed_input COMMAND malformed_input_test "${KODEC_TEST_DATA}/images")
-set_tests_properties(kodec_api malformed_input PROPERTIES TIMEOUT 120)
+add_executable(kodec_encoder_test tests/kodec_encoder_test.cpp)
+target_link_libraries(kodec_encoder_test PRIVATE kodec)
+add_test(NAME kodec_encoder COMMAND kodec_encoder_test "${KODEC_TEST_DATA}")
+set_tests_properties(kodec_api malformed_input kodec_encoder PROPERTIES TIMEOUT 120)
 
 add_executable(corpus_decode_test tests/corpus_decode_test.cpp)
 target_link_libraries(corpus_decode_test PRIVATE kodec)

@@ -57,7 +57,11 @@ typedef enum kdc_status {
                                 decode options; today only the engines' own guards
                                 raise this status. */
     KDC_OUT_OF_MEMORY = 9,
-    KDC_INTERNAL = 10
+    KDC_INTERNAL = 10,
+    /* The encoder's per-format options vector is malformed for the format:
+     * the count does not match the format's documented layout, or a value is
+     * outside the documented range (kodec.h, the kdc_encoder_new comment). */
+    KDC_INVALID_OPTIONS = 11
 } kdc_status;
 
 typedef enum kdc_format { KDC_FORMAT_NONE = 0, KDC_FORMAT_PNG = 1, KDC_FORMAT_JPEG = 2, KDC_FORMAT_WEBP = 3 } kdc_format;
@@ -216,6 +220,86 @@ KODEC_API kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t
  * stream (JPEG raw planes need the full entropy data). */
 KODEC_API kdc_status kdc_decoder_read_planes(kdc_decoder* decoder, uint8_t* y, size_t size_y,
                                              uint8_t* u, size_t size_u, uint8_t* v, size_t size_v);
+
+/* ─── Encoder session ────────────────────────────────────────────────────────
+ *
+ * The encoder mirrors the decoder session: the caller PUSHES whole RGBA rows
+ * (kdc_encoder_write) and PULLS the encoded bytes as the codec produces them
+ * (kdc_encoder_read); kdc_encoder_finish completes the stream. Bytes pulled
+ * in successive reads concatenate, in order, to the exact encoded stream.
+ *
+ * The new status KDC_INVALID_OPTIONS (11) belongs to this section: it is the
+ * only rejection specific to the per-format options vector.
+ *
+ * kdc_encoder_new(format, width, height, has_alpha, profile, profile_size,
+ *                 options, option_count)
+ * - format: a kdc_format value. PNG (KDC_FORMAT_PNG) is implemented; JPEG and
+ *   WebP answer KDC_UNSUPPORTED until their encoders land; any other value is
+ *   KDC_INVALID_ARGUMENT.
+ * - width/height: positive pixel dimensions; non-positive is
+ *   KDC_INVALID_ARGUMENT, dimensions (or their RGBA staging) beyond the
+ *   session's guards are KDC_LIMIT.
+ * - has_alpha: 1 encodes RGBA columns from the pushed rows, 0 encodes RGB and
+ *   ignores the pushed rows' fourth byte; anything else is
+ *   KDC_INVALID_ARGUMENT.
+ * - profile/profile_size: the colour-profile intent (spec §6.6 #12).
+ *     NULL profile with profile_size 0        -> untagged: no profile chunk.
+ *     non-NULL profile with profile_size 0    -> sRGB: the format's native
+ *                                                signalling (PNG: an sRGB
+ *                                                chunk); no bytes are read.
+ *     non-NULL profile, profile_size > 0      -> the ICC profile bytes, written
+ *                                                as-is into a PNG iCCP chunk
+ *                                                under kodec's own profile
+ *                                                name (never a third-party
+ *                                                name), compressed per the
+ *                                                iCCP spec.
+ *   A NULL profile with a positive size is KDC_INVALID_ARGUMENT.
+ * - options/option_count: the per-format options vector, int32 entries. The
+ *   layout is per format and the count must match it exactly; a wrong count
+ *   or an out-of-range value is KDC_INVALID_OPTIONS (a NULL vector with a
+ *   zero count is still KDC_INVALID_OPTIONS: the count must match).
+ *     PNG (option_count == 2): [compression_level, filter]
+ *       compression_level: 0..9, the zlib compression level (6 is the
+ *                          library default).
+ *       filter:            0 none, 1 sub, 2 up, 3 avg, 4 paeth, 5 all
+ *                          (adaptive per-row selection), 6 the library's
+ *                          default heuristic.
+ *     The JPEG and WebP layouts are defined when their encoders land (their
+ *     own tasks document the index layout in this comment and in the tests).
+ *
+ * kdc_encoder_write(encoder, rgba, size, stride, rows): pushes [rows] whole
+ * rows of RGBA pixels. Row r starts at rgba + r*stride and needs width*4
+ * bytes; size must be at least (rows-1)*stride + width*4 and stride at least
+ * width*4 — anything less is KDC_INVALID_ARGUMENT, nothing is read. rows
+ * after finish is KDC_INVALID_ARGUMENT. Returns KDC_INFO_READY when the rows
+ * are accepted (the encoded bytes they produced are pullable through
+ * kdc_encoder_read).
+ *
+ * kdc_encoder_read(encoder, dst, capacity, written): pulls at most [capacity]
+ * encoded bytes into [dst]; *written receives their number. KDC_INFO_READY
+ * when at least one byte was pulled (more may follow); KDC_NEED_INPUT when
+ * nothing is buffered and the stream is not finished (push more rows);
+ * KDC_FRAME_DONE once the stream is finished and fully drained — that status
+ * repeats on later reads. Successive pulls concatenate to the exact encoded
+ * stream.
+ *
+ * kdc_encoder_finish(encoder): completes the stream (the PNG IEND and the
+ * final IDAT flush). Returns KDC_FRAME_DONE when the stream is complete (the
+ * remaining buffered bytes stay pullable through kdc_encoder_read); writing
+ * rows of a finished session is KDC_INVALID_ARGUMENT. Finishing a session
+ * that never received rows is KDC_INVALID_ARGUMENT.
+ *
+ * kdc_encoder_free(encoder): releases everything; NULL is allowed and
+ * ignored; every session must be freed exactly once. */
+typedef struct kdc_encoder kdc_encoder;
+
+KODEC_API kdc_encoder* kdc_encoder_new(int32_t format, int32_t width, int32_t height, int32_t has_alpha,
+                                       const uint8_t* profile, size_t profile_size,
+                                       const int32_t* options, int32_t option_count);
+KODEC_API kdc_status   kdc_encoder_write(kdc_encoder*, const uint8_t* rgba, size_t size, size_t stride, int32_t rows);
+KODEC_API kdc_status   kdc_encoder_read(kdc_encoder*, uint8_t* dst, size_t capacity, size_t* written);
+KODEC_API kdc_status   kdc_encoder_finish(kdc_encoder*);
+KODEC_API void         kdc_encoder_free(kdc_encoder*);
 
 #ifdef __cplusplus
 }

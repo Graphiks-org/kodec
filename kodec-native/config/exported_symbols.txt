@@ -10,3 +10,8 @@ _kdc_decoder_configure
 _kdc_decoder_output_size
 _kdc_decoder_read
 _kdc_decoder_read_planes
+_kdc_encoder_new
+_kdc_encoder_write
+_kdc_encoder_read
+_kdc_encoder_finish
+_kdc_encoder_free
