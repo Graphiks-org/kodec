@@ -21,11 +21,21 @@ import org.graphiks.kodec.internal.jvm.KodecLibrary
  * rows replayed for the OPEN verdict only — their decode is the Kotlin `toPixelFormat`
  * layer, spec §2; 5 capability ids not executed at all; every non-native-format row would
  * surface `UNSUPPORTED_FORMAT` from the public sniff — the corpus carries none today, so
- * the count is asserted at zero and the branch is kept for plan 5), 2645 goldens compared
- * byte-for-byte (pad-filled `height × row_bytes`, first differing offset on mismatch),
- * 580 Complete decodes with every row delivered. Exact-target sizing is not part of the
- * replay: the corpus replays identity-size decodes; the scaled oracles live in the T4
- * tests.
+ * the count is asserted at zero and the branch is kept for plan 5), 2645 golden
+ * comparisons (2131 rows against their own golden + 514 re-comparisons against the
+ * aligned sibling's), 768 Complete decodes (580 replayed as themselves + 188 resolved
+ * rows whose sibling decodes completely; every delivered row is byte-compared).
+ * Exact-target sizing is not part of the replay: the corpus replays identity-size
+ * decodes; the scaled oracles live in the T4 tests.
+ *
+ * Stride note: the harness captured stride VARIANTS as sibling rows. The WebP backend
+ * refuses every caller stride not multiple of 4 BEFORE rendering any row
+ * (`webp_backend.cpp:228-230`, Skia-faithful) — those rows record the refusal, their
+ * goldens are all-pad, and the verdict is outside the public API's input domain (§6.5
+ * buffers are tightly packed: `rowStride = width × bytesPerPixel`, always a multiple of
+ * 4). Unaligned-stride rows therefore resolve against their aligned sibling (the
+ * harness's own verdict for the feed the public API makes); PNG/JPEG have no such rule
+ * and replay as themselves.
  */
 class CorpusPublicTest {
 
@@ -76,17 +86,18 @@ class CorpusPublicTest {
             "kodec.test.data is not set (wired by the Gradle jvmTest task)"
         }
         val cases = readCases(Path.of(corpusDir, "decode.tsv"))
-        // The harness captured feeding/stride variants as sibling rows: an odd
-        // `row_bytes` (unaligned stride) can change the native verdict and the
-        // rendered bytes, and the "-aligned" sibling of the same file carries
-        // the EVEN-stride truth — which is the public path's own semantics
-        // (§6.5 buffers are tightly packed; the public API has no stride knob).
+        // The harness captured stride variants as sibling rows. The WebP backend
+        // refuses any caller stride with `stride % 4 != 0` before rendering a row
+        // (webp_backend.cpp:228-230, categorical and Skia-faithful), so an unaligned
+        // row's verdict — and its all-pad golden — record the refusal, not a decode.
+        // The aligned sibling of the same file carries the verdict for the feed the
+        // public API makes (§6.5 buffers are tightly packed; there is no stride knob).
         val alignedSibling = HashMap<String, Case>().also { index ->
             for (case in cases) {
                 if (case.color == "BGRA") continue // BGRA-output rows: the Kotlin layer, not a pixel truth
                 val key = "${case.file}|${case.premul}"
                 val existing = index[key]
-                if (existing == null || (case.rowBytes % 2 == 0 && existing.rowBytes % 2 != 0)) index[key] = case
+                if (existing == null || (case.rowBytes % 4 == 0 && existing.rowBytes % 4 != 0)) index[key] = case
             }
         }
         val failures = mutableListOf<String>()
@@ -96,6 +107,10 @@ class CorpusPublicTest {
         var comparedGoldens = 0
         var completeDecodes = 0
         var strideResolved = 0
+        var ownGoldens = 0
+        var siblingGoldens = 0
+        var openVerdictsAsserted = 0
+        var failedOpenProbes = 0
         val capabilitySeen = mutableMapOf<String, Int>()
         val startedAt = System.currentTimeMillis()
 
@@ -103,7 +118,9 @@ class CorpusPublicTest {
             when {
                 case.color == "BGRA" -> {
                     println("SKIPPED ${case.id} (BGRA output: spec §2 non-goal, Kotlin toPixelFormat layer — public open verdict only)")
-                    replayOpen(case, dataDir, failures)
+                    val failedOpen = replayOpen(case, dataDir, failures)
+                    openVerdictsAsserted++
+                    if (failedOpen) failedOpenProbes++
                     bgraSkipped++
                 }
                 case.id in capabilitySkips -> {
@@ -121,20 +138,25 @@ class CorpusPublicTest {
                     }
                     println("SKIPPED ${case.id} (not yet decodable: pure-Kotlin engines arrive in plan 5 — public UNSUPPORTED_FORMAT asserted)")
                     nonNativeAsserted++
+                    openVerdictsAsserted++
+                    if (thrown != null) failedOpenProbes++
                 }
                 else -> {
                     var effective = case
-                    if (case.rowBytes % 2 == 1) {
+                    if (case.rowBytes % 4 != 0) {
                         alignedSibling["${case.file}|${case.premul}"]?.let { sibling ->
-                            if (sibling.id != case.id && sibling.rowBytes % 2 == 0) {
+                            if (sibling.id != case.id && sibling.rowBytes % 4 == 0) {
                                 effective = sibling
                                 strideResolved++
                             }
                         }
                     }
-                    val (goldens, completes) = replay(effective, dataDir, corpusDir, failures)
+                    val (goldens, completes, failedOpen) = replay(effective, case, dataDir, corpusDir, failures)
                     comparedGoldens += goldens
                     completeDecodes += completes
+                    if (effective.id != case.id) siblingGoldens += goldens else ownGoldens += goldens
+                    openVerdictsAsserted++
+                    if (failedOpen) failedOpenProbes++
                 }
             }
         }
@@ -152,12 +174,14 @@ class CorpusPublicTest {
             "public corpus: ${cases.size} cases, ${failures.size} failures, $skipped skipped " +
                 "(BGRA open-only: $bgraSkipped, capability not executed: $capabilitySkipped, " +
                 "non-native UNSUPPORTED_FORMAT asserted: $nonNativeAsserted) in ${elapsed}s; " +
-                "goldens compared byte-for-byte: $comparedGoldens; " +
-                "Complete decodes with every row delivered asserted: $completeDecodes; " +
-                "odd-stride rows resolved against their aligned sibling: $strideResolved",
+                "goldens compared byte-for-byte: $comparedGoldens (unique goldens: $ownGoldens; " +
+                "sibling re-comparisons: $siblingGoldens); " +
+                "Complete decodes (every row byte-compared): $completeDecodes; " +
+                "unaligned-stride (stride % 4) rows resolved against their aligned sibling: $strideResolved; " +
+                "open verdicts asserted: $openVerdictsAsserted (failed-open probes: $failedOpenProbes)",
         )
         // The stride-artifact class is a property of the frozen capture: gate it.
-        assertEquals(514, strideResolved, "odd-stride sibling-resolved count drifted")
+        assertEquals(514, strideResolved, "unaligned-stride sibling-resolved count drifted")
         // The frozen-corpus gates — any drift is an unexamined change.
         assertEquals(4168, cases.size, "case count drifted")
         assertEquals(342, bgraSkipped, "BGRA skip count drifted")
@@ -165,9 +189,18 @@ class CorpusPublicTest {
         assertEquals(0, nonNativeAsserted, "non-native count drifted (plan 5 must revisit this gate)")
         assertEquals(347, bgraSkipped + capabilitySkipped + nonNativeAsserted, "total skip count drifted")
         assertEquals(2645, comparedGoldens, "compared-golden count drifted")
-        // 580 rows replayed as themselves + 188 odd-stride rows whose aligned
-        // sibling decodes completely (the public verdict for the class).
+        // 2131 rows against their own golden + 514 re-comparisons against the
+        // aligned sibling's (the unaligned rows' own goldens are all-pad refusal
+        // records, not pixel truth).
+        assertEquals(2131, ownGoldens, "own-golden count drifted")
+        assertEquals(514, siblingGoldens, "sibling-golden count drifted")
+        // 580 rows replayed as themselves + 188 unaligned-stride rows whose
+        // aligned sibling decodes completely (the public verdict for the class).
         assertEquals(768, completeDecodes, "Complete-decode count drifted")
+        // 3821 replayed rows + 342 BGRA rows (+ any non-native row): every case's
+        // open verdict goes through the public mapping exactly once.
+        assertEquals(4163, openVerdictsAsserted, "open-verdict count drifted")
+        assertEquals(1200, failedOpenProbes, "failed-open probe count drifted")
         val dashRows = cases.count { it.decode == "-" }
         val failedOpens = cases.count { it.open != "Success" }
         println(
@@ -180,22 +213,23 @@ class CorpusPublicTest {
         assertTrue(failures.isEmpty(), "${failures.size} public corpus failures; first:\n${failures.take(20).joinToString("\n")}")
     }
 
-    /** The public open verdict only (the BGRA rows' disposition). */
-    private fun replayOpen(case: Case, dataDir: String, failures: MutableList<String>) {
+    /** The public open verdict only (the BGRA rows' disposition). Returns `true` when the open failed. */
+    private fun replayOpen(case: Case, dataDir: String, failures: MutableList<String>): Boolean {
         val bytes = try {
             Files.readAllBytes(Path.of(dataDir, case.file))
         } catch (error: java.io.IOException) {
             failures.add("FAIL ${case.id}: unreadable image: ${case.file} (${error.message})")
-            return
+            return false
         }
         val thrown = assertFails(case) { ImageDecoder.probe(bufferOf(bytes)) }
         val expected = expectedReason(case.open)
         when {
             expected == null && thrown != null ->
-                failures.add("FAIL ${case.id}: open $case.open must succeed through probe, got $thrown")
+                failures.add("FAIL ${case.id}: open ${case.open} must succeed through probe, got $thrown")
             expected != null && (thrown == null || thrown.reason != expected) ->
                 failures.add("FAIL ${case.id}: open expected $expected, got $thrown")
         }
+        return thrown != null
     }
 
     /**
@@ -203,17 +237,23 @@ class CorpusPublicTest {
      * against the TSV's `open` cell through the public mapping), then — for a Success open —
      * [ImageDecoder.open], the pad-filled buffer and the read loop until the frame settles,
      * the settled verdict compared against the `decode` cell and the bytes against the
-     * golden. Returns (goldens compared, Complete decodes).
+     * golden. Returns (goldens compared, Complete decodes, open failed).
      */
-    private fun replay(case: Case, dataDir: String, corpusDir: String, failures: MutableList<String>): Pair<Int, Int> {
-        val fail: (String) -> Unit = { detail -> failures.add("FAIL ${case.id}: $detail") }
+    private fun replay(
+        case: Case,
+        requested: Case,
+        dataDir: String,
+        corpusDir: String,
+        failures: MutableList<String>,
+    ): Triple<Int, Int, Boolean> {
+        val fail: (String) -> Unit = { detail -> failures.add("FAIL ${requested.id}: $detail") }
         var goldens = 0
         var completes = 0
         val bytes = try {
             Files.readAllBytes(Path.of(dataDir, case.file))
         } catch (error: java.io.IOException) {
             fail("unreadable image: ${case.file} (${error.message})")
-            return Pair(goldens, completes)
+            return Triple(goldens, completes, false)
         }
         // The open verdict.
         val openThrown = assertFails(case) { ImageDecoder.probe(bufferOf(bytes)) }
@@ -221,13 +261,13 @@ class CorpusPublicTest {
         when {
             expectedOpen == null && openThrown != null -> {
                 fail("open must succeed, got $openThrown")
-                return Pair(goldens, completes)
+                return Triple(goldens, completes, false)
             }
             expectedOpen != null && (openThrown == null || openThrown.reason != expectedOpen) -> {
                 fail("open: expected $expectedOpen, got $openThrown")
-                return Pair(goldens, completes)
+                return Triple(goldens, completes, false)
             }
-            expectedOpen != null -> return Pair(goldens, completes) // a failed open: done
+            expectedOpen != null -> return Triple(goldens, completes, true) // a failed open: done
         }
         // The decode.
         val options = DecodeOptions(
@@ -238,13 +278,13 @@ class CorpusPublicTest {
             ImageDecoder.open(bufferOf(bytes), options)
         } catch (error: ImageDecodingException) {
             fail("open succeeded at probe but threw at open: $error")
-            return Pair(goldens, completes)
+            return Triple(goldens, completes, false)
         }
         try {
             val produced = session.outputSize(0)
             if (produced != ImageSize(case.width, case.height)) {
                 fail("outputSize: expected ${case.width}x${case.height}, got ${produced.width}x${produced.height}")
-                return Pair(goldens, completes)
+                return Triple(goldens, completes, false)
             }
             val buffer = ImageBuffer(
                 produced,
@@ -280,12 +320,12 @@ class CorpusPublicTest {
                 }
                 if (!matched) {
                     fail("decode: expected ${case.decode}, got ${settled ?: "throw $thrownReason"}")
-                    return Pair(goldens, completes)
+                    return Triple(goldens, completes, false)
                 }
                 if (settled is ReadResult.Complete) {
                     completes++
                 }
-                if (case.pixels == "-") return Pair(goldens, completes)
+                if (case.pixels == "-") return Triple(goldens, completes, false)
                 val goldenPath = Path.of(case.pixels).let { path ->
                     if (path.isAbsolute) path else Path.of(corpusDir).resolve(path)
                 }
@@ -293,12 +333,12 @@ class CorpusPublicTest {
                     Files.readAllBytes(goldenPath)
                 } catch (error: java.io.IOException) {
                     fail("unreadable golden: ${case.pixels} (${error.message})")
-                    return Pair(goldens, completes)
+                    return Triple(goldens, completes, false)
                 }
                 val size = case.height * case.rowBytes
                 if (golden.size != size) {
                     fail("pixels: golden of ${golden.size} bytes, buffer of $size")
-                    return Pair(goldens, completes)
+                    return Triple(goldens, completes, false)
                 }
                 goldens++
                 // The harness layout: each row is width*4 pixel bytes followed by
@@ -310,7 +350,7 @@ class CorpusPublicTest {
                 val rowPad = case.rowBytes - pixelWidth
                 if (rowPad < 0) {
                     fail("pixels: row_bytes ${case.rowBytes} below the pixel width $pixelWidth")
-                    return Pair(goldens, completes)
+                    return Triple(goldens, completes, false)
                 }
                 var mismatch: Int? = null
                 var offset = 0
@@ -340,7 +380,7 @@ class CorpusPublicTest {
         } finally {
             session.close()
         }
-        return Pair(goldens, completes)
+        return Triple(goldens, completes, false)
     }
 
     private fun assertFails(case: Case, block: () -> Unit): ImageDecodingException? {
@@ -363,6 +403,7 @@ class CorpusPublicTest {
     /** Parses `decode.tsv` (12 tab-separated columns; header line first). */
     private fun readCases(table: Path): List<Case> {
         val lines = Files.readAllLines(table)
+        assertTrue(lines.isNotEmpty(), "the corpus TSV is empty: $table")
         assertTrue(lines.first().startsWith("id\tfile\topen\tdecode\twidth"), "unexpected TSV header")
         return lines.drop(1).filter { it.isNotEmpty() }.map { line ->
             val cells = line.split("\t")
