@@ -224,6 +224,26 @@ class ImageTest {
     }
 
     @Test
+    fun toBufferCopiesAndDoesNotAliasTheImage() {
+        val image = indexedMire()
+        val buffer = image.toBuffer()
+        assertContentEquals(image.pixels, buffer.pixels)
+        // Simulate the source changing after the copy: the buffer keeps its own bytes.
+        image.pixels[0] = 99
+        assertEquals(1.toByte(), buffer.pixels[0])
+    }
+
+    @Test
+    fun transformsNeverMutateTheirInput() {
+        val mire = mire()
+        val before = pixelsOf(mire)
+        mire.toPixelFormat(PixelFormat.BGRA_8888)
+        mire.toAlphaMode(AlphaMode.PREMULTIPLIED)
+        mire.oriented(ExifOrientation.ROTATE_90)
+        assertContentEquals(before, mire.pixels)
+    }
+
+    @Test
     fun sameAlphaModeReturnsSameInstance() {
         val premul = mire().toAlphaMode(AlphaMode.PREMULTIPLIED)
         assertTrue(premul.toAlphaMode(AlphaMode.PREMULTIPLIED) === premul)

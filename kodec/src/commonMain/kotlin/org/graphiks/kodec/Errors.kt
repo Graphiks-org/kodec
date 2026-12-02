@@ -1,5 +1,7 @@
 package org.graphiks.kodec
 
+import kotlinx.io.RawSource
+
 /**
  * The reason a decode failed, as reported by [ImageDecodingException] and the
  * partial-read results of a decode session.
@@ -14,7 +16,7 @@ public enum class DecodeError {
     /** The stream is malformed. */
     CORRUPT,
 
-    /** The stream ended before the image was complete, under `IncompletePolicy.FAIL`. */
+    /** The stream ended before the image was complete, under [IncompletePolicy.FAIL]. */
     TRUNCATED,
 
     /** The encoded dimensions exceed the configured decode limits. */
@@ -33,8 +35,8 @@ public open class KodecException(message: String, cause: Throwable? = null) : Ru
 /**
  * A decode failed for the [reason] described by the [DecodeError] value.
  *
- * Errors of the source being decoded (an unreadable or failing input stream)
- * propagate unwrapped: kodec never wraps them in this exception.
+ * Errors of the [RawSource] being decoded (an unreadable or failing input
+ * stream) propagate unwrapped: kodec never wraps them in this exception.
  */
 public class ImageDecodingException(
     public val reason: DecodeError,

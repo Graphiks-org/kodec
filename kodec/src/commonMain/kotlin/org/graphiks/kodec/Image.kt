@@ -14,7 +14,12 @@ package org.graphiks.kodec
  * result aliases its source.
  *
  * Constructed by the decode paths (the constructor is internal); convert an
- * [ImageBuffer] with [toBuffer]-style copying through [ImageBuffer.toImage].
+ * [ImageBuffer] with [toBuffer].
+ *
+ * Transform rule: a transform NEVER mutates its input. When the requested
+ * representation is already in effect, the transform returns `this`;
+ * otherwise it returns a new [Image] whose storage is independent of the
+ * source.
  */
 public class Image internal constructor(
     /** The pixel dimensions of the image. */
