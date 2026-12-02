@@ -534,19 +534,20 @@ class BmpEngineTest {
         assertPixel(rgbBuffer, 0, 4, 0, intArrayOf(48, 32, 16, -1), "V5 BI_RGB ignores the mask fields (opaque BGRA)")
         val bfBuffer = decoded(bmp(1, 1, 32, compression = 3, v5 = true, pixels = byteArrayOf(0x10, 0x20, 0x30, 0x40)))
         assertPixel(bfBuffer, 0, 4, 0, intArrayOf(48, 32, 16, 64), "V5 BI_BITFIELDS honours the declared masks")
-        // INFO + BI_BITFIELDS with a 4th (alpha) mask: dataOffset 70 = 14+40+16 → read.
+        // INFO + BI_BITFIELDS: exactly 3 masks are read (the round-2 rider). A file
+        // whose payload carries 16 extra mask-shaped bytes (dataOffset 70) decodes the
+        // SAME 3 masks and skips the gap — no 4th-mask heuristic, so the 3-mask file
+        // stays opaque instead of picking up a phantom alpha byte.
         val dib = u32(40) + i32(1) + i32(1) + u16(1) + u16(32) + u32(3) + u32(0) + i32(0) + i32(0) + u32(0) + u32(0)
-        val masks4 = u32(0x00FF0000.toInt()) + u32(0x0000FF00) + u32(0x000000FF) + u32(0xFF000000.toInt())
-        val offset4 = 14 + dib.size + masks4.size
-        val file4 = "BM".toByteArray(Charsets.US_ASCII) + u32(offset4 + 4) + u16(0) + u16(0) + u32(offset4) + dib + masks4 +
-            byteArrayOf(0x10, 0x20, 0x30, 0x40)
-        assertPixel(decoded(file4), 0, 4, 0, intArrayOf(48, 32, 16, 64), "INFO BI_BITFIELDS 4-mask alpha honoured")
-        // Only 12 mask bytes (dataOffset 66 < 70): no alpha mask → opaque.
         val masks3 = u32(0x00FF0000.toInt()) + u32(0x0000FF00) + u32(0x000000FF)
+        val pixels = byteArrayOf(0x10, 0x20, 0x30, 0x40)
         val offset3 = 14 + dib.size + masks3.size
-        val file3 = "BM".toByteArray(Charsets.US_ASCII) + u32(offset3 + 4) + u16(0) + u16(0) + u32(offset3) + dib + masks3 +
-            byteArrayOf(0x10, 0x20, 0x30, 0x40)
+        val file3 = "BM".toByteArray(Charsets.US_ASCII) + u32(offset3 + pixels.size) + u16(0) + u16(0) + u32(offset3) + dib + masks3 + pixels
         assertPixel(decoded(file3), 0, 4, 0, intArrayOf(48, 32, 16, -1), "INFO BI_BITFIELDS 3 masks stay opaque")
+        val padded = masks3 + u32(0xFF000000.toInt()) // 16 mask-shaped bytes before the pixels
+        val offsetPadded = 14 + dib.size + padded.size
+        val filePadded = "BM".toByteArray(Charsets.US_ASCII) + u32(offsetPadded + pixels.size) + u16(0) + u16(0) + u32(offsetPadded) + dib + padded + pixels
+        assertPixel(decoded(filePadded), 0, 4, 0, intArrayOf(48, 32, 16, -1), "3-mask file with trailing mask-shaped bytes stays opaque (no 4th-mask read)")
     }
 
     // ── truncation + corruption ─────────────────────────────────────────────

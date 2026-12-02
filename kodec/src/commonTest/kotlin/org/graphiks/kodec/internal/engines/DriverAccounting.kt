@@ -9,7 +9,7 @@ import kotlinx.io.Buffer
  * counts `Rows` deliveries into `decodedRows`; the whole-input regime takes
  * `max(decodedRows, settled rows)`.
  */
-internal class DriverAccounting(private val engine: ImageEngine) {
+internal class DriverAccounting(val engine: ImageEngine) {
     var decodedRows = 0
     var delivered = 0
     var settledRows = 0
@@ -31,6 +31,10 @@ internal class DriverAccounting(private val engine: ImageEngine) {
                     delivered += read.rows ?: 0
                 }
                 EngineStatus.Done -> {
+                    // A complete frame's final delivery counts too (the ICO replay is
+                    // the first Done-driven case: a real driver's decodedRows for a
+                    // complete decode is the full height).
+                    decodedRows += read.rows ?: 0
                     delivered += read.rows ?: 0
                     settled = EngineStatus.Done
                 }

@@ -165,7 +165,7 @@ internal class WbmpEngine private constructor(
          */
         fun matches(prefix: ByteArray): Boolean =
             prefix.size >= 2 && prefix[0] == 0.toByte() && prefix[1] == 0.toByte() &&
-                !(prefix.size >= 4 && prefix[2] == 1.toByte() && prefix[3] == 0.toByte())
+                !(prefix.size >= 4 && prefix[3] == 0.toByte() && (prefix[2] == 1.toByte() || prefix[2] == 2.toByte()))
 
         /**
          * Opens the stream: parses the header (the D6 header-only read — the bitmap

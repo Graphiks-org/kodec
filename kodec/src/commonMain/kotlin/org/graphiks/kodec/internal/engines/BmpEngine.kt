@@ -62,9 +62,21 @@ internal class BmpEngine private constructor(
     private val fileRowStride: Int,
     private val palette: IntArray,
     private val masks: ChannelMasks?,
+    private val embedded: Boolean = false,
 ) : ImageEngine {
 
     override val format: ImageFormat = ImageFormat.BMP
+
+    /** The declared bits per pixel (the ICO engine's alpha-classification input). */
+    internal val bitsPerPixel: Int get() = bpp
+
+    /**
+     * Embedded-ICO state: the AND mask (1 bpp, 32-bit-padded rows, XOR row order) is
+     * pulled after the last XOR row and applied to the staging before any row is
+     * delivered (32-bpp entries carry a real alpha channel and ignore their mask).
+     */
+    private val andMaskBytes = ((width + 31) / 32) * 4 * height
+    private var frameResolved = false
 
     /** The delivery cursor (image rows handed out in the current read sequence). */
     private var row = 0
@@ -96,6 +108,28 @@ internal class BmpEngine private constructor(
         if (frame != 0) return EngineRead(EngineStatus.InvalidArgument, 0) // single-frame engine
         if (maxRows < 1) return EngineRead(EngineStatus.InvalidArgument, 0)
         latched?.let { return EngineRead(it, 0) } // terminal repeat: rows = 0
+        if (embedded && !frameResolved) {
+            // The embedded frame resolves atomically: the XOR rows decode, then the
+            // AND mask pulls (it trails them on the stream) and applies BEFORE any
+            // row is delivered — no unmasked row can escape. (The delivery cursor
+            // `row` stays 0: the rows serve after the mask.)
+            frameResolved = true
+            var target = 0
+            while (target < height) {
+                when (decodeMore(target)) {
+                    StageResult.STAGED -> target++
+                    StageResult.EXHAUSTED -> return settle(dst, offset, stride, EngineStatus.IncompleteInput)
+                    StageResult.CORRUPT -> return settle(dst, offset, stride, EngineStatus.InvalidInput)
+                }
+            }
+            if (bitsPerPixel != 32) {
+                val mask = pullBytes(andMaskBytes)
+                if (mask == null) {
+                    return settle(dst, offset, stride, EngineStatus.IncompleteInput) // the mask is truncated
+                }
+                applyAndMask(mask)
+            }
+        }
         var written = 0
         while (true) {
             val next = row + written
@@ -320,9 +354,24 @@ internal class BmpEngine private constructor(
             else -> ((count + 1) / 2) + (((count + 1) / 2) and 1)
         }
 
+    /** AND bit 1 → the pixel turns fully transparent (0, 0, 0, 0); bit 0 → the XOR color. */
+    private fun applyAndMask(mask: ByteArray) {
+        val rowBytes = (width + 31) / 32 * 4
+        for (imageRow in 0 until height) {
+            val fileRow = if (topDown) imageRow else height - 1 - imageRow
+            val staged = staging[imageRow] ?: continue
+            for (x in 0 until width) {
+                val bit = (mask[fileRow * rowBytes + (x shr 3)].toInt() shr (7 - (x and 7))) and 1
+                if (bit == 1) {
+                    val o = x * 4
+                    staged[o] = 0; staged[o + 1] = 0; staged[o + 2] = 0; staged[o + 3] = 0
+                }
+            }
+        }
+    }
+
     /** The black opaque pixels of one row (a FRESH array — pending rows get painted into). */
-    private fun blackRow(): ByteArray {
-        val row = ByteArray(pixelWidth)
+    private fun blackRow(): ByteArray {        val row = ByteArray(pixelWidth)
         for (i in 3 until pixelWidth step 4) row[i] = -1 // opaque
         return row
     }
@@ -498,7 +547,27 @@ internal class BmpEngine private constructor(
                     "the BMP pixel-data offset ($dataOffset) is past the declared file size ($fileSize)",
                 )
             }
+            return openDib(source, scratch, reader, dataOffset, embedded = false)
+        }
 
+        /**
+         * ICO entries (design §6.5): the payload is a bare DIB — no `BM` file header —
+         * whose declared height covers the XOR rows PLUS the 1-bit AND-mask rows. The
+         * engine decodes the canvas (half the declared height) and stops, leaving the
+         * AND-mask rows on the stream for the ICO engine's transparency combination.
+         * RLE payloads inside an entry are refused (`Unsupported`): their XOR extent
+         * is data-dependent, which would shift the AND mask unpredictably.
+         */
+        internal fun openEmbeddedDib(source: RawSource, scratch: Buffer): EngineOpen =
+            openDib(source, scratch, PullReader(source, scratch), dataOffset = null, embedded = true)
+
+        private fun openDib(
+            source: RawSource,
+            scratch: Buffer,
+            reader: PullReader,
+            dataOffset: Long?,
+            embedded: Boolean,
+        ): EngineOpen {
             // DIB header dispatch.
             val headerSize = reader.u32le()
                 ?: return EngineOpen.Refused(EngineStatus.IncompleteInput, "the DIB header is truncated")
@@ -562,20 +631,31 @@ internal class BmpEngine private constructor(
             if (planes != 1) {
                 return EngineOpen.Refused(EngineStatus.InvalidInput, "the BMP planes field must be 1, got $planes")
             }
-            val topDown = signedHeight < 0
+            if (embedded) {
+                // An ICO entry's DIB height covers the XOR rows plus the AND-mask rows
+                // (the spec's doubling): the canvas is half of it, always bottom-up.
+                if (signedHeight <= 0L || signedHeight % 2L != 0L) {
+                    return EngineOpen.Refused(
+                        EngineStatus.InvalidInput,
+                        "an embedded ICO DIB height must be positive and even (XOR + AND rows), got $signedHeight",
+                    )
+                }
+            }
+            val topDown = !embedded && signedHeight < 0
             // A negative height declares a top-down bitmap (the row order flag) —
             // not an invalid dimension.
             val positiveHeight = if (signedHeight < 0) -signedHeight else signedHeight
-            if (width <= 0 || positiveHeight <= 0) {
+            val canvasHeight = if (embedded) signedHeight / 2 else positiveHeight
+            if (width <= 0 || canvasHeight <= 0) {
                 return EngineOpen.Refused(
                     EngineStatus.InvalidInput,
                     "the BMP dimensions must be positive and the height non-zero: ${width}x$signedHeight",
                 )
             }
-            if (width > ABSOLUTE_DIMENSION || positiveHeight > ABSOLUTE_DIMENSION) {
+            if (width > ABSOLUTE_DIMENSION || canvasHeight > ABSOLUTE_DIMENSION) {
                 return EngineOpen.Refused(
                     EngineStatus.Limit,
-                    "the BMP geometry $width×$positiveHeight exceeds the engine's absolute envelope ($ABSOLUTE_DIMENSION)",
+                    "the BMP geometry $width×$canvasHeight exceeds the engine's absolute envelope ($ABSOLUTE_DIMENSION)",
                 )
             }
             if (bpp !in intArrayOf(1, 4, 8, 16, 24, 32)) {
@@ -589,25 +669,33 @@ internal class BmpEngine private constructor(
                 compression = 0L // CORE has no compression field: BI_RGB
             } else when (compression) {
                 0L -> {}
-                1L -> if (bpp != 8) {
+                1L -> if (embedded) {
+                    return EngineOpen.Refused(
+                        EngineStatus.Unsupported,
+                        "RLE payloads inside an ICO entry are not supported",
+                    )
+                } else if (bpp != 8) {
                     return EngineOpen.Refused(EngineStatus.InvalidInput, "BI_RLE8 requires 8 bpp, got $bpp")
                 }
-                2L -> if (bpp != 4) {
+                2L -> if (embedded) {
+                    return EngineOpen.Refused(
+                        EngineStatus.Unsupported,
+                        "RLE payloads inside an ICO entry are not supported",
+                    )
+                } else if (bpp != 4) {
                     return EngineOpen.Refused(EngineStatus.InvalidInput, "BI_RLE4 requires 4 bpp, got $bpp")
                 }
                 3L -> if (bpp != 16 && bpp != 32) {
                     return EngineOpen.Refused(EngineStatus.InvalidInput, "BI_BITFIELDS requires 16 or 32 bpp, got $bpp")
                 } else if (headerSize == 40L) {
-                    // The three channel masks follow the 40-byte header; when 16 bytes
-                    // remain before the pixels, a 4th (alpha) mask travels with them
-                    // (the ffmpeg layout — M5: without it the alpha dropped silently).
+                    // The three channel masks follow the 40-byte header — exactly three
+                    // (the binding re-review's rider: a 4th-mask heuristic mis-decodes
+                    // conformant 3-mask files; the 4-mask layout is out of scope).
                     val r = reader.u32le() ?: return truncatedDib()
                     val g = reader.u32le() ?: return truncatedDib()
                     val b = reader.u32le() ?: return truncatedDib()
-                    val fourMasks = dataOffset - (14L + headerSize) >= 16L
-                    val a = if (fourMasks) reader.u32le() ?: return truncatedDib() else 0L
-                    masks = ChannelMasks(r, g, b, a)
-                    masksBytesAfterHeader = if (fourMasks) 16L else 12L
+                    masks = ChannelMasks(r, g, b, 0)
+                    masksBytesAfterHeader = 12L
                 }
                 4L, 5L -> return EngineOpen.Refused(
                     EngineStatus.Unsupported,
@@ -655,27 +743,43 @@ internal class BmpEngine private constructor(
             // masks is the plain BGRA layout handled by the defaults below). Masks
             // (from a V4/V5 header or after an INFO header) exist only under
             // BI_BITFIELDS — under BI_RGB they are left null by the gating above.
-            val effectiveMasks = masks
+            // An embedded 32-bpp ICO entry's 4th byte IS the alpha channel (the whole
+            // point of 32-bpp icons), so its default masks carry FF000000 alpha.
+            val effectiveMasks = when {
+                embedded && bpp == 32 && masks == null -> ChannelMasks(0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000)
+                else -> masks
+            }
 
-            // Align the source to the pixel-data offset (the D6 entry end).
-            val consumed = 14L + headerSize +
+            // Align the source to the pixel-data offset (the D6 entry end). An embedded
+            // entry has no dataOffset: its XOR rows start right after the palette, and
+            // the AND-mask rows follow them (the ICO engine reads them there).
+            val consumed = (if (embedded) 0L else 14L) + headerSize +
                 masksBytesAfterHeader +
                 paletteEntries * entrySize
-            if (dataOffset < consumed) {
-                return EngineOpen.Refused(
-                    EngineStatus.InvalidInput,
-                    "the BMP pixel-data offset ($dataOffset) is inside the header/palette ($consumed bytes)",
-                )
-            }
-            if (!reader.skip(dataOffset - consumed)) {
-                return EngineOpen.Refused(
-                    EngineStatus.IncompleteInput,
-                    "the file ends before the BMP pixel-data offset ($dataOffset)",
-                )
+            if (!embedded) {
+                val offset = requireNotNull(dataOffset)
+                if (offset < consumed) {
+                    return EngineOpen.Refused(
+                        EngineStatus.InvalidInput,
+                        "the BMP pixel-data offset ($offset) is inside the header/palette ($consumed bytes)",
+                    )
+                }
+                if (!reader.skip(offset - consumed)) {
+                    return EngineOpen.Refused(
+                        EngineStatus.IncompleteInput,
+                        "the file ends before the BMP pixel-data offset ($offset)",
+                    )
+                }
             }
 
             val fileRowStride = (((width * bpp + 31L) / 32L) * 4L).toInt()
-            val alpha = effectiveMasks?.takeIf { it.alpha != 0L }?.let { AlphaMode.UNPREMULTIPLIED } ?: AlphaMode.OPAQUE
+            // An embedded entry declares transparency (32-bpp alpha or the AND mask):
+            // straight alpha throughout; standalone BMPs keep their mask-derived mode.
+            val alpha = if (embedded) {
+                AlphaMode.UNPREMULTIPLIED
+            } else {
+                effectiveMasks?.takeIf { it.alpha != 0L }?.let { AlphaMode.UNPREMULTIPLIED } ?: AlphaMode.OPAQUE
+            }
             val rle = when (compression) {
                 1L -> 1
                 2L -> 2
@@ -683,8 +787,8 @@ internal class BmpEngine private constructor(
             }
             return EngineOpen.Ready(
                 BmpEngine(
-                    source, scratch, alpha, width.toInt(), positiveHeight.toInt(), topDown, bpp, rle,
-                    fileRowStride, palette, effectiveMasks,
+                    source, scratch, alpha, width.toInt(), canvasHeight.toInt(), topDown, bpp, rle,
+                    fileRowStride, palette, effectiveMasks, embedded,
                 ),
             )
         }

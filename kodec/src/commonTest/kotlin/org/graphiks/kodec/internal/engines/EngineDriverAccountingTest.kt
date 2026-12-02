@@ -45,6 +45,8 @@ class EngineDriverAccountingTest {
     private fun openForFormat(bytes: ByteArray, chunk: Int): ImageEngine = when {
         bytes[0] == 'B'.code.toByte() && bytes[1] == 'M'.code.toByte() ->
             assertIs<EngineOpen.Ready>(BmpEngine.open(ChunkedSource(bytes, chunk), Buffer())).engine
+        bytes[0] == 0.toByte() && bytes[1] == 0.toByte() && bytes[2] == 1.toByte() && bytes[3] == 0.toByte() ->
+            assertIs<EngineOpen.Ready>(IcoEngine.open(ChunkedSource(bytes, chunk), Buffer())).engine
         else ->
             assertIs<EngineOpen.Ready>(WbmpEngine.open(ChunkedSource(bytes, chunk), Buffer())).engine
     }
@@ -138,5 +140,42 @@ class EngineDriverAccountingTest {
         assertEquals(EngineStatus.IncompleteInput, accounting.drive(5))
         assertEquals(3, accounting.decodedRows, "the re-armed read replays the decoded rows")
         assertTrue(accounting.buffer[3] == (-1).toByte(), "the re-armed read keeps the delivered pixels")
+    }
+
+    @Test
+    fun icoFramesReplayThroughTheDriverFormula() {
+        // A complete 2×2 ICO frame: the entry decodes atomically, then the rows stream
+        // out — Rows(k) progress and Done both land on the truth in both regimes.
+        val xor = ByteArray(8) { 1 }
+        val complete = icoFile(listOf(IcoEntry(2, 2, icoBmpEntry(2, 2, 8, xor))))
+        for (chunk in listOf(Int.MAX_VALUE, 1)) {
+            val accounting = DriverAccounting(openForFormat(complete, chunk))
+            assertEquals(EngineStatus.Done, accounting.drive(1), "complete frame @$chunk")
+            assertEquals(2, accounting.decodedThroughDriver(streaming = true), "streaming truth @$chunk")
+            assertEquals(2, accounting.decodedThroughDriver(streaming = false), "whole-input truth @$chunk")
+            assertEquals(-1, accounting.buffer[3], "delivered row alpha @$chunk")
+        }
+        // A payload truncated mid-XOR: the frame settles in ONE call with the inner's
+        // verdict and the DECODED count — the streaming lens honestly counts 0 (no
+        // Rows progress precedes the settle), the whole-input lands via the max().
+        // (A 2-color palette keeps the payload small: 40 header + 8 palette + 8 XOR + 8 mask.)
+        val truncated = icoFile(listOf(IcoEntry(2, 2, icoBmpEntry(2, 2, 8, xor, palette = greyPalette(2)).copyOfRange(0, 52))))
+        for (chunk in listOf(Int.MAX_VALUE, 1)) {
+            val accounting = DriverAccounting(openForFormat(truncated, chunk))
+            assertEquals(EngineStatus.IncompleteInput, accounting.drive(2), "truncated frame @$chunk")
+            assertEquals(1, accounting.decodedThroughDriver(streaming = false), "whole-input truth @$chunk")
+            assertEquals(0, accounting.decodedThroughDriver(streaming = true), "the streaming lens counts deliveries @$chunk")
+        }
+        // Any-order frames: the deepest read first, then the earlier one re-delivers.
+        val twoFrames = icoFile(
+            listOf(
+                IcoEntry(2, 2, icoBmpEntry(2, 2, 8, xor)),
+                IcoEntry(2, 2, icoBmpEntry(2, 2, 8, ByteArray(8) { 3 })),
+            ),
+        )
+        val accounting = DriverAccounting(openForFormat(twoFrames, Int.MAX_VALUE))
+        assertEquals(EngineStatus.Done, accounting.engine.read(1, accounting.buffer, 0, 8, 2).status, "the deepest frame first")
+        assertEquals(EngineStatus.Done, accounting.engine.read(0, ByteArray(16), 0, 8, 2).status, "the earlier frame re-delivers")
+        accounting.engine.close()
     }
 }

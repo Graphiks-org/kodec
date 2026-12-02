@@ -346,8 +346,9 @@ class WbmpEngineTest {
     fun snifferRoutesWbmpAndLeavesTheAmbiguitiesAlone() {
         assertEquals(ImageFormat.WBMP, EngineSniffer.detect(byteArrayOf(0x00, 0x00, 0x03, 0x02)))
         assertEquals(ImageFormat.WBMP, EngineSniffer.detect(byteArrayOf(0x00, 0x00)))
-        // ICO shares the leading 00 00 — its complete magic wins first.
-        assertNull(EngineSniffer.detect(byteArrayOf(0x00, 0x00, 0x01, 0x00)))
+        // ICO shares the leading 00 00 — its complete magic (icon or cursor) wins first.
+        assertEquals(ImageFormat.ICO, EngineSniffer.detect(byteArrayOf(0x00, 0x00, 0x01, 0x00)))
+        assertEquals(ImageFormat.ICO, EngineSniffer.detect(byteArrayOf(0x00, 0x00, 0x02, 0x00)))
         // Non-WBMP magics.
         assertEquals(ImageFormat.BMP, EngineSniffer.detect("BM".toByteArray(Charsets.US_ASCII)), "BM routes to the BMP engine")
         assertNull(EngineSniffer.detect("GIF89a".toByteArray(Charsets.US_ASCII)))

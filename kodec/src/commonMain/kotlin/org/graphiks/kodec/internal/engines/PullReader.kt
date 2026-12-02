@@ -38,8 +38,16 @@ internal class PullReader(private val source: RawSource, private val scratch: Bu
         return if (raw >= 0x80000000L) raw - 0x1_0000_0000L else raw
     }
 
-    /** The WBMP multi-byte integer (7-bit groups, lowest first, bit 7 = continuation). */
-    fun uintvar(): Long? {
+    /** Pulls exactly [count] bytes into a fresh array; `null` when the source drains first. */
+    fun pullBytes(count: Int): ByteArray? {
+        val out = ByteArray(count)
+        for (i in 0 until count) {
+            out[i] = byte() ?: return null
+        }
+        return out
+    }
+
+    /** The WBMP multi-byte integer (7-bit groups, lowest first, bit 7 = continuation). */    fun uintvar(): Long? {
         var value = 0L
         var shift = 0L
         while (true) {
