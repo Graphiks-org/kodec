@@ -165,7 +165,8 @@ as `libkodec` plus the shared allocation-fault core
 (`tests/fault_core.{h,cpp}`) — the one implementation the C++ matrix
 (`tests/fault_injection_test.cpp`) also compiles. It exists for the JVM
 allocation-fault matrix (`../kodec/src/jvmTest/.../KodecFaultMatrixTest.kt`)
-and never ships.
+— whose task JVM also replays the PUBLIC fault probes through the public
+Kotlin adapter (`PublicFaultProbesTest`) — and never ships.
 
 - **Hooks** — five test-only C-ABI entry points declared in
   `include/kodec_fault_hooks.h` (never in the frozen `kodec.h`):

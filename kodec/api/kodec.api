@@ -1,3 +1,303 @@
+public final class org/graphiks/kodec/AlphaMode : java/lang/Enum {
+	public static final field OPAQUE Lorg/graphiks/kodec/AlphaMode;
+	public static final field PREMULTIPLIED Lorg/graphiks/kodec/AlphaMode;
+	public static final field UNPREMULTIPLIED Lorg/graphiks/kodec/AlphaMode;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/AlphaMode;
+	public static fun values ()[Lorg/graphiks/kodec/AlphaMode;
+}
+
+public final class org/graphiks/kodec/Blend : java/lang/Enum {
+	public static final field OVER Lorg/graphiks/kodec/Blend;
+	public static final field SOURCE Lorg/graphiks/kodec/Blend;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/Blend;
+	public static fun values ()[Lorg/graphiks/kodec/Blend;
+}
+
+public abstract interface class org/graphiks/kodec/ColorProfile {
+}
+
+public final class org/graphiks/kodec/ColorProfile$Icc : org/graphiks/kodec/ColorProfile {
+	public fun <init> ([B)V
+	public final fun bytes ()[B
+}
+
+public final class org/graphiks/kodec/ColorProfile$Srgb : org/graphiks/kodec/ColorProfile {
+	public static final field INSTANCE Lorg/graphiks/kodec/ColorProfile$Srgb;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class org/graphiks/kodec/ColorProfile$Untagged : org/graphiks/kodec/ColorProfile {
+	public static final field INSTANCE Lorg/graphiks/kodec/ColorProfile$Untagged;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class org/graphiks/kodec/DecodeError : java/lang/Enum {
+	public static final field CORRUPT Lorg/graphiks/kodec/DecodeError;
+	public static final field INTERNAL Lorg/graphiks/kodec/DecodeError;
+	public static final field LIMIT_EXCEEDED Lorg/graphiks/kodec/DecodeError;
+	public static final field OUT_OF_MEMORY Lorg/graphiks/kodec/DecodeError;
+	public static final field TRUNCATED Lorg/graphiks/kodec/DecodeError;
+	public static final field UNSUPPORTED_FEATURE Lorg/graphiks/kodec/DecodeError;
+	public static final field UNSUPPORTED_FORMAT Lorg/graphiks/kodec/DecodeError;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/DecodeError;
+	public static fun values ()[Lorg/graphiks/kodec/DecodeError;
+}
+
+public final class org/graphiks/kodec/DecodeLimits {
+	public static final field Companion Lorg/graphiks/kodec/DecodeLimits$Companion;
+	public fun <init> (II)V
+	public final fun getMaxHeight ()I
+	public final fun getMaxWidth ()I
+}
+
+public final class org/graphiks/kodec/DecodeLimits$Companion {
+	public final fun getDEFAULT ()Lorg/graphiks/kodec/DecodeLimits;
+}
+
+public final class org/graphiks/kodec/DecodeOptions {
+	public fun <init> ()V
+	public fun <init> (Lorg/graphiks/kodec/ImageSize;Lorg/graphiks/kodec/IntRect;Lorg/graphiks/kodec/PixelFormat;Lorg/graphiks/kodec/AlphaMode;Lorg/graphiks/kodec/OrientationPolicy;Lorg/graphiks/kodec/IncompletePolicy;Lorg/graphiks/kodec/DecodeLimits;)V
+	public synthetic fun <init> (Lorg/graphiks/kodec/ImageSize;Lorg/graphiks/kodec/IntRect;Lorg/graphiks/kodec/PixelFormat;Lorg/graphiks/kodec/AlphaMode;Lorg/graphiks/kodec/OrientationPolicy;Lorg/graphiks/kodec/IncompletePolicy;Lorg/graphiks/kodec/DecodeLimits;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getAlphaMode ()Lorg/graphiks/kodec/AlphaMode;
+	public final fun getCrop ()Lorg/graphiks/kodec/IntRect;
+	public final fun getIncomplete ()Lorg/graphiks/kodec/IncompletePolicy;
+	public final fun getLimits ()Lorg/graphiks/kodec/DecodeLimits;
+	public final fun getOrientation ()Lorg/graphiks/kodec/OrientationPolicy;
+	public final fun getOutputSize ()Lorg/graphiks/kodec/ImageSize;
+	public final fun getPixelFormat ()Lorg/graphiks/kodec/PixelFormat;
+}
+
+public final class org/graphiks/kodec/Disposal : java/lang/Enum {
+	public static final field NONE Lorg/graphiks/kodec/Disposal;
+	public static final field RESTORE_PREVIOUS Lorg/graphiks/kodec/Disposal;
+	public static final field TO_BACKGROUND Lorg/graphiks/kodec/Disposal;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/Disposal;
+	public static fun values ()[Lorg/graphiks/kodec/Disposal;
+}
+
+public final class org/graphiks/kodec/ExifOrientation : java/lang/Enum {
+	public static final field FLIP_HORIZONTAL Lorg/graphiks/kodec/ExifOrientation;
+	public static final field FLIP_VERTICAL Lorg/graphiks/kodec/ExifOrientation;
+	public static final field NORMAL Lorg/graphiks/kodec/ExifOrientation;
+	public static final field ROTATE_180 Lorg/graphiks/kodec/ExifOrientation;
+	public static final field ROTATE_270 Lorg/graphiks/kodec/ExifOrientation;
+	public static final field ROTATE_90 Lorg/graphiks/kodec/ExifOrientation;
+	public static final field TRANSPOSE Lorg/graphiks/kodec/ExifOrientation;
+	public static final field TRANSVERSE Lorg/graphiks/kodec/ExifOrientation;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getId ()I
+	public final fun getSwapsDimensions ()Z
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/ExifOrientation;
+	public static fun values ()[Lorg/graphiks/kodec/ExifOrientation;
+}
+
+public final class org/graphiks/kodec/FrameInfo {
+	public final fun getBlend ()Lorg/graphiks/kodec/Blend;
+	public final fun getBounds ()Lorg/graphiks/kodec/IntRect;
+	public final fun getDisposal ()Lorg/graphiks/kodec/Disposal;
+	public final fun getDuration-UwyO8pc ()J
+	public final fun getIndex ()I
+	public final fun getRequiredFrame ()Ljava/lang/Integer;
+}
+
+public final class org/graphiks/kodec/FrameInfoKt {
+	public static final field REPEAT_FOREVER I
+}
+
+public final class org/graphiks/kodec/Image {
+	public final fun getAlphaMode ()Lorg/graphiks/kodec/AlphaMode;
+	public final fun getColorProfile ()Lorg/graphiks/kodec/ColorProfile;
+	public final fun getOrientation ()Lorg/graphiks/kodec/ExifOrientation;
+	public final fun getPixelFormat ()Lorg/graphiks/kodec/PixelFormat;
+	public final fun getPixels ()[B
+	public final fun getRowStride ()I
+	public final fun getSize ()Lorg/graphiks/kodec/ImageSize;
+	public final fun isComplete ()Z
+	public final fun oriented (Lorg/graphiks/kodec/ExifOrientation;)Lorg/graphiks/kodec/Image;
+	public static synthetic fun oriented$default (Lorg/graphiks/kodec/Image;Lorg/graphiks/kodec/ExifOrientation;ILjava/lang/Object;)Lorg/graphiks/kodec/Image;
+	public final fun toAlphaMode (Lorg/graphiks/kodec/AlphaMode;)Lorg/graphiks/kodec/Image;
+	public final fun toBuffer ()Lorg/graphiks/kodec/ImageBuffer;
+	public final fun toPixelFormat (Lorg/graphiks/kodec/PixelFormat;)Lorg/graphiks/kodec/Image;
+}
+
+public final class org/graphiks/kodec/ImageBuffer : java/lang/AutoCloseable {
+	public fun <init> (Lorg/graphiks/kodec/ImageSize;Lorg/graphiks/kodec/PixelFormat;Lorg/graphiks/kodec/AlphaMode;Lorg/graphiks/kodec/ColorProfile;)V
+	public synthetic fun <init> (Lorg/graphiks/kodec/ImageSize;Lorg/graphiks/kodec/PixelFormat;Lorg/graphiks/kodec/AlphaMode;Lorg/graphiks/kodec/ColorProfile;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun close ()V
+	public final fun getAlphaMode ()Lorg/graphiks/kodec/AlphaMode;
+	public final fun getColorProfile ()Lorg/graphiks/kodec/ColorProfile;
+	public final fun getPixelFormat ()Lorg/graphiks/kodec/PixelFormat;
+	public final fun getPixels ()[B
+	public final fun getRowStride ()I
+	public final fun getSize ()Lorg/graphiks/kodec/ImageSize;
+	public final fun toImage ()Lorg/graphiks/kodec/Image;
+}
+
+public final class org/graphiks/kodec/ImageDecodeSession : java/lang/AutoCloseable {
+	public fun close ()V
+	public final fun getFrames ()Ljava/util/List;
+	public final fun getInfo ()Lorg/graphiks/kodec/ImageInfo;
+	public final fun getRepetitionCount ()I
+	public final fun outputSize (I)Lorg/graphiks/kodec/ImageSize;
+	public static synthetic fun outputSize$default (Lorg/graphiks/kodec/ImageDecodeSession;IILjava/lang/Object;)Lorg/graphiks/kodec/ImageSize;
+	public final fun read (Lorg/graphiks/kodec/ImageBuffer;I)Lorg/graphiks/kodec/ReadResult;
+	public static synthetic fun read$default (Lorg/graphiks/kodec/ImageDecodeSession;Lorg/graphiks/kodec/ImageBuffer;IILjava/lang/Object;)Lorg/graphiks/kodec/ReadResult;
+	public final fun readFrame (I)Lorg/graphiks/kodec/Image;
+	public static synthetic fun readFrame$default (Lorg/graphiks/kodec/ImageDecodeSession;IILjava/lang/Object;)Lorg/graphiks/kodec/Image;
+}
+
+public final class org/graphiks/kodec/ImageDecoder {
+	public static final field INSTANCE Lorg/graphiks/kodec/ImageDecoder;
+	public final fun decode (Lkotlinx/io/RawSource;Lorg/graphiks/kodec/DecodeOptions;)Lorg/graphiks/kodec/Image;
+	public final fun decode ([BLorg/graphiks/kodec/DecodeOptions;)Lorg/graphiks/kodec/Image;
+	public static synthetic fun decode$default (Lorg/graphiks/kodec/ImageDecoder;Lkotlinx/io/RawSource;Lorg/graphiks/kodec/DecodeOptions;ILjava/lang/Object;)Lorg/graphiks/kodec/Image;
+	public static synthetic fun decode$default (Lorg/graphiks/kodec/ImageDecoder;[BLorg/graphiks/kodec/DecodeOptions;ILjava/lang/Object;)Lorg/graphiks/kodec/Image;
+	public final fun open (Lkotlinx/io/RawSource;Lorg/graphiks/kodec/DecodeOptions;)Lorg/graphiks/kodec/ImageDecodeSession;
+	public static synthetic fun open$default (Lorg/graphiks/kodec/ImageDecoder;Lkotlinx/io/RawSource;Lorg/graphiks/kodec/DecodeOptions;ILjava/lang/Object;)Lorg/graphiks/kodec/ImageDecodeSession;
+	public final fun probe (Lkotlinx/io/RawSource;)Lorg/graphiks/kodec/ImageInfo;
+}
+
+public final class org/graphiks/kodec/ImageDecodingException : org/graphiks/kodec/KodecException {
+	public fun <init> (Lorg/graphiks/kodec/DecodeError;Ljava/lang/String;Ljava/lang/Throwable;)V
+	public synthetic fun <init> (Lorg/graphiks/kodec/DecodeError;Ljava/lang/String;Ljava/lang/Throwable;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getReason ()Lorg/graphiks/kodec/DecodeError;
+}
+
+public final class org/graphiks/kodec/ImageFormat : java/lang/Enum {
+	public static final field BMP Lorg/graphiks/kodec/ImageFormat;
+	public static final field Companion Lorg/graphiks/kodec/ImageFormat$Companion;
+	public static final field GIF Lorg/graphiks/kodec/ImageFormat;
+	public static final field ICO Lorg/graphiks/kodec/ImageFormat;
+	public static final field JPEG Lorg/graphiks/kodec/ImageFormat;
+	public static final field PNG Lorg/graphiks/kodec/ImageFormat;
+	public static final field WBMP Lorg/graphiks/kodec/ImageFormat;
+	public static final field WEBP Lorg/graphiks/kodec/ImageFormat;
+	public final fun getCanDecode ()Z
+	public final fun getCanEncode ()Z
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getMimeType ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/ImageFormat;
+	public static fun values ()[Lorg/graphiks/kodec/ImageFormat;
+}
+
+public final class org/graphiks/kodec/ImageFormat$Companion {
+	public final fun fromMimeType (Ljava/lang/String;)Lorg/graphiks/kodec/ImageFormat;
+}
+
+public final class org/graphiks/kodec/ImageInfo {
+	public final fun getAlphaMode ()Lorg/graphiks/kodec/AlphaMode;
+	public final fun getColorProfile ()Lorg/graphiks/kodec/ColorProfile;
+	public final fun getFormat ()Lorg/graphiks/kodec/ImageFormat;
+	public final fun getFrameCount ()I
+	public final fun getOrientation ()Lorg/graphiks/kodec/ExifOrientation;
+	public final fun getSize ()Lorg/graphiks/kodec/ImageSize;
+	public final fun isAnimated ()Z
+}
+
+public final class org/graphiks/kodec/ImageSize {
+	public fun <init> (II)V
+	public final fun component1 ()I
+	public final fun component2 ()I
+	public final fun copy (II)Lorg/graphiks/kodec/ImageSize;
+	public static synthetic fun copy$default (Lorg/graphiks/kodec/ImageSize;IIILjava/lang/Object;)Lorg/graphiks/kodec/ImageSize;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHeight ()I
+	public final fun getWidth ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class org/graphiks/kodec/IncompletePolicy : java/lang/Enum {
+	public static final field ACCEPT_PARTIAL Lorg/graphiks/kodec/IncompletePolicy;
+	public static final field FAIL Lorg/graphiks/kodec/IncompletePolicy;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/IncompletePolicy;
+	public static fun values ()[Lorg/graphiks/kodec/IncompletePolicy;
+}
+
+public final class org/graphiks/kodec/IntRect {
+	public fun <init> (IIII)V
+	public final fun component1 ()I
+	public final fun component2 ()I
+	public final fun component3 ()I
+	public final fun component4 ()I
+	public final fun copy (IIII)Lorg/graphiks/kodec/IntRect;
+	public static synthetic fun copy$default (Lorg/graphiks/kodec/IntRect;IIIIILjava/lang/Object;)Lorg/graphiks/kodec/IntRect;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBottom ()I
+	public final fun getHeight ()I
+	public final fun getLeft ()I
+	public final fun getRight ()I
+	public final fun getTop ()I
+	public final fun getWidth ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public class org/graphiks/kodec/KodecException : java/lang/RuntimeException {
+	public fun <init> (Ljava/lang/String;Ljava/lang/Throwable;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/Throwable;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+}
+
+public final class org/graphiks/kodec/OrientationPolicy : java/lang/Enum {
+	public static final field HONOR Lorg/graphiks/kodec/OrientationPolicy;
+	public static final field RAW Lorg/graphiks/kodec/OrientationPolicy;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/OrientationPolicy;
+	public static fun values ()[Lorg/graphiks/kodec/OrientationPolicy;
+}
+
+public final class org/graphiks/kodec/PixelFormat : java/lang/Enum {
+	public static final field BGRA_8888 Lorg/graphiks/kodec/PixelFormat;
+	public static final field RGBA_8888 Lorg/graphiks/kodec/PixelFormat;
+	public final fun getBytesPerPixel ()I
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/PixelFormat;
+	public static fun values ()[Lorg/graphiks/kodec/PixelFormat;
+}
+
+public abstract interface class org/graphiks/kodec/ReadResult {
+}
+
+public final class org/graphiks/kodec/ReadResult$Complete : org/graphiks/kodec/ReadResult {
+	public static final field INSTANCE Lorg/graphiks/kodec/ReadResult$Complete;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class org/graphiks/kodec/ReadResult$Incomplete : org/graphiks/kodec/ReadResult {
+	public fun <init> (ILorg/graphiks/kodec/DecodeError;)V
+	public final fun component1 ()I
+	public final fun component2 ()Lorg/graphiks/kodec/DecodeError;
+	public final fun copy (ILorg/graphiks/kodec/DecodeError;)Lorg/graphiks/kodec/ReadResult$Incomplete;
+	public static synthetic fun copy$default (Lorg/graphiks/kodec/ReadResult$Incomplete;ILorg/graphiks/kodec/DecodeError;ILjava/lang/Object;)Lorg/graphiks/kodec/ReadResult$Incomplete;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDecodedRows ()I
+	public final fun getReason ()Lorg/graphiks/kodec/DecodeError;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class org/graphiks/kodec/ReadResult$Rows : org/graphiks/kodec/ReadResult {
+	public fun <init> (I)V
+	public final fun component1 ()I
+	public final fun copy (I)Lorg/graphiks/kodec/ReadResult$Rows;
+	public static synthetic fun copy$default (Lorg/graphiks/kodec/ReadResult$Rows;IILjava/lang/Object;)Lorg/graphiks/kodec/ReadResult$Rows;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCount ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class org/graphiks/kodec/internal/jvm/generated/Kodec_hKt {
 	public static final fun kdc_decoder_configure (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final fun kdc_decoder_eof (Ljava/lang/foreign/MemorySegment;)V

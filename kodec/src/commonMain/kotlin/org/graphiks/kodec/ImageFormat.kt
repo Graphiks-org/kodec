@@ -1,0 +1,41 @@
+package org.graphiks.kodec
+
+/**
+ * The format of an encoded image stream, identified by its IANA media type.
+ *
+ * Capability table (what kodec supports today):
+ * - [PNG], [JPEG] and [WEBP] decode natively.
+ * - [GIF], [BMP], [ICO] and [WBMP] are not decodable yet.
+ * - Encoding is not part of this API yet ([canEncode] is `false` for every
+ *   format).
+ */
+public enum class ImageFormat(
+    /** The IANA media type of the format. */
+    public val mimeType: String,
+) {
+    PNG("image/png"),
+    JPEG("image/jpeg"),
+    WEBP("image/webp"),
+    GIF("image/gif"),
+    BMP("image/bmp"),
+    ICO("image/x-icon"),
+    WBMP("image/vnd.wap.wbmp");
+
+    /** Whether kodec can decode this format. See the capability table above. */
+    public val canDecode: Boolean
+        get() = this == PNG || this == JPEG || this == WEBP
+
+    /** Whether kodec can encode this format. See the capability table above. */
+    public val canEncode: Boolean
+        get() = false
+
+    public companion object {
+        private val byMimeType: Map<String, ImageFormat> = entries.associateBy { it.mimeType }
+
+        /**
+         * The format advertised by [mimeType], or `null` when no format uses it.
+         * The match is exact (case-sensitive); MIME types are compared as written.
+         */
+        public fun fromMimeType(mimeType: String): ImageFormat? = byMimeType[mimeType]
+    }
+}
