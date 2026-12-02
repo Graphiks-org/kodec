@@ -317,7 +317,7 @@ internal class JvmDecodeDriver internal constructor(
     private val session: KodecSession,
     private val source: RawSource,
     private val options: DecodeOptions,
-    /** `true` when the source drained and EOF was signalled at open (WebP). */
+    /** `true` when the source was NOT drained at open (JPEG/PNG): the driver keeps the source and feeds reads lazily. `false` (WebP): the whole input and the EOF were in at open. */
     private val streaming: Boolean,
     private var chunk: ByteArray,
     private var scratch: Buffer,
@@ -391,6 +391,11 @@ internal class JvmDecodeDriver internal constructor(
                                 swapRange(buffer, before, delivered)
                                 return ImageDecodeSession.DriverOutcome.Rows(n)
                             }
+                            Status.IncompleteInput, Status.ErrorInInput, Status.InvalidInput ->
+                                // The whole-input regime settles on this very
+                                // read (the input and the EOF were already in
+                                // at open): handle it like any settled verdict.
+                                return settled(buffer, before, total, pre.status, pre.value ?: 0)
                             else -> session.eof()
                         }
                         continue
@@ -412,24 +417,8 @@ internal class JvmDecodeDriver internal constructor(
                     delivered = 0
                     return ImageDecodeSession.DriverOutcome.Complete
                 }
-                Status.IncompleteInput -> {
-                    // The settled verdict: the native zero-fills the whole
-                    // remainder (its delivers_settled take = remaining), so
-                    // the PLACEMENT advances by the full remainder while
-                    // decodedRows keeps the engine's pre-EOF truth.
-                    swapRange(buffer, before, total)
-                    val decoded = decodedRows
-                    delivered = 0
-                    decodedRows = 0
-                    return ImageDecodeSession.DriverOutcome.Partial(decoded, DecodeError.TRUNCATED)
-                }
-                Status.ErrorInInput, Status.InvalidInput -> {
-                    swapRange(buffer, before, total)
-                    val decoded = decodedRows
-                    delivered = 0
-                    decodedRows = 0
-                    return ImageDecodeSession.DriverOutcome.Partial(decoded, DecodeError.CORRUPT)
-                }
+                Status.IncompleteInput, Status.ErrorInInput, Status.InvalidInput ->
+                    return settled(buffer, before, total, read.status, read.value ?: 0)
                 Status.Unsupported -> throw ImageDecodingException(
                     DecodeError.UNSUPPORTED_FEATURE,
                     "the image uses a feature kodec does not support (for example CMYK)",
@@ -453,6 +442,46 @@ internal class JvmDecodeDriver internal constructor(
                 else -> throw IllegalStateException("unexpected session status during read: ${read.status}")
             }
         }
+    }
+
+    /**
+     * The settled end of a frame (`IncompleteInput` = truncated,
+     * `ErrorInInput`/`InvalidInput` = corrupt).
+     *
+     * The DECODED count: in the streaming regime (JPEG/PNG) it is the
+     * counter the pre-EOF read built — the settled `*rows` there is the
+     * zero-filled remainder, not the decoded count. In the whole-input
+     * regime (WebP, EOF signalled at open) the settled read is the engine's
+     * single verdict and its `*rows` IS the count of rows actually written
+     * (kdc_api's `region_delivered`); `decodedRows` is taken along in case
+     * rows were delivered before the verdict. §6.6 #1: the semantics are
+     * the rows actually written, so a WebP cut past its last row reports
+     * the full height.
+     *
+     * The staging swap: PNG/JPEG zero-fill the whole remainder, so it
+     * covers [before, total) — for the streaming regimes AND for a settled
+     * truncation in whole-input (the native zero-fills the whole frame
+     * there). A whole-input WebP bitstream error writes ONLY its completed
+     * rows (`complete_buffer` false): the swap bounds to the written rows,
+     * keeping the caller's untouched tail intact.
+     */
+    private fun settled(
+        buffer: ImageBuffer,
+        before: Int,
+        total: Int,
+        status: Status,
+        rows: Int,
+    ): ImageDecodeSession.DriverOutcome {
+        val truncated = status == Status.IncompleteInput
+        if (streaming || truncated) swapRange(buffer, before, total) else swapRange(buffer, before, before + rows)
+        val decoded = if (streaming) decodedRows else maxOf(decodedRows, rows)
+        delivered = 0
+        decodedRows = 0
+        return ImageDecodeSession.DriverOutcome.Partial(
+            // Defensive clamp: never report a negative or absurd row count.
+            decoded.coerceIn(0, total),
+            if (truncated) DecodeError.TRUNCATED else DecodeError.CORRUPT,
+        )
     }
 
     override fun close() {

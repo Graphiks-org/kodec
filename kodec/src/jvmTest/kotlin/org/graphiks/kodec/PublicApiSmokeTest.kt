@@ -353,6 +353,84 @@ class PublicApiSmokeTest {
                 }
             }
         }
+        // Truncated WEBP (the whole-input regime: EOF in at open): the
+        // settled read is the engine's single verdict and its native *rows
+        // IS the decoded count (kdc_api's region_delivered) — §6.6 #1, the
+        // rows actually written. Whole-source and throttled alike.
+        val webp = mapOf(
+            "webp-task7/tall0-cut-1006.webp" to 31,
+            "webp-task7/tall0-cut-1023.webp" to 31,
+            "webp-task7/tall0-cut-1346.webp" to 47,
+            "webp-task7/tall0-cut-666.webp" to 15,
+            "webp-task7/tall1-cut-207.webp" to 48,
+        )
+        for ((relative, truth) in webp) {
+            val bytes = fixtureBytes(relative)
+            for (throttled in listOf(true, false)) {
+                val source = if (throttled) CountingSource(bytes, 7) else Buffer().apply { write(bytes, 0, bytes.size) }
+                val session = ImageDecoder.open(
+                    source,
+                    DecodeOptions(incomplete = IncompletePolicy.ACCEPT_PARTIAL),
+                )
+                try {
+                    val out = session.outputSize(0)
+                    val buffer = ImageBuffer(out)
+                    var settled: ReadResult.Incomplete? = null
+                    while (settled == null) {
+                        when (val result = session.read(buffer, 0)) {
+                            is ReadResult.Rows -> {}
+                            ReadResult.Complete -> fail("$relative@$throttled must NOT complete (corpus: IncompleteInput)")
+                            is ReadResult.Incomplete -> settled = result
+                        }
+                    }
+                    assertEquals(truth, settled.decodedRows, "$relative@$throttled decodedRows")
+                    assertTrue(settled.decodedRows < out.height, "$relative@$throttled: below the height")
+                } finally {
+                    session.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun corruptWebpBgraLeavesTheCallerFillIntact() {
+        // A WebP bitstream error writes ONLY its completed rows: the
+        // caller's undelivered tail must stay EXACTLY as the caller left it
+        // — in BGRA too (the staging swap bounds to the written rows; the
+        // swapped-in-place fill would read [3,2,1,4]).
+        val fixtures = listOf(
+            "images/webp.truncated.webp",
+            "webp-task7/mode1-cut-32.webp",
+        )
+        for (relative in fixtures) {
+            val bytes = fixtureBytes(relative)
+            for (pixelFormat in listOf(PixelFormat.RGBA_8888, PixelFormat.BGRA_8888)) {
+                val session = ImageDecoder.open(
+                    Buffer().apply { write(bytes, 0, bytes.size) },
+                    DecodeOptions(incomplete = IncompletePolicy.ACCEPT_PARTIAL, pixelFormat = pixelFormat),
+                )
+                try {
+                    val out = session.outputSize(0)
+                    val buffer = ImageBuffer(out, pixelFormat)
+                    val pattern = byteArrayOf(1, 2, 3, 4)
+                    for (i in buffer.pixels.indices) buffer.pixels[i] = pattern[i % 4]
+                    val result = session.read(buffer, 0)
+                    assertTrue(result is ReadResult.Incomplete, "$relative@$pixelFormat: $result")
+                    val decoded = result.decodedRows
+                    for (row in decoded until out.height) {
+                        for (col in 0 until out.width) {
+                            val i = (row * out.width + col) * 4
+                            assertEquals(pattern[0], buffer.pixels[i], "$relative@$pixelFormat row $row: R intact")
+                            assertEquals(pattern[1], buffer.pixels[i + 1], "$relative@$pixelFormat row $row: G intact")
+                            assertEquals(pattern[2], buffer.pixels[i + 2], "$relative@$pixelFormat row $row: B intact")
+                            assertEquals(pattern[3], buffer.pixels[i + 3], "$relative@$pixelFormat row $row: A intact")
+                        }
+                    }
+                } finally {
+                    session.close()
+                }
+            }
+        }
     }
 
     @Test
@@ -446,12 +524,26 @@ class PublicApiSmokeTest {
 
     @Test
     fun probeOfAHugeDeclaredHeaderStaysCheap() {
-        // A 16384x16384 header (46 bytes of PNG): the probe must stay at the
-        // headers — no pixel canvas may arm. The structural bound is the
-        // consumption (exactly the 46 header bytes); the 200 ms wall-clock
-        // bound pins the canvas: an armed canvas measured 1.1-1.4 s, the
-        // unarmed probe measures 0-3 ms.
+        // A 16384x16384 header: the probe must stay at the headers — no
+        // pixel canvas may arm.
         val header = buildPngHeader(16384, 16384)
+        // Warm the native library out of the timing bound (the first call
+        // otherwise pays System.load).
+        ImageDecoder.probe(Buffer().apply {
+            val (tiny, _) = corpusImage("png")
+            write(tiny, 0, tiny.size)
+        })
+        // STRUCTURAL, and discriminating: a padded stream must leave the
+        // padding unread. The old canvas-arming bug drained the source (all
+        // 262 190 bytes); a D6 probe consumes exactly the first chunk.
+        val padding = ByteArray(256 * 1024)
+        val padded = CountingSource(header + padding, maxChunk = 100)
+        val paddedInfo = ImageDecoder.probe(padded)
+        assertEquals(ImageFormat.PNG, paddedInfo.format)
+        assertEquals(16384, paddedInfo.size.width)
+        assertEquals(100, padded.consumed, "the probe must not read past the first chunk")
+        // The 46-byte bare header: consumed bound + the warmed wall clock
+        // (an armed canvas measured 1.1-1.4 s, the unarmed probe 0-3 ms).
         val source = CountingSource(header, maxChunk = 100)
         val started = System.currentTimeMillis()
         val info = ImageDecoder.probe(source)
