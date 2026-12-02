@@ -104,6 +104,139 @@ std::string iccp_name(const std::vector<uint8_t>& png) {
 
 } // namespace
 
+static Pixels gradient_px(int width, int height, size_t stride) {
+    Pixels p;
+    p.width = width;
+    p.height = height;
+    p.stride = stride;
+    p.bytes.assign(stride * size_t(height), 0);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const size_t o = size_t(y) * stride + size_t(x) * 4;
+            p.bytes[o + 0] = uint8_t((x * 17 + y * 3) & 0xFF);
+            p.bytes[o + 1] = uint8_t((x * 5 + y * 29) & 0xFF);
+            p.bytes[o + 2] = uint8_t((x * 11 + y * 7) & 0xFF);
+            p.bytes[o + 3] = uint8_t(x == 0 && y == 0 ? 128 : 255);
+        }
+    }
+    return p;
+}
+
+/* B1: the error paths do not abort — the SIGABRT probe of the review (2 of 4
+ * rows then finish) now returns a truthful KDC_INVALID_ARGUMENT, and every
+ * other rejected call answers its status. */
+static void error_paths_and_row_accounting() {
+    const auto opts = png_options(6, 6);
+    const Pixels px = gradient_px(4, 4, 16);
+    uint8_t scratch[16];
+    size_t written = 0;
+
+    kdc_encoder* e = kdc_encoder_new(KDC_FORMAT_PNG, 4, 4, 1, nullptr, 0, opts.data(), 2);
+    CHECK(e != nullptr);
+    CHECK(kdc_encoder_write(e, px.bytes.data(), 2 * 16, 16, 2) == KDC_INFO_READY); // 2 of 4 rows
+    CHECK(kdc_encoder_finish(e) == KDC_INVALID_ARGUMENT); // short of height: nothing written
+    CHECK(kdc_encoder_read(e, scratch, sizeof scratch, &written) == KDC_INFO_READY); // the shortfall refusal writes nothing; the produced bytes remain pullable
+    kdc_encoder_free(e);
+
+    // B4: rows past the declared height are refused (nothing read).
+    kdc_encoder* over = kdc_encoder_new(KDC_FORMAT_PNG, 4, 4, 1, nullptr, 0, opts.data(), 2);
+    CHECK(over != nullptr);
+    CHECK(kdc_encoder_write(over, px.bytes.data(), 4 * 16, 16, 4) == KDC_INFO_READY);
+    CHECK(kdc_encoder_write(over, px.bytes.data(), 16, 16, 1) == KDC_INVALID_ARGUMENT); // 4+1 > 4
+    CHECK(kdc_encoder_finish(over) == KDC_FRAME_DONE); // the 4 accounted rows still complete
+    kdc_encoder_free(over);
+
+    // The error-path coverage B1 unlocks: read before write, finish without
+    // rows, capacity 0, negative options — none aborts.
+    kdc_encoder* fresh = kdc_encoder_new(KDC_FORMAT_PNG, 4, 4, 1, nullptr, 0, opts.data(), 2);
+    CHECK(fresh != nullptr);
+    CHECK(kdc_encoder_read(fresh, scratch, sizeof scratch, &written) == KDC_NEED_INPUT);
+    CHECK(kdc_encoder_finish(fresh) == KDC_INVALID_ARGUMENT);
+    CHECK(kdc_encoder_read(fresh, scratch, 0, &written) == KDC_INVALID_ARGUMENT);
+    kdc_encoder_free(fresh);
+    const auto negative = png_options(-1, 5);
+    kdc_encoder* neg = kdc_encoder_new(KDC_FORMAT_PNG, 4, 4, 1, nullptr, 0, negative.data(), 2);
+    CHECK(neg != nullptr);
+    CHECK(kdc_encoder_finish(neg) == KDC_INVALID_OPTIONS);
+    kdc_encoder_free(neg);
+}
+
+/* M4: the RGB (has_alpha = 0) path — the pushed alpha byte is dropped — and
+ * the iCCP payload round trip (the embedded deflate stream inflates to the
+ * exact caller bytes). */
+static void rgb_path_and_iccp_payload() {
+    const Pixels px = gradient_px(5, 3, 5 * 4 + 4); // a padded stride on the RGB path too
+    const auto opts = png_options(4, 4);
+    kdc_encoder* rgb = kdc_encoder_new(KDC_FORMAT_PNG, 5, 3, 0, nullptr, 0, opts.data(), 2);
+    CHECK(rgb != nullptr);
+    CHECK(kdc_encoder_write(rgb, px.bytes.data(), px.bytes.size(), px.stride, px.height) == KDC_INFO_READY);
+    CHECK(kdc_encoder_finish(rgb) == KDC_FRAME_DONE);
+    kdc_status last = KDC_NEED_INPUT;
+    const std::vector<uint8_t> encoded = drain(rgb, 4096, &last);
+    CHECK(last == KDC_FRAME_DONE);
+    // The IHDR colour type is 2 (RGB): byte 25 is the IHDR colour-type field.
+    CHECK(encoded[25] == 2);
+    kdc_encoder_free(rgb);
+
+    std::vector<uint8_t> icc(5000);
+    for (size_t i = 0; i < icc.size(); ++i) icc[i] = uint8_t((i * 31 + 7) & 0xFF);
+    const uint8_t rgba4[4 * 4 * 4] = {};
+    kdc_encoder* icc_e = kdc_encoder_new(KDC_FORMAT_PNG, 4, 4, 1, icc.data(), icc.size(), png_options(6, 0).data(), 2);
+    CHECK(icc_e != nullptr);
+    CHECK(kdc_encoder_write(icc_e, rgba4, sizeof rgba4, 16, 4) == KDC_INFO_READY);
+    CHECK(kdc_encoder_finish(icc_e) == KDC_FRAME_DONE);
+    kdc_status icc_last = KDC_NEED_INPUT;
+    const std::vector<uint8_t> icc_png = drain(icc_e, 4096, &icc_last);
+    // The iCCP chunk is present under kodec's own name.
+    size_t i = 8;
+    bool found = false;
+    while (i + 8 <= icc_png.size()) {
+        const uint32_t length = (uint32_t(icc_png[i]) << 24) | (uint32_t(icc_png[i + 1]) << 16) |
+                                (uint32_t(icc_png[i + 2]) << 8) | uint32_t(icc_png[i + 3]);
+        if (icc_png[i + 4] == 'i' && icc_png[i + 5] == 'C' && icc_png[i + 6] == 'C' && icc_png[i + 7] == 'P') {
+            found = true;
+            break;
+        }
+        i += 12 + length;
+    }
+    CHECK(found);
+    // The payload round trip through the real consumer: kodec's decoder
+    // inflates the iCCP bytes — they must equal the caller's, exactly.
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    CHECK(kdc_decoder_push(d, icc_png.data(), icc_png.size()) == KDC_NEED_INPUT);
+    kdc_decoder_eof(d);
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    const kdc_output whole{};
+    CHECK(kdc_decoder_configure(d, &whole) == KDC_INFO_READY);
+    std::vector<uint8_t> profile(64 * 1024);
+    size_t written = 0;
+    const kdc_status ps = kdc_decoder_profile(d, profile.data(), profile.size(), &written);
+    CHECK(ps == KDC_INFO_READY);
+    profile.resize(written);
+    CHECK(profile == icc);
+    kdc_encoder_free(icc_e);
+}
+
+/* M2/M4: the options-matrix sanity — the compression levels order the sizes. */
+static void options_matrix_sanity() {
+    const Pixels px = gradient_px(17, 9, 17 * 4);
+    size_t level0 = 0, level9 = 0;
+    for (const int32_t level : {0, 9}) {
+        kdc_encoder* e = kdc_encoder_new(KDC_FORMAT_PNG, 17, 9, 1, nullptr, 0, png_options(level, 0).data(), 2);
+        CHECK(e != nullptr);
+        CHECK(kdc_encoder_write(e, px.bytes.data(), px.bytes.size(), px.stride, px.height) == KDC_INFO_READY);
+        CHECK(kdc_encoder_finish(e) == KDC_FRAME_DONE);
+        kdc_status last = KDC_NEED_INPUT;
+        const std::vector<uint8_t> bytes = drain(e, 4096, &last);
+        CHECK(last == KDC_FRAME_DONE);
+        if (level == 0) level0 = bytes.size(); else level9 = bytes.size();
+        kdc_encoder_free(e);
+    }
+    CHECK(level0 >= level9);
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: kodec_encoder_test <test-data>\n");
@@ -404,6 +537,10 @@ int main(int argc, char** argv) {
         }
         CHECK(roundTripped);
     }
+
+    error_paths_and_row_accounting();
+    rgb_path_and_iccp_payload();
+    options_matrix_sanity();
 
     if (failures) {
         std::fprintf(stderr, "%d encoder test failure(s)\n", failures);

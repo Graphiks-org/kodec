@@ -221,7 +221,7 @@ KODEC_API kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t
 KODEC_API kdc_status kdc_decoder_read_planes(kdc_decoder* decoder, uint8_t* y, size_t size_y,
                                              uint8_t* u, size_t size_u, uint8_t* v, size_t size_v);
 
-/* ─── Encoder session ────────────────────────────────────────────────────────
+/* Encoder session
  *
  * The encoder mirrors the decoder session: the caller PUSHES whole RGBA rows
  * (kdc_encoder_write) and PULLS the encoded bytes as the codec produces them
@@ -263,31 +263,37 @@ KODEC_API kdc_status kdc_decoder_read_planes(kdc_decoder* decoder, uint8_t* y, s
  *                          library default).
  *       filter:            0 none, 1 sub, 2 up, 3 avg, 4 paeth, 5 all
  *                          (adaptive per-row selection), 6 the library's
- *                          default heuristic.
+ *                          default heuristic (byte-identical to 5 for 8-bit
+ *                          RGB/A today — kept for wire stability).
  *     The JPEG and WebP layouts are defined when their encoders land (their
  *     own tasks document the index layout in this comment and in the tests).
  *
  * kdc_encoder_write(encoder, rgba, size, stride, rows): pushes [rows] whole
  * rows of RGBA pixels. Row r starts at rgba + r*stride and needs width*4
  * bytes; size must be at least (rows-1)*stride + width*4 and stride at least
- * width*4 — anything less is KDC_INVALID_ARGUMENT, nothing is read. rows
- * after finish is KDC_INVALID_ARGUMENT. Returns KDC_INFO_READY when the rows
- * are accepted (the encoded bytes they produced are pullable through
- * kdc_encoder_read).
+ * width*4 — anything less is KDC_INVALID_ARGUMENT, nothing is read. The rows
+ * must stay within the declared height: a write reaching past height is
+ * KDC_INVALID_ARGUMENT (nothing is read), and rows after finish is
+ * KDC_INVALID_ARGUMENT. Returns KDC_INFO_READY when the rows are accepted
+ * (the encoded bytes they produced are pullable through kdc_encoder_read).
  *
  * kdc_encoder_read(encoder, dst, capacity, written): pulls at most [capacity]
- * encoded bytes into [dst]; *written receives their number. KDC_INFO_READY
- * when at least one byte was pulled (more may follow); KDC_NEED_INPUT when
- * nothing is buffered and the stream is not finished (push more rows);
- * KDC_FRAME_DONE once the stream is finished and fully drained — that status
- * repeats on later reads. Successive pulls concatenate to the exact encoded
- * stream.
+ * encoded bytes into [dst]; *written receives their number. A zero capacity,
+ * a NULL dst or a NULL written is KDC_INVALID_ARGUMENT. KDC_INFO_READY when
+ * at least one byte was pulled (more may follow); KDC_NEED_INPUT when nothing
+ * is buffered and the stream is not finished (push more rows); KDC_FRAME_DONE
+ * once the stream is finished and fully drained — that status repeats on
+ * later reads. Successive pulls concatenate to the exact encoded stream. The
+ * pull buffer holds the whole stream until the session dies (append-only; it
+ * is not compacted by reads).
  *
  * kdc_encoder_finish(encoder): completes the stream (the PNG IEND and the
- * final IDAT flush). Returns KDC_FRAME_DONE when the stream is complete (the
- * remaining buffered bytes stay pullable through kdc_encoder_read); writing
- * rows of a finished session is KDC_INVALID_ARGUMENT. Finishing a session
- * that never received rows is KDC_INVALID_ARGUMENT.
+ * final IDAT flush). The stream is complete only at the declared height: a
+ * finish short of height is KDC_INVALID_ARGUMENT (nothing is written). A
+ * finished session answers KDC_FRAME_DONE (the remaining buffered bytes stay
+ * pullable through kdc_encoder_read); writing rows of a finished session is
+ * KDC_INVALID_ARGUMENT. Finishing a session that never received rows is
+ * KDC_INVALID_ARGUMENT. The sRGB intent, when requested, is perceptual.
  *
  * kdc_encoder_free(encoder): releases everything; NULL is allowed and
  * ignored; every session must be freed exactly once. */

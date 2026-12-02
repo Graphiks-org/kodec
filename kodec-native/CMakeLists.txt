@@ -85,7 +85,7 @@ set(KODEC_SESSION_SOURCES
 add_library(kodec SHARED ${KODEC_SESSION_SOURCES})
 target_include_directories(kodec PUBLIC include)
 target_link_libraries(kodec PRIVATE kodec_backend)
-# Export allowlist: only the twelve kodec entry points leave the binary. Upstream
+# Export allowlist: only the seventeen kodec entry points leave the binary. Upstream
 # libpng/libjpeg/libwebp/zlib symbols stay hidden so they cannot interpose
 # when the library is loaded next to Skia's own codec builds (binding use).
 set(KODEC_EXPORTS "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols.txt")

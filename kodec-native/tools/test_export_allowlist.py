@@ -1,4 +1,7 @@
-"""Verifies that the final binary dynamically exports only the twelve kodec entries.
+"""Verifies that the final binary dynamically exports exactly the kodec
+entries of config/exported_symbols.txt — the file is the source of truth
+(what CMake feeds the linker's export list), and this verifier holds the
+built binary to it.
 
 Required before binding integration: the upstream libpng/libjpeg/
 libwebp/zlib symbols must not appear in the dynamic export trie
@@ -14,20 +17,18 @@ from pathlib import Path
 
 MODULE = Path(__file__).resolve().parents[1]
 EXPORTS = MODULE / "config/exported_symbols.txt"
-EXPECTED = {
-    "_kdc_decoder_new",
-    "_kdc_decoder_free",
-    "_kdc_decoder_push",
-    "_kdc_decoder_eof",
-    "_kdc_decoder_info",
-    "_kdc_decoder_profile",
-    "_kdc_decoder_frame",
-    "_kdc_decoder_planes",
-    "_kdc_decoder_configure",
-    "_kdc_decoder_output_size",
-    "_kdc_decoder_read",
-    "_kdc_decoder_read_planes",
-}
+HEADER = MODULE / "include/kodec.h"
+
+
+def declared_symbols():
+    """The KODEC_API entry points the frozen header declares — the contract the
+    allowlist must track (never a hand-copied copy). The names carry the
+    Mach-O leading underscore (the config file's and the export trie's
+    convention; the CI runner is macOS)."""
+    import re
+    text = HEADER.read_text()
+    return {"_" + name for name in
+            re.findall(r"KODEC_API\s+[\w\s\*]+?\b(kdc_\w+)\s*\(", text)}
 
 
 def dylib_path():
@@ -101,10 +102,13 @@ def linux_exported_symbols(path):
 
 
 class ExportAllowlistTest(unittest.TestCase):
-    def test_allowlist_file_lists_exactly_the_kodec_entry_points(self):
+    def test_allowlist_file_tracks_the_header_contract(self):
+        # The config is the allowlist CMake feeds the linker; it must carry
+        # exactly the KODEC_API entry points the frozen header declares — a
+        # header amendment without the allowlist (or vice versa) fails here.
         listed = {line.strip() for line in EXPORTS.read_text().splitlines()
                   if line.strip() and not line.startswith("#")}
-        self.assertEqual(EXPECTED, listed)
+        self.assertEqual(declared_symbols(), listed)
 
     def test_built_binary_exports_only_kodec_entry_points(self):
         path = dylib_path()
@@ -113,7 +117,7 @@ class ExportAllowlistTest(unittest.TestCase):
                       "broken build must not hide behind a SKIP")
         exported = macos_exported_symbols(path) if path.suffix == ".dylib" \
             else linux_exported_symbols(path)
-        self.assertEqual(EXPECTED, exported)
+        self.assertEqual(declared_symbols(), exported)
 
     def test_no_upstream_codec_symbols_in_export_trie(self):
         path = dylib_path()
