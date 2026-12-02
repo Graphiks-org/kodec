@@ -68,8 +68,11 @@ class YuvPlanesTest {
                 assertEquals(rowBytesY, planes.strideY, "$id: the Y stride")
                 assertEquals(rowBytesU, planes.strideU, "$id: the U stride")
                 assertEquals(rowBytesV, planes.strideV, "$id: the V stride")
-                // The plane geometry matches the capture's chroma layout and kodec.h's
-                // size rule: the last delivered line needs only the line width.
+                // The plane geometry matches the capture's chroma layout; the arrays
+                // are rows × stride (F1: the native IDCT slop writes to the full
+                // stride even on the last row). The capture inputs are multiples of
+                // 8, so rows × stride == the tight minimum and the whole array is
+                // meaningful data.
                 assertEquals(sha256(planes.y), shaY, "$id: the Y plane bytes")
                 assertEquals(sha256(planes.u), shaU, "$id: the U plane bytes")
                 assertEquals(sha256(planes.v), shaV, "$id: the V plane bytes")
@@ -77,11 +80,10 @@ class YuvPlanesTest {
                 assertContentEquals(bytes("capture-2026-11/planes/$id.y"), planes.y, "$id: Y vs the oracle file")
                 assertContentEquals(bytes("capture-2026-11/planes/$id.u"), planes.u, "$id: U vs the oracle file")
                 assertContentEquals(bytes("capture-2026-11/planes/$id.v"), planes.v, "$id: V vs the oracle file")
-                val w = session.info.size.width
                 val h = session.info.size.height
-                assertEquals((h - 1) * planes.strideY + w, planes.y.size, "$id: the Y plane size")
-                assertEquals((chromaH - 1) * planes.strideU + chromaW, planes.u.size, "$id: the U plane size")
-                assertEquals((chromaH - 1) * planes.strideV + chromaW, planes.v.size, "$id: the V plane size")
+                assertEquals(h * planes.strideY, planes.y.size, "$id: the Y plane size")
+                assertEquals(chromaH * planes.strideU, planes.u.size, "$id: the U plane size")
+                assertEquals(chromaH * planes.strideV, planes.v.size, "$id: the V plane size")
             }
         }
     }
@@ -113,7 +115,7 @@ class YuvPlanesTest {
                 assertEquals(sub, planes.subsampling, "$name: the subsampling detection")
                 assertTrue(planes.strideY >= w, "$name: the Y stride covers the width")
                 assertTrue(planes.strideU >= 1 && planes.strideV >= 1, "$name: the chroma strides are positive")
-                assertEquals((h - 1) * planes.strideY + w, planes.y.size, "$name: the Y plane size")
+                assertEquals(h * planes.strideY, planes.y.size, "$name: the Y plane size (rows × stride)")
                 // The chroma planes are subsampled: smaller than the luma plane
                 // for every subsampling but 444.
                 assertTrue(planes.u.size < planes.y.size, "$name: U is subsampled vs Y")
@@ -147,13 +149,13 @@ class YuvPlanesTest {
             val input = bytes("synthesized-yuv/$name")
             ImageDecoder.open(source(input)).use { session ->
                 val planes = assertNotNull(session.readRawPlanes(0), name)
-                val strideU = planes.strideU
-                val strideV = planes.strideV
-                // The sizing rule pins the chroma line width given the stride:
-                // sizeU = (ch−1)·strideU + cw  ⟹  cw = sizeU − (ch−1)·strideU.
-                assertEquals(cw, planes.u.size - (ch - 1) * strideU, "$name: the U line width")
-                assertEquals(cw, planes.v.size - (ch - 1) * strideV, "$name: the V line width")
-                assertTrue(strideU >= cw && strideV >= cw, "$name: the chroma strides cover the line width")
+                // F1: the arrays are rows × stride; the chroma strides are the
+                // MCU-aligned pitches of the line width (cw ≤ stride ≤ cw + 7),
+                // which pins the divisor-derived line width to within 8.
+                assertEquals(ch * planes.strideU, planes.u.size, "$name: the U plane is chromaHeight × strideU")
+                assertEquals(ch * planes.strideV, planes.v.size, "$name: the V plane is chromaHeight × strideV")
+                assertTrue(planes.strideU >= cw && planes.strideU <= cw + 7, "$name: the U stride window")
+                assertTrue(planes.strideV >= cw && planes.strideV <= cw + 7, "$name: the V stride window")
             }
         }
     }
@@ -282,5 +284,37 @@ class YuvPlanesTest {
         assertTrue(text.contains("org/graphiks/kodec/ChromaSubsampling"), "the enum in the dump")
         assertTrue(text.contains("org/graphiks/kodec/YuvPlanes"), "the plane type in the dump")
         assertTrue(text.contains("readRawPlanes"), "the session function in the dump")
+    }
+
+    @Test
+    fun nonMultipleOfEightPlanesAreStrideSizedAndStable() {
+        // F1: the native IDCTs the full 8-wide block of width_in_blocks on every
+        // produced row, the LAST valid row included — each written row occupies
+        // the whole stride, so the exact-minimum staging ((rows−1)·stride +
+        // lineWidth) was overwritten by up to 7 bytes past its end (reviewer
+        // probe: 33×17 → +7/+7/+7; 6×2 → 8 bytes into a 3-byte plane). The
+        // staging is rows × stride now: no crash, the arrays cover the stride,
+        // and the delivered bytes (meaningful prefix AND trailing IDCT slop) are
+        // deterministic across reads. The pad bytes are never asserted as data.
+        val w = 33; val h = 17
+        for (name in listOf("syn-422.jpg", "syn-440.jpg", "syn-411.jpg", "syn-410.jpg")) {
+            val input = bytes("synthesized-yuv/$name")
+            ImageDecoder.open(source(input)).use { session ->
+                val planes = assertNotNull(session.readRawPlanes(0), name)
+                assertEquals(h * planes.strideY, planes.y.size, "$name: Y rows × stride")
+                assertTrue(planes.strideY > w, "$name: the Y stride carries pad (33 not a multiple of 8)")
+                assertTrue(planes.u.size % planes.strideU == 0, "$name: U is whole rows")
+                assertTrue(planes.v.size % planes.strideV == 0, "$name: V is whole rows")
+            }
+            ImageDecoder.open(source(input)).use { again ->
+                val second = assertNotNull(again.readRawPlanes(0), "$name: the re-read")
+                ImageDecoder.open(source(input)).use { third ->
+                    val reference = assertNotNull(third.readRawPlanes(0), "$name: the reference read")
+                    assertTrue(second.y.contentEquals(reference.y), "$name: the Y bytes (prefix and pad) are deterministic")
+                    assertTrue(second.u.contentEquals(reference.u), "$name: the U bytes deterministic")
+                    assertTrue(second.v.contentEquals(reference.v), "$name: the V bytes deterministic")
+                }
+            }
+        }
     }
 }

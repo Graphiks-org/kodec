@@ -392,9 +392,9 @@ internal class JvmDecodeDriver internal constructor(
         val layout = session.planes()
         val planes = when (layout.status) {
             Status.Success -> requireNotNull(layout.value) { "the plane layout answered without a payload" }
-            Status.Unimplemented -> throw ImageDecodingException(
+            Status.Unimplemented, Status.Unsupported -> throw ImageDecodingException(
                 DecodeError.UNSUPPORTED_FEATURE,
-                "the JPEG has no raw YUV planes (grayscale, CMYK, an exotic sampling or a lossless JPEG)",
+                "the JPEG has no raw YUV planes (grayscale, CMYK, an exotic sampling, or possibly a lossless JPEG)",
                 null,
             )
             Status.NeedInput -> throw IllegalStateException("the raw planes need input after end of stream")
@@ -436,9 +436,17 @@ internal class JvmDecodeDriver internal constructor(
         // (kodec.h kdc_decoder_read_planes: the last delivered line needs only the
         // line width; the MCU surplus of the final block never lands in the caller's
         // plane — kodec-native jpeg_backend's scratch row).
-        val sizeY = (encoded.height - 1) * planes.strideY + encoded.width
-        val sizeU = (planes.chromaHeight - 1) * planes.strideU + planes.chromaWidth
-        val sizeV = (planes.chromaHeight - 1) * planes.strideV + planes.chromaWidth
+        // F1 (the review): the planes are staged rows × stride — the native's own
+        // minimum ((h−1)·stride + lineWidth) is UNSOUND: libjpeg IDCTs the full
+        // 8-wide block of width_in_blocks on EVERY produced row, the last valid one
+        // included, so each written row occupies the whole stride and the block
+        // padding right of the last line lands stride − lineWidth bytes past the
+        // minimum (jpeg_backend's scratch row only shields rows BELOW the image).
+        // The staged array covers rows × stride; the caller's meaningful data stays
+        // the lineWidth prefix of each row (the YuvPlanes KDoc).
+        val sizeY = encoded.height * planes.strideY
+        val sizeU = planes.chromaHeight * planes.strideU
+        val sizeV = planes.chromaHeight * planes.strideV
         val y = ByteArray(sizeY)
         val u = ByteArray(sizeU)
         val v = ByteArray(sizeV)
@@ -450,7 +458,7 @@ internal class JvmDecodeDriver internal constructor(
             Status.InvalidInput, Status.ErrorInInput -> throw ImageDecodingException(
                 DecodeError.CORRUPT, "the stream is too malformed for the raw YUV planes", null,
             )
-            Status.Unsupported -> throw ImageDecodingException(
+            Status.Unsupported, Status.Unimplemented -> throw ImageDecodingException(
                 DecodeError.UNSUPPORTED_FEATURE, "the JPEG has no raw YUV planes for this feature set", null,
             )
             Status.Limit -> throw ImageDecodingException(

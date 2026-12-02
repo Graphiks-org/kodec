@@ -5,6 +5,12 @@ package org.graphiks.kodec
  * annotation are fully functional but their shape may still change across
  * releases without a migration path. Opt-in is required at compile time
  * (`@OptIn(ExperimentalKodecApi::class)` or the compiler flag).
+ *
+ * The annotation does NOT mark itself propagating (unlike
+ * `@ExperimentalStdlibApi`): every declaration opts in individually, so a
+ * non-experimental wrapper may re-export an experimental declaration without
+ * spreading the requirement. That is the chosen convention; revisit at the
+ * T7 documentation pass if propagation is wanted.
  */
 @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
 @Retention(AnnotationRetention.BINARY)

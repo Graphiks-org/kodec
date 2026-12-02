@@ -151,22 +151,23 @@ public class ImageDecodeSession internal constructor(
      * subsampling; see [YuvPlanes].
      *
      * libjpeg does not mix the two delivery modes on one decode: the call
-     * requires a frame whose rows were NEVER read — after any [read],
-     * [readFrame] or [ImageDecoder.decode] delivered rows of this frame it
-     * throws [IllegalArgumentException] (the argument-rejection convention of
-     * the session, the public INVALID_ARGUMENT refusal). The same guard works
-     * the other way: once this frame's planes were read, its RGBA reads throw
-     * too. The guard is enforced Kotlin-side and is sticky for the session's
-     * lifetime; the native layer itself would silently re-decode (belt and
-     * suspenders — the refusal here is deterministic). Repeated
-     * `readRawPlanes` calls on the same frame are allowed and re-decode
-     * byte-identically. An [outputSize] call is not a row read and keeps the
-     * frame eligible.
+     * requires a frame that no read of THIS session has touched yet — after
+     * any [read] or [readFrame] on this frame (even one that settled with zero
+     * delivered rows) it throws [IllegalArgumentException] (the
+     * argument-rejection convention of the session, the public
+     * INVALID_ARGUMENT refusal). The same guard works the other way: once this
+     * frame's planes were read, its RGBA reads throw too. The guard is
+     * enforced Kotlin-side and is sticky for the session's lifetime; the
+     * native layer itself would silently re-decode (belt and suspenders — the
+     * refusal here is deterministic). Repeated `readRawPlanes` calls on the
+     * same frame are allowed and re-decode byte-identically. An [outputSize]
+     * call is not a read and keeps the frame eligible.
      *
      * Returns `null` when the session is not a JPEG — PNG and WebP carry no
      * raw YUV planes (GIF/BMP/ICO/WBMP do not open through this pipeline at
      * all). A JPEG that has no raw planes — grayscale, CMYK, an exotic
-     * sampling or a lossless JPEG — throws
+     * sampling, or possibly a lossless JPEG (the corpus fixture refuses; the
+     * native check is not an explicit rule) — throws
      * [ImageDecodingException] with [DecodeError.UNSUPPORTED_FEATURE]; a
      * truncated or corrupt stream throws with [DecodeError.TRUNCATED] /
      * [DecodeError.CORRUPT]. The planes are served at end of stream: the
