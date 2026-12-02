@@ -99,6 +99,13 @@ internal class GifFrameFixture(
     val delayHundredths: Long = 0,
 )
 
+/** Opens a GIF fixture with the engine (the shared helper for the engine suites). */
+internal fun gifOpen(bytes: ByteArray): GifEngine =
+    when (val opened = GifEngine.open(ChunkedSource(bytes), Buffer())) {
+        is EngineOpen.Ready -> opened.engine as GifEngine
+        is EngineOpen.Refused -> throw IllegalStateException("unexpected refusal: ${opened.status} ${opened.detail}")
+    }
+
 internal fun gifFile(
     width: Int,
     height: Int,

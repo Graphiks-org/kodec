@@ -16,12 +16,6 @@ import kotlin.test.assertTrue
  */
 class GifEngineTest {
 
-    private fun gifOpen(bytes: ByteArray): GifEngine =
-        when (val opened = GifEngine.open(ChunkedSource(bytes), Buffer())) {
-            is EngineOpen.Ready -> opened.engine as GifEngine
-            is EngineOpen.Refused -> throw IllegalStateException("unexpected refusal: ${opened.status} ${opened.detail}")
-        }
-
     /** The R, G, B, A channels of one canvas pixel. */
     private fun pixel(buffer: ByteArray, width: Int, row: Int, x: Int): List<Int> {
         val o = row * width * 4 + x * 4
