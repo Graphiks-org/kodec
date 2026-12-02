@@ -4,6 +4,7 @@ import kotlinx.io.Buffer
 import kotlinx.io.RawSource
 import org.graphiks.kodec.AlphaMode
 import org.graphiks.kodec.ImageFormat
+import org.graphiks.kodec.ImageSize
 
 /**
  * The pure-Kotlin ICO engine (design §6.5): the ICONDIR + ICONDIRENTRY directory is
@@ -71,6 +72,13 @@ internal class IcoEngine private constructor(
     override val width: Int = entries[0].width
     override val height: Int = entries[0].height
     override val frameCount: Int = entries.size
+
+    /** The per-entry DIB geometry (the directory's declared canvas for [frame]). */
+    override fun frameSize(frame: Int): ImageSize {
+        if (frame < 0 || frame >= entries.size) return ImageSize(width, height)
+        val entry = entries[frame]
+        return ImageSize(entry.width, entry.height)
+    }
 
     /** Pulls the directory (open); the body cache fills through it afterwards. */
     private val reader = PullReader(source, scratch)

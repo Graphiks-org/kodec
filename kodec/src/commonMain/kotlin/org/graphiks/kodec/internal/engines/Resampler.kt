@@ -37,9 +37,10 @@ internal fun maybeResampled(
  *    `choose_scale`). A candidate is usable when its output CONTAINS the clamped
  *    target in both axes; the chosen scale is the one with the LEAST SCALED
  *    EXCESS (`scaledW·scaledH − targetW·targetH`, computed in Long), ties prefer
- *    the coarser scale (larger N first in the scan). A full-size target stays
- *    the identity (N = 8). A target smaller than the 1/8 output is still exact:
- *    the 1/8 scale is delivered and cropped, never refused.
+ *    the FINER scale of the tying pair (larger N first in the scan — a larger N
+ *    decimates less). A full-size target stays the identity (N = 8). A target
+ *    smaller than the 1/8 output is still exact: the 1/8 scale is delivered and
+ *    cropped, never refused.
  * 3. **Resampling**: a fixed-point box filter, exact integer arithmetic, no
  *    floating point anywhere. The output pixel x covers the source window
  *    `[x·8, (x+1)·8)` in eighth-of-pixel units; the source pixel p covers
@@ -47,14 +48,21 @@ internal fun maybeResampled(
  *    weight is an exact integer and the weights of one axis sum to 8. The 2-D
  *    result is the separable product of the axis weights (the total weight 64),
  *    evaluated as two exact passes: a horizontal sum (no division), then the
- *    vertical division by 64 — one rounding for the whole 2-D filter.
+ *    vertical division by 64 — one rounding for the whole 2-D filter, and it
+ *    TRUNCATES toward zero (the floor: 50 % alpha → 127, not 128).
+ *    **Edges**: windows extending past the image are DROPPED from the average
+ *    (not edge-replicated): the alpha's divisor is the IN-IMAGE weight coverage
+ *    `coveredX·coveredY` (64 only for interior windows), so a 1-row source
+ *    downscaled 3/8 stays fully opaque instead of diluting toward transparent.
  * 4. **Alpha** (the coverage rule): the alpha channel is box-averaged like any
  *    channel; the color channels are averaged ALPHA-WEIGHTED (premultiplied
  *    space): `A = Σ(a·w)/Σw`, `C = Σ(c·a·w)/Σ(a·w)`, all-transparent → black.
  *    For GIF's binary transparency this is exactly the coverage rule: a box with
  *    3 opaque and 1 transparent pixels yields the opaque pixels' color at
  *    alpha 191 (3/4 coverage) — no intermediate alpha tint is invented, no
- *    transparent black bleeds into the color.
+ *    transparent black bleeds into the color. Both divisions (the alpha and the
+ *    color) TRUNCATE toward zero (the floor for these non-negative operands):
+ *    a 50 % box of 255/0 alpha gives 127, not 128.
  * 5. **Region**: the sizing cut (centered: floor of half the scaled excess per
  *    axis) reaches the exact target; the user crop then selects a rect OF the
  *    target (target coordinates), applied after the cut — the same composition
@@ -125,6 +133,7 @@ internal object Resampler {
         // [x·8, (x+1)·8) in eighth-units, the source pixel p covering [p·N, (p+1)·N).
         val first = IntArray(outWidth)
         val weightX = Array(outWidth) { IntArray(8) }
+        val coveredX = IntArray(outWidth)
         for (x in 0 until outWidth) {
             val start = x * 8
             val end = start + 8
@@ -142,14 +151,17 @@ internal object Resampler {
             }
             while (i < 8) weightX[x][i++] = 0
             check(covered == 8) { "the box weights must sum to 8 per axis" }
+            // The covered weight per column (the in-image part of the window) for
+            // the alpha's edge-dropped normalization — the window weights against
+            // the image bounds only, so it is per column, not per row.
+            var inImage = 0
+            for (i in 0 until 8) if (first[x] + i < srcWidth) inImage += weightX[x][i]
+            coveredX[x] = inImage
         }
         // The horizontal pass: the PREMULTIPLIED channel sums (Σ c·a·weightX, the
         // per-pixel c·a product first — no cross-channel products) and the alpha
-        // sums (Σ a·weightX); unrounded, ≤ 520200 per channel (fits Int). The
-        // covered weight per column (the in-image part of the window) is tracked
-        // for the alpha's edge-clamped normalization.
+        // sums (Σ a·weightX); unrounded, ≤ 520200 per channel (fits Int).
         val mid = IntArray(outWidth * 4 * srcHeight)
-        val coveredX = IntArray(outWidth)
         for (y in 0 until srcHeight) {
             val srcRow = y * srcWidth * 4
             val midRow = y * outWidth * 4
@@ -158,7 +170,6 @@ internal object Resampler {
                 var g = 0
                 var b = 0
                 var a = 0
-                var covered = 0
                 for (i in 0 until 8) {
                     val px = first[x] + i
                     if (px >= srcWidth) continue
@@ -169,9 +180,7 @@ internal object Resampler {
                     r += (src[o].toInt() and 0xFF) * alpha * w
                     g += (src[o + 1].toInt() and 0xFF) * alpha * w
                     b += (src[o + 2].toInt() and 0xFF) * alpha * w
-                    covered += w
                 }
-                coveredX[x] = covered
                 mid[midRow + x * 4] = r
                 mid[midRow + x * 4 + 1] = g
                 mid[midRow + x * 4 + 2] = b
@@ -265,50 +274,66 @@ internal class ResampledEngine internal constructor(
     override val alphaMode: AlphaMode = engine.alphaMode
     override val frameCount: Int = engine.frameCount
 
-    /** The output geometry (the native-mirrored selection, computed once). */
-    override val width: Int
-    override val height: Int
+    /** The produced size of frame 0 (the SPI facts for the single-canvas callers). */
+    override val width: Int = producedSize(0).width
+    override val height: Int = producedSize(0).height
 
-    /** The chosen N/8 scale (8 = identity: a pure pass-through copy). */
-    private val scaleN: Int
+    /**
+     * The produced size of [frame] (design §6.5 `outputSize(frame)`): the scale
+     * selection and the cut run PER FRAME — the engines with per-frame geometries
+     * (ICO's per-entry DIBs) produce at their own size, engines with one canvas
+     * (GIF) produce at the canvas for every frame.
+     */
+    override fun frameSize(frame: Int): ImageSize = producedSize(frame)
 
-    /** The scaled intermediate's dimensions (before the sizing cut). */
-    private val scaledWidth: Int
-    private val scaledHeight: Int
-
-    /** The sizing cut's origin in the scaled output. */
-    private val cutX: Int
-    private val cutY: Int
-
-    init {
-        if (target == null) {
-            // No explicit target: the output is the encoded image; a crop is an
-            // encoded-space rect.
-            scaleN = 8
-            scaledWidth = engine.width
-            scaledHeight = engine.height
-            cutX = crop?.left ?: 0
-            cutY = crop?.top ?: 0
-            width = crop?.width ?: engine.width
-            height = crop?.height ?: engine.height
-        } else {
-            val tw = target.width.coerceAtMost(engine.width)
-            val th = target.height.coerceAtMost(engine.height)
-            val n = Resampler.chooseScale(engine.width, engine.height, tw, th)
-            scaleN = n
-            val (sw, sh) = Resampler.scaledSize(engine.width, engine.height, n)
-            scaledWidth = sw
-            scaledHeight = sh
-            cutX = (sw - tw) / 2 + (crop?.left ?: 0)
-            cutY = (sh - th) / 2 + (crop?.top ?: 0)
-            width = crop?.width ?: tw
-            height = crop?.height ?: th
-        }
+    private fun producedSize(frame: Int): ImageSize {
+        val plan = planFor(frame)
+        return ImageSize(plan.outW, plan.outH)
     }
 
-    /** The staged output of the last decoded frame (the full output geometry). */
+    /** The per-frame scale/selection plan (B2: the frame's own geometry drives it). */
+    private fun planFor(frame: Int): Plan {
+        val fs = engine.frameSize(frame)
+        val t = target
+        if (t == null) {
+            // No explicit target: the output is the frame's own size; a crop is a
+            // frame-space rect.
+            return Plan(
+                n = 8, scaledW = fs.width, scaledH = fs.height,
+                cutX = crop?.left ?: 0, cutY = crop?.top ?: 0,
+                outW = crop?.width ?: fs.width, outH = crop?.height ?: fs.height,
+                srcW = fs.width, srcH = fs.height,
+            )
+        }
+        val tw = t.width.coerceAtMost(fs.width) // no engine upscales
+        val th = t.height.coerceAtMost(fs.height)
+        val n = Resampler.chooseScale(fs.width, fs.height, tw, th)
+        val (scaledW, scaledH) = Resampler.scaledSize(fs.width, fs.height, n)
+        return Plan(
+            n = n, scaledW = scaledW, scaledH = scaledH,
+            cutX = (scaledW - tw) / 2 + (crop?.left ?: 0),
+            cutY = (scaledH - th) / 2 + (crop?.top ?: 0),
+            outW = crop?.width ?: tw, outH = crop?.height ?: th,
+            srcW = fs.width, srcH = fs.height,
+        )
+    }
+
+    private class Plan(
+        val n: Int,
+        val scaledW: Int,
+        val scaledH: Int,
+        val cutX: Int,
+        val cutY: Int,
+        val outW: Int,
+        val outH: Int,
+        val srcW: Int,
+        val srcH: Int,
+    )
+
+    /** The staged output of [stagedFrame]: the produced geometry, the verdict. */
     private var staged: ByteArray? = null
     private var stagedFrame = -1
+    private var stagedRows = 0
     private var stagedStatus: EngineStatus? = null
 
     override fun read(frame: Int, dst: ByteArray, offset: Int, stride: Int, maxRows: Int): EngineRead {
@@ -317,55 +342,39 @@ internal class ResampledEngine internal constructor(
         }
         if (maxRows < 1) return EngineRead(EngineStatus.InvalidArgument, 0)
         latches[frame]?.let { return EngineRead(it, 0) } // terminal repeat: rows = 0
-        if (stagedFrame != frame || staged == null) {
-            stage(frame)
+        if (stagedFrame != frame) stage(frame)
+        val failure = stagedStatus
+        if (failure == EngineStatus.Unsupported || failure == EngineStatus.Limit) {
+            // kodec.h delivery rules: conversion refusals write NOTHING, rows = 0.
+            latches[frame] = failure
+            return EngineRead(failure, 0)
         }
         var written = 0
-        while (cursors[frame] < height && written < maxRows) {
-            staged!!.copyInto(dst, offset + written * stride, cursors[frame] * width * 4, (cursors[frame] + 1) * width * 4)
+        while (cursors[frame] < stagedRows && written < maxRows) {
+            val staged = requireNotNull(staged)
+            staged.copyInto(dst, offset + written * stride, cursors[frame] * width * 4, (cursors[frame] + 1) * width * 4)
             cursors[frame]++
             written++
         }
-        if (cursors[frame] >= height) {
-            val failure = stagedStatus // a truncated inner frame: truthful, every read
-            if (failure != null) {
-                latches[frame] = failure
-                return EngineRead(failure, written)
-            }
-            latches[frame] = EngineStatus.Done
-            return EngineRead(EngineStatus.Done, written) // the final delivery
+        if (cursors[frame] >= stagedRows) {
+            val verdict = failure ?: EngineStatus.Done
+            latches[frame] = verdict
+            // The settled rows = the DECODED-row truth (the inner engine's count)
+            // for a failed frame; the delivered count for a complete one.
+            return EngineRead(verdict, if (failure != null) stagedRows else written)
         }
         return EngineRead(EngineStatus.Rows, written) // progress; call again
-    }
-
-    /** Decodes the inner frame fully and stages the resampled+cut+cropped output. */
-    private fun stage(frame: Int) {
-        val inner = ByteArray(engine.width * 4 * engine.height)
-        val innerRead = engine.read(frame, inner, 0, engine.width * 4, engine.height)
-        var stagedPixels = ByteArray(width * 4 * height)
-        // Resample (or copy at the identity), then apply the sizing cut + the crop.
-        if (target == null && crop == null) {
-            inner.copyInto(stagedPixels)
-        } else {
-            val scaled = ByteArray(scaledWidth * 4 * scaledHeight)
-            Resampler.resampleRgba(inner, engine.width, engine.height, scaleN, scaled, scaledWidth, scaledHeight)
-            for (y in 0 until height) {
-                val srcRow = (cutY + y) * scaledWidth * 4 + cutX * 4
-                scaled.copyInto(stagedPixels, y * width * 4, srcRow, srcRow + width * 4)
-            }
-        }
-        staged = stagedPixels
-        stagedFrame = frame
-        // A failed inner frame (truncated data): the staged prefix is the truth.
-        // A failed inner frame (truncated data): the staged prefix is the truth —
-        // the wrapper's frame settles with the inner verdict on every complete read.
-        stagedStatus = if (innerRead.status == EngineStatus.Done) null else innerRead.status
     }
 
     override fun restart(frame: Int) {
         if (frame < 0 || frame >= frameCount) return // out-of-range: guarded at read
         cursors[frame] = 0
         latches[frame] = null
+        if (stagedFrame == frame) {
+            stagedFrame = -1 // B3: the next read re-stages = re-arms the INNER engine
+            staged = null
+            stagedStatus = null
+        }
     }
 
     override fun close() {
@@ -374,4 +383,91 @@ internal class ResampledEngine internal constructor(
 
     private val cursors = IntArray(frameCount)
     private val latches = arrayOfNulls<EngineStatus>(frameCount)
+
+    /**
+     * Stages [frame] per its OWN geometry: re-arms the inner engine (B3 — a
+     * previously read frame is latched `Done` and would otherwise write nothing),
+     * then drives it to a TERMINAL verdict per the SPI read protocol (B1 — the
+     * BMP/WBMP engines answer a non-terminal `Rows` with rows already written and
+     * settle only on the next call), then resamples/cuts/crops per the plan.
+     *
+     * kodec.h delivery rules: `Done` stages the produced canvas; the truncation
+     * and corruption stage the decoded prefix (the inner engine lifts it) with
+     * the truthful verdict and the decoded-row count; `Unsupported`/`Limit` stage
+     * NOTHING (`read` reports the refusal with `rows = 0`, the buffer untouched).
+     */
+    private fun stage(frame: Int) {
+        stagedFrame = frame
+        val fs = engine.frameSize(frame)
+        val plan = planFor(frame)
+        engine.restart(frame) // B3: re-arm — a latched frame would write nothing
+        val buffer = ByteArray(fs.width * 4 * (fs.height + 1))
+        var delivered = 0
+        var status: EngineStatus
+        var decodedRows: Int
+        while (true) {
+            // The SPI read protocol (the driver's consumption, mirrored): ask until
+            // a TERMINAL verdict — BMP/WBMP answer a non-terminal `Rows` on
+            // truncation and settle only on the NEXT call. maxRows stays >= 1
+            // (0 is an InvalidArgument); the engines latch at the frame end and
+            // answer Done(0) without writing the spare row.
+            val read = engine.read(frame, buffer, delivered * fs.width * 4, fs.width * 4, (fs.height - delivered).coerceAtLeast(1))
+            if (read.status == EngineStatus.Rows) {
+                val rows = read.rows ?: 0
+                if (rows <= 0) {
+                    // A protocol stall (never produced by the engines): settle the
+                    // decoded prefix truthfully instead of looping forever.
+                    status = EngineStatus.IncompleteInput
+                    decodedRows = delivered
+                    break
+                }
+                delivered += rows
+                continue
+            }
+            status = read.status
+            decodedRows = if (status == EngineStatus.Done) delivered else (read.rows ?: delivered)
+            break
+        }
+        when (status) {
+            EngineStatus.Done -> {
+                staged = compose(buffer, fs.width, fs.height, plan, plan.outH)
+                stagedRows = plan.outH
+                stagedStatus = null
+            }
+            EngineStatus.Unsupported, EngineStatus.Limit -> {
+                staged = null // kodec.h: the refusals write nothing
+                stagedRows = 0
+                stagedStatus = status
+            }
+            else -> {
+                // Truncation or corruption: the inner engine decoded a prefix of
+                // [decodedRows] source rows. The honest delivery = the resampled
+                // rows FULLY derived from them (floor(decoded·N/8) — a row whose
+                // source window reaches an undecoded pixel is not trustworthy),
+                // bounded by the plan's cut. kodec.h: the decoded-row truth is the
+                // settled count, in the wrapper's OUTPUT space.
+                val scaledHt = Resampler.scaledSize(fs.width, decodedRows, plan.n).second
+                val outRows = (decodedRows * plan.n / 8)
+                    .coerceAtMost(plan.outH)
+                    .coerceAtMost((scaledHt - plan.cutY).coerceAtLeast(0))
+                    .coerceAtLeast(0)
+                staged = compose(buffer, fs.width, decodedRows, plan, outRows)
+                stagedRows = outRows
+                stagedStatus = status
+            }
+        }
+    }
+
+    /** Resamples [srcH] source rows to the scaled geometry, then applies the sizing cut + the crop. */
+    private fun compose(src: ByteArray, srcW: Int, srcH: Int, plan: Plan, outRows: Int): ByteArray {
+        val (scaledW, scaledH) = Resampler.scaledSize(srcW, srcH, plan.n)
+        val scaled = ByteArray(scaledW * 4 * scaledH)
+        Resampler.resampleRgba(src, srcW, srcH, plan.n, scaled, scaledW, scaledH)
+        val out = ByteArray(plan.outW * 4 * outRows)
+        for (y in 0 until outRows) {
+            val srcRow = (plan.cutY + y) * scaledW * 4 + plan.cutX * 4
+            scaled.copyInto(out, y * plan.outW * 4, srcRow, srcRow + plan.outW * 4)
+        }
+        return out
+    }
 }

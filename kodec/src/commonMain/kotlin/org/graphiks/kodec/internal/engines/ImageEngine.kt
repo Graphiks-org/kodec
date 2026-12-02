@@ -2,6 +2,7 @@ package org.graphiks.kodec.internal.engines
 
 import org.graphiks.kodec.AlphaMode
 import org.graphiks.kodec.ImageFormat
+import org.graphiks.kodec.ImageSize
 
 /**
  * The pure-Kotlin engine SPI (design §6.7): an engine owns its [RawSource] — reading
@@ -30,6 +31,14 @@ internal interface ImageEngine : AutoCloseable {
     /** The D6 frame count (single-frame engines: 1). */
     val frameCount: Int
         get() = 1
+
+    /**
+     * The declared geometry of [frame] — the size its pixels are produced at
+     * (design §6.5 `outputSize(frame)`). The SPI default: the engine's canvas
+     * (the single-canvas engines, design §6.2); engines with per-frame
+     * geometries (ICO's per-entry DIBs) override.
+     */
+    fun frameSize(frame: Int): ImageSize = ImageSize(width, height)
 
     /**
      * Delivers up to [maxRows] rows of [frame] starting at the engine's row cursor,
