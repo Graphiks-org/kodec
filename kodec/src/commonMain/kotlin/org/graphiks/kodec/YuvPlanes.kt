@@ -37,10 +37,10 @@ public enum class ChromaSubsampling {
  * the line width is the plane's width (the encoded width for Y, the chroma
  * width — `(width + h−1) / h` per the subsampling — for U and V). The strides
  * are the codec's own row pitches (MCU-aligned: they may exceed the line
- * width), so always index through them. The `stride − lineBytes` trailing bytes
- * of each row (only on the last row when the line width is a multiple of 8) are
- * UNWRITTEN IDCT slop the codec's block writes leave behind: never interpret
- * them as pixel data.
+ * width), so always index through them. When the line width is **not** a
+ * multiple of 8, the `stride − lineBytes` trailing bytes of EVERY row are the
+ * codec's written block padding — deterministic but non-zero, varying by row
+ * (the IDCT's block writes): never interpret them as pixel data.
  *
  * The planes cover the WHOLE ENCODED image: [DecodeOptions.outputSize],
  * [DecodeOptions.crop] and [DecodeOptions.pixelFormat] do NOT apply here
