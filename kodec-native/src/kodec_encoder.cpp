@@ -1,7 +1,15 @@
 #include "kodec.h"
-#include "codec_backend.h"
+
+#include <cstdio>   // jpeglib.h's stdio target needs FILE first
+
+#include <jpeglib.h>
+#include <jerror.h>
+#include <webp/encode.h>
+#include <webp/mux.h>
 
 #include <png.h>
+
+#include "codec_backend.h"
 
 // The vendored zlib (chromeconf-renamed symbols, statically linked through
 // codec_zlib) — the same zlib instance libpng uses, never the system libz.
@@ -56,6 +64,11 @@ constexpr size_t kMaxEncoded = size_t(std::numeric_limits<int32_t>::max());
 constexpr int32_t kPngOptionCount = 2;
 constexpr int32_t kPngCompressionMin = 0, kPngCompressionMax = 9;
 constexpr int32_t kPngFilterMin = 0, kPngFilterMax = 6;
+constexpr int32_t kJpegOptionCount = 4;
+constexpr int32_t kJpegQualityMin = 1, kJpegQualityMax = 100;
+constexpr int32_t kJpegMaxDimension = 65500;   // libjpeg's JPEG_MAX_DIMENSION
+constexpr int32_t kWebpOptionCount = 2;
+constexpr int32_t kWebpQualityMin = 0, kWebpQualityMax = 100;
 
 /* The PNG row-filter wire value -> the libpng filter flags. 6 (the library's
  * default heuristic) is encoded as "do not call png_set_filter"; today it
@@ -82,53 +95,134 @@ ProfileIntent profile_intent(const uint8_t* profile, size_t profile_size) {
     return profile_size == 0 ? ProfileIntent::Srgb : ProfileIntent::Icc;
 }
 
+/* The JPEG error tail: allocation failures classify OutOfMemory, the
+ * libjpeg dimension guard classifies Limit, anything else is internal to the
+ * encode. exit is replaced by the longjmp at the entry-point leaf. */
+struct JpegErrorLocal {
+    jpeg_error_mgr base;
+    jmp_buf jump;
+};
+constexpr char kJpegIccSignature[] = "ICC_PROFILE"; // 12 bytes with the NUL
+
+/* The encoder session: the per-format config, the delivery state, and the
+ * leaf's POD classification (B3: stable across the longjmp — the session is
+ * heap-owned, the leaves only touch it through the pointer). */
 struct EncoderSession {
-    // The configuration (POD + the raw ICC bytes, copied at new inside the
-    // try/catch; the deflated iCCP payload is built in the first write's leaf
-    // through the session allocator).
+    int32_t format = 0;                // kdc_format: PNG=1, JPEG=2, WEBP=3
     int32_t width = 0, height = 0;
     bool has_alpha = false;
+    // PNG
     int32_t compression = 6;
     int32_t filter = 6;
     bool srgb = false;
-    std::vector<uint8_t> profile;      // the raw ICC bytes (copied at new)
+    // JPEG
+    int32_t quality = 90;
+    int32_t subsampling = 2;           // the kdc_chroma wire value (2 = S420, §6.5's default)
+    int32_t progressive = 0;
+    int32_t alpha_policy = 0;          // 0 composite-on-black, 1 refuse
+    // WebP
+    int32_t lossless = 0;
+    int32_t webp_quality = 80;
+    // The ICC bytes (the intent's payload; Srgb/Untagged keep it empty).
+    std::vector<uint8_t> profile;
 
-    // The sticky refusal of a request that produced no usable encoder (the
-    // first write/finish answers it and repeats, like a failed decoder open).
+    // The sticky refusal (the first write/finish answers it and repeats).
     Status refused = Status::Success;
 
-    // The pull buffer: realloc-grown by the write callback, read through a
-    // cursor; append-only (never compacted — the reads move the cursor).
+    // The pull buffer: realloc-grown by the encode callbacks, read through a
+    // cursor; append-only.
     uint8_t* out = nullptr;
     size_t out_size = 0, out_capacity = 0, out_pulled = 0;
 
-    // The iCCP staging buffer (the deflated payload, built in the first
-    // write's leaf); freed from the leaf and from the abandon handler.
-    uint8_t* staging = nullptr;
-    size_t staging_size = 0;
-
-    // libpng + the delivery state.
+    // PNG + the delivery state (shared).
     png_structp png = nullptr;
     png_infop info = nullptr;
     bool header_written = false;
     bool finished = false;
     uint64_t rows_pushed = 0;
 
-    // The leaf state (B3: POD only, stable across the longjmp): the allocator
-    // latch and the leaf's classification, written by the callbacks in the
-    // leaf frame and read by the guard.
+    // The iCCP staging (PNG) / the WebP whole-frame RGBA staging (POD,
+    // session-owned, freed from the guards and the session).
+    uint8_t* staging = nullptr;
+    size_t staging_size = 0;
+
+    // JPEG (embedded zero-init; created at the first write's leaf — libjpeg's
+    // jmem failures raise JERR_OUT_OF_MEMORY through the error manager, which
+    // longjmps to the entry leaf).
+    jpeg_compress_struct cinfo = {};
+    JpegErrorLocal jerr = {};
+    bool jpeg_created = false;
+    struct JpegDest {
+        jpeg_destination_mgr base;
+        EncoderSession* session = nullptr;
+    } jpeg_dest = {};
+    uint8_t* rgb_row = nullptr;        // the composite staging row (width*3)
+
+    // The leaf state (B3: POD, written by the callbacks in the leaf frame).
     bool oom = false;
     bool leaf_armed = false;
     Status leaf_status = Status::InternalError;
 };
 
-/* png_error policy (mirrors the decoder's png_policy::error_fn plus the malloc
- * latch): an allocation failure classifies OutOfMemory; anything else is
- * internal to the encode. png_longjmp reaches the entry-point leaf. */
-void encoder_error_fn(png_structp p, png_const_charp) {
-    auto* s = static_cast<EncoderSession*>(png_get_error_ptr(p));
-    if (s) s->leaf_status = s->oom ? Status::OutOfMemory : Status::InternalError;
-    png_longjmp(p, 1);
+/* The JPEG destination manager over the session's pull buffer: libjpeg
+ * appends compressed bytes as it produces them; growth failures latch OOM
+ * and longjmp into the entry leaf (the armed allocator policy). */
+void jpeg_dest_init(j_compress_ptr c) {
+    auto* d = reinterpret_cast<EncoderSession::JpegDest*>(c->dest);
+    EncoderSession* s = d->session;
+    const size_t capacity = 4096;
+    s->out = static_cast<uint8_t*>(std::malloc(capacity));
+    if (!s->out) {
+        s->oom = true;
+        s->leaf_status = Status::OutOfMemory;
+        longjmp(s->jerr.jump, 1);
+    }
+    s->out_capacity = capacity;
+    s->out_size = 0;
+    d->base.next_output_byte = s->out;
+    d->base.free_in_buffer = s->out_capacity;
+}
+boolean jpeg_dest_empty(j_compress_ptr c) {
+    auto* d = reinterpret_cast<EncoderSession::JpegDest*>(c->dest);
+    EncoderSession* s = d->session;
+    const size_t used = s->out_capacity;
+    if (used > kMaxEncoded / 2) {
+        s->oom = false;
+        s->leaf_status = Status::InternalError;
+        longjmp(s->jerr.jump, 1);
+    }
+    const size_t capacity = used * 2;
+    auto* next = static_cast<uint8_t*>(std::realloc(s->out, capacity));
+    if (!next) {
+        s->oom = true;
+        s->leaf_status = Status::OutOfMemory;
+        longjmp(s->jerr.jump, 1);
+    }
+    s->out = next;
+    s->out_capacity = capacity;
+    d->base.next_output_byte = s->out + used;
+    d->base.free_in_buffer = capacity - used;
+    return TRUE;
+}
+void jpeg_dest_term(j_compress_ptr c) {
+    auto* d = reinterpret_cast<EncoderSession::JpegDest*>(c->dest);
+    EncoderSession* s = d->session;
+    s->out_size = s->out_capacity - d->base.free_in_buffer;
+}
+
+
+void jpeg_session_quiet(j_common_ptr) {}
+void jpeg_session_failure(j_common_ptr c) {
+    // The classification happens in the leaf from base.msg_code; here we only
+    // unwind to it (libjpeg checked its allocation and refuses to continue).
+    longjmp(reinterpret_cast<JpegErrorLocal*>(c->err)->jump, 1);
+}
+
+/* The JPEG leaf's status classification. */
+Status jpeg_leaf_status(const JpegErrorLocal& e) {
+    if (e.base.msg_code == JERR_OUT_OF_MEMORY) return Status::OutOfMemory;
+    if (e.base.msg_code == JERR_IMAGE_TOO_BIG) return Status::LimitExceeded;
+    return Status::InternalError;
 }
 
 /* The zlib allocator of the encode: while a leaf is ARMED it never returns
@@ -165,6 +259,16 @@ void* iccp_zalloc(void* opaque, uInt items, uInt size) {
 void iccp_zfree(void* opaque, void* ptr) {
     (void)opaque;
     std::free(ptr);
+}
+
+/* The PNG leaf's png_error policy (mirrors the decoder's
+ * png_policy::error_fn plus the malloc latch): allocation failures classify
+ * OutOfMemory, anything else is internal; png_longjmp reaches the entry
+ * leaf. */
+void encoder_error_fn(png_structp p, png_const_charp) {
+    auto* s = static_cast<EncoderSession*>(png_get_error_ptr(p));
+    if (s) s->leaf_status = s->oom ? Status::OutOfMemory : Status::InternalError;
+    png_longjmp(p, 1);
 }
 
 /* The libpng write callback: append to the pull buffer (same policy). */
@@ -243,6 +347,119 @@ void build_iccp_in_leaf(EncoderSession* s) {
     s->staging_size = 7 + z.total_out;
 }
 
+/* The JPEG write body, run inside the entry leaf (the setjmp in
+ * kdc_encoder_write arms jerr.jump). The first call creates the compressor
+ * and configures it (quality, the luma sampling factors per the kdc_chroma
+ * wire value, progressive, the profile markers after start_compress), then
+ * the rows are pushed — with the composite policy flattening the alpha over
+ * black per row (a session-owned RGB staging row, POD realloc — freed from
+ * the session, never a jump-region object). */
+kdc_status jpeg_write_leaf(EncoderSession* s, const uint8_t* rgba, size_t stride, int32_t rows) {
+    if (!s->jpeg_created) {
+        std::memset(&s->cinfo, 0, sizeof s->cinfo);
+        jpeg_create_compress(&s->cinfo);
+        s->cinfo.err = jpeg_std_error(&s->jerr.base);
+        s->jerr.base.error_exit = jpeg_session_failure;
+        s->jerr.base.output_message = jpeg_session_quiet;
+        s->jpeg_dest.base.init_destination = jpeg_dest_init;
+        s->jpeg_dest.base.empty_output_buffer = jpeg_dest_empty;
+        s->jpeg_dest.base.term_destination = jpeg_dest_term;
+        s->jpeg_dest.session = s;
+        s->cinfo.dest = &s->jpeg_dest.base;
+        s->jpeg_created = true;
+    }
+    if (!s->header_written) {
+        static const int lh[6][2] = {{1, 1}, {2, 1}, {2, 2}, {1, 2}, {4, 1}, {4, 2}};
+        s->cinfo.image_width = static_cast<unsigned>(s->width);
+        s->cinfo.image_height = static_cast<unsigned>(s->height);
+        s->cinfo.input_components = s->has_alpha && s->alpha_policy == 0 ? 3 : 3;
+        s->cinfo.in_color_space = JCS_EXT_RGB;
+        jpeg_set_defaults(&s->cinfo);
+        s->cinfo.comp_info[0].h_samp_factor = lh[s->subsampling][0];
+        s->cinfo.comp_info[0].v_samp_factor = lh[s->subsampling][1];
+        jpeg_set_quality(&s->cinfo, s->quality, TRUE);
+        s->cinfo.optimize_coding = TRUE;
+        if (s->progressive) jpeg_simple_progression(&s->cinfo);
+        jpeg_start_compress(&s->cinfo, TRUE);
+        // The ICC profile as APP2 markers ("ICC_PROFILE\0" chunking), after
+        // start_compress — the bytes are written as-is (§6.6 #12). An sRGB or
+        // untagged intent writes nothing (the plain JFIF stream).
+        if (!s->profile.empty()) {
+            constexpr size_t payload = 65533 - 14;
+            const size_t count = (s->profile.size() + payload - 1) / payload;
+            uint8_t marker[65533];
+            std::memcpy(marker, kJpegIccSignature, 12);
+            marker[12] = 0;
+            marker[13] = static_cast<uint8_t>(count);
+            for (size_t i = 0; i < count; ++i) {
+                size_t length = s->profile.size() - i * payload;
+                if (length > payload) length = payload;
+                marker[12] = static_cast<uint8_t>(i + 1);
+                std::memcpy(marker + 14, s->profile.data() + i * payload, length);
+                jpeg_write_marker(&s->cinfo, JPEG_APP0 + 2, marker,
+                                  static_cast<unsigned int>(length + 14));
+            }
+        }
+        if (s->has_alpha && s->alpha_policy == 0 && !s->rgb_row) {
+            s->rgb_row = static_cast<uint8_t*>(std::malloc(size_t(s->width) * 3));
+            if (!s->rgb_row) {
+                s->oom = true;
+                s->leaf_status = Status::OutOfMemory;
+                longjmp(s->jerr.jump, 1);
+            }
+        }
+        s->header_written = true;
+    }
+    if (s->has_alpha && s->alpha_policy == 0) {
+        // The composite policy: RGB flattened over black (c*a/255).
+        for (int32_t r = 0; r < rows; ++r) {
+            const uint8_t* src = rgba + size_t(r) * stride;
+            for (int32_t x = 0; x < s->width; ++x) {
+                const int a = src[size_t(x) * 4 + 3];
+                s->rgb_row[size_t(x) * 3 + 0] = uint8_t((src[size_t(x) * 4 + 0] * a + 127) / 255);
+                s->rgb_row[size_t(x) * 3 + 1] = uint8_t((src[size_t(x) * 4 + 1] * a + 127) / 255);
+                s->rgb_row[size_t(x) * 3 + 2] = uint8_t((src[size_t(x) * 4 + 2] * a + 127) / 255);
+            }
+            uint8_t* row = s->rgb_row;
+            jpeg_write_scanlines(&s->cinfo, &row, 1);
+        }
+    } else {
+        for (int32_t r = 0; r < rows; ++r) {
+            JSAMPROW row = const_cast<JSAMPROW>(rgba + size_t(r) * stride);
+            jpeg_write_scanlines(&s->cinfo, &row, 1);
+        }
+    }
+    return KDC_INFO_READY;
+}
+
+/* The WebP row staging: the whole frame accumulates in a session-owned
+ * buffer (bounded by WEBP_MAX_DIMENSION at new — the encode is whole-frame
+ * at finish; the bytes become pullable there, documented in kodec.h). The
+ * staging copies are POD reallocs under the armed policy: a failure returns
+ * KDC_OUT_OF_MEMORY (WebP is return-code based — nothing to longjmp). */
+kdc_status webp_stage_rows(EncoderSession* s, const uint8_t* rgba, size_t stride, int32_t rows) {
+    const size_t row_bytes = size_t(s->width) * 4;
+    const size_t need = (s->rows_pushed + uint64_t(rows)) * row_bytes;
+    if (need > s->staging_size) {
+        size_t capacity = s->staging_size ? s->staging_size : 4096;
+        while (capacity < need) capacity *= 2;
+        auto* next = static_cast<uint8_t*>(std::realloc(s->staging, capacity));
+        if (!next) {
+            s->oom = true;
+            s->leaf_status = Status::OutOfMemory;
+            return KDC_OUT_OF_MEMORY;
+        }
+        s->staging = next;
+        s->staging_size = capacity;
+    }
+    for (int32_t r = 0; r < rows; ++r) {
+        std::memcpy(s->staging + (s->rows_pushed + uint64_t(r)) * row_bytes,
+                    rgba + size_t(r) * stride, row_bytes);
+    }
+    s->rows_pushed += uint64_t(rows);
+    return KDC_INFO_READY;
+}
+
 /* Frees the libpng structures (the pull buffer stays for the reads). */
 void free_png(EncoderSession* s) {
     if (!s->png) return;
@@ -284,10 +501,6 @@ kdc_encoder* kdc_encoder_new(int32_t format, int32_t width, int32_t height, int3
             session->refused = Status::InvalidParameters;
             return reinterpret_cast<kdc_encoder*>(session);
         }
-        if (format != KDC_FORMAT_PNG) {
-            session->refused = Status::Unimplemented; // JPEG/WebP: their own tasks
-            return reinterpret_cast<kdc_encoder*>(session);
-        }
         const ProfileIntent intent = profile_intent(profile, profile_size);
         if (!profile && profile_size > 0) {
             session->refused = Status::InvalidParameters;
@@ -297,32 +510,74 @@ kdc_encoder* kdc_encoder_new(int32_t format, int32_t width, int32_t height, int3
             session->refused = Status::InvalidParameters;
             return reinterpret_cast<kdc_encoder*>(session);
         }
-        if (width > kMaxDimension || height > kMaxDimension ||
-            uint64_t(width) * uint64_t(height) > (uint64_t(1) << 32)) {
-            session->refused = Status::LimitExceeded;
-            return reinterpret_cast<kdc_encoder*>(session);
-        }
         if (has_alpha != 0 && has_alpha != 1) {
             session->refused = Status::InvalidParameters;
             return reinterpret_cast<kdc_encoder*>(session);
         }
-        if (option_count != kPngOptionCount || !options) {
-            session->refused = Status::InvalidOptions; // the count must match the layout
-            return reinterpret_cast<kdc_encoder*>(session);
-        }
-        if (options[0] < kPngCompressionMin || options[0] > kPngCompressionMax ||
-            options[1] < kPngFilterMin || options[1] > kPngFilterMax) {
-            session->refused = Status::InvalidOptions;
-            return reinterpret_cast<kdc_encoder*>(session);
-        }
+        session->format = format;
         session->width = width;
         session->height = height;
         session->has_alpha = has_alpha != 0;
-        session->compression = options[0];
-        session->filter = options[1];
-        session->srgb = intent == ProfileIntent::Srgb;
         if (intent == ProfileIntent::Icc) {
             session->profile.assign(profile, profile + profile_size);
+        }
+        if (format == KDC_FORMAT_PNG) {
+            if (width > kMaxDimension || height > kMaxDimension ||
+                uint64_t(width) * uint64_t(height) > (uint64_t(1) << 32)) {
+                session->refused = Status::LimitExceeded;
+                return reinterpret_cast<kdc_encoder*>(session);
+            }
+            if (option_count != kPngOptionCount || !options) {
+                session->refused = Status::InvalidOptions; // the count must match the layout
+                return reinterpret_cast<kdc_encoder*>(session);
+            }
+            if (options[0] < kPngCompressionMin || options[0] > kPngCompressionMax ||
+                options[1] < kPngFilterMin || options[1] > kPngFilterMax) {
+                session->refused = Status::InvalidOptions;
+                return reinterpret_cast<kdc_encoder*>(session);
+            }
+            session->compression = options[0];
+            session->filter = options[1];
+            session->srgb = intent == ProfileIntent::Srgb;
+        } else if (format == KDC_FORMAT_JPEG) {
+            if (width > kJpegMaxDimension || height > kJpegMaxDimension) {
+                session->refused = Status::LimitExceeded;
+                return reinterpret_cast<kdc_encoder*>(session);
+            }
+            if (option_count != kJpegOptionCount || !options) {
+                session->refused = Status::InvalidOptions;
+                return reinterpret_cast<kdc_encoder*>(session);
+            }
+            if (options[0] < kJpegQualityMin || options[0] > kJpegQualityMax ||
+                options[1] < 0 || options[1] > 5 || options[2] < 0 || options[2] > 1 ||
+                options[3] < 0 || options[3] > 1) {
+                session->refused = Status::InvalidOptions;
+                return reinterpret_cast<kdc_encoder*>(session);
+            }
+            session->quality = options[0];
+            session->subsampling = options[1];
+            session->progressive = options[2];
+            session->alpha_policy = options[3];
+            if (session->alpha_policy == 1 && session->has_alpha) {
+                session->refused = Status::Unimplemented; // the REFUSE policy: sticky UNSUPPORTED
+                return reinterpret_cast<kdc_encoder*>(session);
+            }
+        } else { // WEBP
+            if (width > 16383 || height > 16383) { // WEBP_MAX_DIMENSION
+                session->refused = Status::LimitExceeded;
+                return reinterpret_cast<kdc_encoder*>(session);
+            }
+            if (option_count != kWebpOptionCount || !options) {
+                session->refused = Status::InvalidOptions;
+                return reinterpret_cast<kdc_encoder*>(session);
+            }
+            if (options[0] < 0 || options[0] > 1 ||
+                options[1] < kWebpQualityMin || options[1] > kWebpQualityMax) {
+                session->refused = Status::InvalidOptions;
+                return reinterpret_cast<kdc_encoder*>(session);
+            }
+            session->lossless = options[0];
+            session->webp_quality = options[1];
         }
         session->png = png_create_write_struct_2(PNG_LIBPNG_VER_STRING, session, encoder_error_fn,
                                                  nullptr, session, encoder_png_malloc_fn, encoder_png_free_fn);
@@ -361,6 +616,36 @@ kdc_status kdc_encoder_write(kdc_encoder* encoder, const uint8_t* rgba, size_t s
     // png_jmpbuf REGISTERS the buffer, so every png_error (including the
     // allocator's, anywhere inside libpng/zlib) longjmps here instead of
     // aborting; the truthful classification comes from the callbacks.
+    if (s->format == KDC_FORMAT_JPEG) {
+        // The JPEG leaf: the libjpeg errors longjmp through jerr.jump.
+        if (setjmp(s->jerr.jump)) {
+            s->leaf_armed = false;
+            const Status st = jpeg_leaf_status(s->jerr);
+            std::free(s->rgb_row);
+            s->rgb_row = nullptr;
+            free_png(s);
+            s->finished = true;
+            s->refused = st; // the sticky verdict repeats on the later calls
+            return map_encode_refusal(st);
+        }
+        s->leaf_armed = true;
+        s->oom = false;
+        s->leaf_status = Status::InternalError;
+        const kdc_status status = jpeg_write_leaf(s, rgba, stride, rows);
+        s->rows_pushed += uint64_t(rows);
+        s->leaf_armed = false;
+        return status;
+    }
+    if (s->format == KDC_FORMAT_WEBP) {
+        // The WebP body is return-code based (libwebp never longjmps): the
+        // staging copies report KDC_OUT_OF_MEMORY directly (nothing to unwind).
+        s->leaf_armed = true;
+        s->oom = false;
+        s->leaf_status = Status::InternalError;
+        const kdc_status status = webp_stage_rows(s, rgba, stride, rows);
+        s->leaf_armed = false;
+        return status;
+    }
     if (setjmp(png_jmpbuf(s->png))) {
         s->leaf_armed = false;
         std::free(s->staging); // heap-stable: freed from the guard, never a leak
@@ -441,10 +726,141 @@ kdc_status kdc_encoder_finish(kdc_encoder* encoder) {
     if (!s) return KDC_INVALID_ARGUMENT;
     if (s->refused != Status::Success) return map_encode_refusal(s->refused);
     if (s->finished) return KDC_FRAME_DONE; // terminal: repeats, the tail stays pullable
-    if (!s->header_written) return KDC_INVALID_ARGUMENT; // no rows were ever pushed
+    if (s->rows_pushed == 0) return KDC_INVALID_ARGUMENT; // no rows were ever pushed
     // B4: the stream is complete only at the declared height — a shortfall is
     // a caller argument error, truthful and without any write.
     if (s->rows_pushed != uint64_t(s->height)) return KDC_INVALID_ARGUMENT;
+    if (s->format == KDC_FORMAT_JPEG) {
+        // The JPEG leaf for the final flush (term_destination commits the pull
+        // buffer here).
+        if (setjmp(s->jerr.jump)) {
+            s->leaf_armed = false;
+            const Status st = jpeg_leaf_status(s->jerr);
+            std::free(s->rgb_row);
+            s->rgb_row = nullptr;
+            free_png(s);
+            s->finished = true;
+            s->refused = st;
+            return map_encode_refusal(st);
+        }
+        s->leaf_armed = true;
+        s->oom = false;
+        s->leaf_status = Status::InternalError;
+        jpeg_finish_compress(&s->cinfo);
+        s->leaf_armed = false;
+        free_png(s);
+        s->finished = true;
+        return KDC_FRAME_DONE;
+    }
+    if (s->format == KDC_FORMAT_WEBP) {
+        // The whole-frame encode: import the staged RGBA, encode through the
+        // session's writer (the pull buffer), assemble the ICC chunk when an
+        // ICC intent was requested (WebP has no sRGB chunk). Failures are
+        // return codes: OOM codes classify OutOfMemory truthfully.
+        s->leaf_armed = true;
+        s->oom = false;
+        s->leaf_status = Status::InternalError;
+        WebPPicture picture{};
+        if (!WebPPictureInit(&picture)) return KDC_INVALID_ARGUMENT;
+        picture.width = s->width;
+        picture.height = s->height;
+        picture.use_argb = s->lossless != 0;
+        if (!WebPPictureImportRGBA(&picture, s->staging, s->width * 4)) {
+            WebPPictureFree(&picture);
+            s->leaf_armed = false;
+            s->refused = Status::OutOfMemory;
+            return KDC_OUT_OF_MEMORY;
+        }
+        struct Writer {
+            static int append(const uint8_t* data, size_t size, const WebPPicture* picture) {
+                auto* session = static_cast<EncoderSession*>(picture->custom_ptr);
+                if (size > kMaxEncoded - session->out_size) return 0;
+                const size_t needed = session->out_size + size;
+                if (needed > session->out_capacity) {
+                    size_t capacity = session->out_capacity ? session->out_capacity : 4096;
+                    while (capacity < needed) {
+                        if (capacity > kMaxEncoded / 2) { capacity = kMaxEncoded; break; }
+                        capacity *= 2;
+                    }
+                    auto* next = static_cast<uint8_t*>(std::realloc(session->out, capacity));
+                    if (!next) { session->oom = true; return 0; }
+                    session->out = next;
+                    session->out_capacity = capacity;
+                }
+                std::memcpy(session->out + session->out_size, data, size);
+                session->out_size += size;
+                return 1;
+            }
+        };
+        picture.writer = &Writer::append;
+        picture.custom_ptr = s;
+        WebPConfig config{};
+        if (!WebPConfigPreset(&config, WEBP_PRESET_DEFAULT, float(s->webp_quality))) {
+            WebPPictureFree(&picture);
+            s->leaf_armed = false;
+            s->refused = Status::InternalError;
+            return KDC_INTERNAL;
+        }
+        config.lossless = s->lossless != 0;
+        config.method = s->lossless ? 0 : 3;
+        if (!WebPEncode(&config, &picture)) {
+            const bool oom = s->oom || picture.error_code == VP8_ENC_ERROR_OUT_OF_MEMORY ||
+                             picture.error_code == VP8_ENC_ERROR_BITSTREAM_OUT_OF_MEMORY;
+            WebPPictureFree(&picture);
+            s->leaf_armed = false;
+            s->refused = oom ? Status::OutOfMemory : Status::InternalError;
+            return map_encode_refusal(s->refused);
+        }
+        WebPPictureFree(&picture);
+        // The ICC profile as the container's ICCP chunk (bytes as-is); WebP
+        // has no sRGB chunk — an sRGB intent encodes like untagged.
+        if (!s->profile.empty()) {
+            WebPData encoded{s->out, s->out_size};
+            WebPData icc{s->profile.data(), s->profile.size()};
+            WebPMux* mux = WebPMuxNew();
+            if (!mux) {
+                s->leaf_armed = false;
+                s->refused = Status::OutOfMemory;
+                return KDC_OUT_OF_MEMORY;
+            }
+            kdc_status status = KDC_INTERNAL;
+            WebPData assembled{};
+            if (WebPMuxSetImage(mux, &encoded, 0) == WEBP_MUX_OK &&
+                WebPMuxSetChunk(mux, "ICCP", &icc, 0) == WEBP_MUX_OK &&
+                WebPMuxAssemble(mux, &assembled) == WEBP_MUX_OK) {
+                // Replace the pull buffer with the assembled stream.
+                std::free(s->out);
+                s->out = static_cast<uint8_t*>(std::malloc(assembled.size));
+                if (s->out) {
+                    std::memcpy(s->out, assembled.bytes, assembled.size);
+                    s->out_size = assembled.size;
+                    s->out_capacity = assembled.size;
+                    s->out_pulled = 0;
+                    status = KDC_FRAME_DONE;
+                } else {
+                    status = KDC_OUT_OF_MEMORY;
+                    s->refused = Status::OutOfMemory;
+                }
+            } else {
+                status = KDC_OUT_OF_MEMORY;
+                s->refused = Status::OutOfMemory;
+            }
+            WebPDataClear(&assembled);
+            WebPMuxDelete(mux);
+            s->leaf_armed = false;
+            std::free(s->staging);
+            s->staging = nullptr;
+            s->staging_size = 0;
+            if (status != KDC_FRAME_DONE) s->finished = true;
+            return status;
+        }
+        std::free(s->staging);
+        s->staging = nullptr;
+        s->staging_size = 0;
+        s->leaf_armed = false;
+        s->finished = true; // the stream is complete and drained below
+        return KDC_FRAME_DONE;
+    }
     if (setjmp(png_jmpbuf(s->png))) {
         s->leaf_armed = false;
         std::free(s->staging);
