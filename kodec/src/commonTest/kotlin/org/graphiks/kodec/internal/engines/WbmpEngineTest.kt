@@ -35,18 +35,6 @@ class WbmpEngineTest {
     private fun wbmp(width: Int, height: Int, data: ByteArray): ByteArray =
         byteArrayOf(0x00, 0x00) + multibyte(width) + multibyte(height) + data
 
-    private class ChunkedSource(private val data: ByteArray, private val maxChunk: Int) : RawSource {
-        var consumed = 0
-            private set
-        override fun readAtMostTo(sink: Buffer, byteCount: Long): Long {
-            val n = minOf(byteCount, maxChunk.toLong(), (data.size - consumed).toLong())
-            if (n <= 0L) return -1L
-            sink.write(data, consumed, consumed + n.toInt())
-            consumed += n.toInt()
-            return n
-        }
-        override fun close() {}
-    }
 
     /** Opens with a fresh scratch; the engine retains the source for lazy reads. */
     private fun opened(bytes: ByteArray, maxChunk: Int = Int.MAX_VALUE): ImageEngine {
@@ -185,8 +173,9 @@ class WbmpEngineTest {
 
     @Test
     fun headerOnlyFileSettlesWithZeroRowsDecoded() {
-        // Nothing decodable: the FIRST call performs the settled lift (zero-filled
-        // remainder). The verdict reports the DECODED-row count — 0 — the native
+        // Nothing decodable: the FIRST call performs the settled lift (the
+        // never-decoded rows zero-filled). The verdict reports the DECODED-row count —
+        // 0 — the native
         // whole-input `*rows = region_delivered` semantic, so both driver regimes land
         // on the truthful decodedRows (the placement cursor is the caller's concern).
         val engine = opened(wbmp(4, 2, ByteArray(0)))
@@ -214,8 +203,8 @@ class WbmpEngineTest {
         assertTrue(buffer.copyOfRange(16, 32).all { it == 0x5A.toByte() }, "nothing is written before the lift")
         val lift = engine.read(0, buffer, 16, 16, 1)
         assertEquals(EngineStatus.IncompleteInput, lift.status)
-        assertEquals(1, lift.rows, "the lift reports the remainder")
-        assertTrue(buffer.copyOfRange(16, 32).all { it == 0.toByte() }, "the lift zero-fills the remainder")
+        assertEquals(1, lift.rows, "the lift reports the DECODED-row count")
+        assertTrue(buffer.copyOfRange(16, 32).all { it == 0.toByte() }, "the lift zero-fills the never-decoded rows")
         // Sticky repeat.
         assertEquals(0, engine.read(0, buffer, 16, 16, 1).rows)
     }
@@ -323,11 +312,24 @@ class WbmpEngineTest {
     @Test
     fun tenGroupDimensionsReachTheLimitVerdict() {
         // R2 (T1 re-review): a 10-group uintvar spans ≥ 2^63 — the accumulation must
-        // saturate into the LIMIT verdict, never a negative (0×1) engine.
+        // saturate into the LIMIT verdict, never a negative (0×1) engine. The binding
+        // probe is exactly ten groups: nine continuations plus the terminating byte.
         val refused = refused(
             byteArrayOf(0x00, 0x00) + ByteArray(10) { 0x80.toByte() } + byteArrayOf(0x01) + multibyte(2),
         )
         assertEquals(EngineStatus.Limit, refused.status)
+        // The exact probe: `80×9 01` (2^63 at the tenth group) → Limit, NOT Ready 0×1.
+        assertEquals(
+            EngineStatus.Limit,
+            refused(byteArrayOf(0x00, 0x00) + ByteArray(9) { 0x80.toByte() } + byteArrayOf(0x01, 0x01)).status,
+            "the ten-group dimension saturates",
+        )
+        // `80×9 02` would wrap to 0 without the pre-add saturation — still Limit.
+        assertEquals(
+            EngineStatus.Limit,
+            refused(byteArrayOf(0x00, 0x00) + ByteArray(9) { 0x80.toByte() } + byteArrayOf(0x02, 0x01)).status,
+            "the ten-group dimension saturates before the wrap-to-zero",
+        )
     }
 
     @Test

@@ -83,12 +83,12 @@ internal class BmpEngine private constructor(
 
     // The RLE state machine (FILE coordinates: `rleY` 0 = the first stored row).
     private var rleX = 0
-    /** Whether the current RLE row has painted pixels (a bare EOL is then redundant). */
-    private var paintedInRow = false
+    /** Whether the previous op auto-staged a full-width row (only then is an EOL redundant). */
+    private var justAutoStaged = false
     private var rleY = 0
     private var rleDone = false
     private var rleCorrupt = false
-    private var rleBudget = 0
+    private var rleBudget = 0L
     private var pendingFileRow = 0
     private var pendingRow: ByteArray? = null
 
@@ -151,7 +151,7 @@ internal class BmpEngine private constructor(
         val decoded = decodedRowCount()
         row = height
         latched = verdict
-        return EngineRead(EngineStatus.InvalidInput.takeIf { verdict == EngineStatus.InvalidInput } ?: verdict, decoded)
+        return EngineRead(verdict, decoded)
     }
 
     /** The decoded-row truth at this moment: staged image rows (each counted once). */
@@ -224,9 +224,10 @@ internal class BmpEngine private constructor(
             return if (staging[targetImageRow] != null) StageResult.STAGED else StageResult.EXHAUSTED
         }
         if (staging[targetImageRow] != null) return StageResult.STAGED
-        rleBudget = 1024 + width * height * 2 + height * 8 // anti-loop bound
+        // The anti-loop bound in Long: width·height·2 overflows Int for e.g. 32768².
+        rleBudget = 1024L + width.toLong() * height * 2L + height * 8L
         while (true) {
-            if (--rleBudget < 0) {
+            if (--rleBudget < 0L) {
                 // Anti-loop bound exceeded: corruption — the read loop settles
                 // InvalidInput (zero-filling the undelivered rows).
                 rleCorrupt = true
@@ -242,7 +243,6 @@ internal class BmpEngine private constructor(
             if (pendingRow == null) {
                 pendingFileRow = rleY
                 pendingRow = blackRow()
-                paintedInRow = false
             }
             val op = (pullByte() ?: return if (staging[targetImageRow] != null) {
                 StageResult.STAGED
@@ -252,7 +252,7 @@ internal class BmpEngine private constructor(
                     StageResult.STAGED
                 } else StageResult.EXHAUSTED).toInt()
                 paintRun(pendingRow!!, index, op)
-                paintedInRow = true
+                justAutoStaged = rleX >= width
                 if (rleX >= width) stagePending()
                 if (staging[targetImageRow] != null) return StageResult.STAGED
                 continue
@@ -261,16 +261,18 @@ internal class BmpEngine private constructor(
                 StageResult.STAGED
             } else StageResult.EXHAUSTED).toInt() and 0xFF
             when (escape) {
-                0 -> if (paintedInRow) {
-                    stagePending() // end of line
-                } // else: redundant after a full-width run — no extra black row
+                0 -> if (justAutoStaged) {
+                    justAutoStaged = false // redundant: the previous op filled the row exactly
+                } else {
+                    stagePending() // end of line — a bare EOL ends a blank line and advances
+                }
                 1 -> { // end of bitmap: the rest of the frame is the black fill
                     stagePending()
                     stageBlackFrom(rleY) // rleY is already the first unpainted row
                     rleDone = true
                     return if (staging[targetImageRow] != null) StageResult.STAGED else StageResult.EXHAUSTED
                 }
-                2 -> { // delta: x += dx, y += dy; only the skipped rows decode black
+                2 -> { // delta: the position moves dx right and dy up FROM the current position
                     val dx = (pullByte() ?: return if (staging[targetImageRow] != null) {
                         StageResult.STAGED
                     } else StageResult.EXHAUSTED).toInt()
@@ -282,10 +284,12 @@ internal class BmpEngine private constructor(
                         stagePending()
                         return StageResult.CORRUPT
                     }
+                    val fromX = rleX
+                    justAutoStaged = false
                     if (dy > 0) {
                         val current = pendingFileRow // the row being abandoned
                         stagePending() // stages it (its unpainted tail is black); rleY = current + 1
-                        rleX = dx // the position resumes at x = dx on the landed row
+                        rleX = fromX + dx // the landing column is relative to where we were
                         stageBlackFrom(current + 1, current + dy - 1) // the rows jumped over
                         rleY = minOf(current + dy, height)
                         if (rleY >= height) {
@@ -293,7 +297,7 @@ internal class BmpEngine private constructor(
                             return if (staging[targetImageRow] != null) StageResult.STAGED else StageResult.EXHAUSTED
                         }
                     } else {
-                        rleX += dx
+                        rleX = fromX + dx
                     }
                 }
                 else -> { // absolute mode: `escape` literal indices, padded to even bytes
@@ -301,7 +305,7 @@ internal class BmpEngine private constructor(
                         StageResult.STAGED
                     } else StageResult.EXHAUSTED
                     paintAbsolute(pendingRow!!, payload, escape)
-                    paintedInRow = true
+                    justAutoStaged = rleX >= width
                     if (rleX >= width) stagePending()
                     if (staging[targetImageRow] != null) return StageResult.STAGED
                 }
@@ -316,10 +320,21 @@ internal class BmpEngine private constructor(
             else -> ((count + 1) / 2) + (((count + 1) / 2) and 1)
         }
 
-    /** The black opaque pixels of one row (the fill for skipped/undecoded rows). */
+    /** The black opaque pixels of one row (a FRESH array — pending rows get painted into). */
     private fun blackRow(): ByteArray {
         val row = ByteArray(pixelWidth)
         for (i in 3 until pixelWidth step 4) row[i] = -1 // opaque
+        return row
+    }
+
+    /** The shared fill row for staged black rows (read-only once staged, so one array serves all). */
+    private var sharedBlackFill: ByteArray? = null
+
+    private fun sharedBlackRow(): ByteArray {
+        val existing = sharedBlackFill
+        if (existing != null) return existing
+        val row = blackRow()
+        sharedBlackFill = row
         return row
     }
 
@@ -337,7 +352,7 @@ internal class BmpEngine private constructor(
     private fun stageBlackFrom(fileRow: Int, through: Int = height - 1) {
         for (candidate in fileRow..through) {
             val slot = if (topDown) candidate else height - 1 - candidate
-            if (slot in 0 until height && staging[slot] == null) staging[slot] = blackRow()
+            if (slot in 0 until height && staging[slot] == null) staging[slot] = sharedBlackRow()
         }
     }
 
@@ -386,9 +401,8 @@ internal class BmpEngine private constructor(
                 rleX++
             }
         }
-        // The absolute-mode payload pads to an even byte count (the spec's alignment).
-        val used = if (rle == 1) count else (count + 1) / 2
-        if (used and 1 == 1 && scratch.size > 0L) scratch.skip(1)
+        // The pull (`absolutePayloadBytes`) already consumed the 16-bit word pad —
+        // exactly once, independent of how the source chunks.
     }
 
     /** Places one palette-indexed pixel at [x] (beyond-palette indices render opaque black). */
@@ -503,7 +517,6 @@ internal class BmpEngine private constructor(
             var compression: Long = 0
             var clrUsed: Long = 0
             var masks: ChannelMasks? = null
-            var bitfieldsInHeader = false
 
             if (core) {
                 width = (reader.u16le() ?: return truncatedDib()).toLong()
@@ -522,11 +535,17 @@ internal class BmpEngine private constructor(
                 clrUsed = reader.u32le() ?: return truncatedDib()
                 reader.u32le() ?: return truncatedDib() // colors important
                 if (headerSize == 108L || headerSize == 124L) {
-                    val r = reader.u32le() ?: return truncatedDib()
-                    val g = reader.u32le() ?: return truncatedDib()
-                    val b = reader.u32le() ?: return truncatedDib()
-                    val a = reader.u32le() ?: return truncatedDib()
-                    masks = ChannelMasks(r, g, b, a)
+                    if (compression == 3L) {
+                        // The channel masks are honoured only under BI_BITFIELDS;
+                        // under BI_RGB the fields are ignored (mainstream decoders).
+                        val r = reader.u32le() ?: return truncatedDib()
+                        val g = reader.u32le() ?: return truncatedDib()
+                        val b = reader.u32le() ?: return truncatedDib()
+                        val a = reader.u32le() ?: return truncatedDib()
+                        masks = ChannelMasks(r, g, b, a)
+                    } else {
+                        reader.skip(16) // R/G/B/A mask fields, not honoured under this compression
+                    }
                     reader.u32le() ?: return truncatedDib() // colour space type
                     reader.skip(36) // CIE XYZ endpoints: 3 × CIEXYZTRIPLE (12 bytes each)
                     reader.u32le() ?: return truncatedDib() // gamma red
@@ -535,10 +554,9 @@ internal class BmpEngine private constructor(
                     if (headerSize == 124L) {
                         reader.u32le() ?: return truncatedDib() // intent
                         reader.u32le() ?: return truncatedDib() // profile data
-                        reader.u32le() ?: return truncatedDib() // profile flags
+                        reader.u32le() ?: return truncatedDib() // profile size (bV5ProfileSize)
                         reader.u32le() ?: return truncatedDib() // reserved
                     }
-                    bitfieldsInHeader = true
                 }
             }
             if (planes != 1) {
@@ -565,8 +583,8 @@ internal class BmpEngine private constructor(
             }
 
             // Compression dispatch (BI_RGB 0, BI_RLE8 1, BI_RLE4 2, BI_BITFIELDS 3,
-            // BI_JPEG 4, BI_PNG 5; CORE carries none).
-            var bitfieldsAfterHeader = false
+            // BI_JPEG 4, BI_PNG 5, BI_ALPHABITFIELDS 6; CORE carries none).
+            var masksBytesAfterHeader = 0L
             if (core) {
                 compression = 0L // CORE has no compression field: BI_RGB
             } else when (compression) {
@@ -580,20 +598,28 @@ internal class BmpEngine private constructor(
                 3L -> if (bpp != 16 && bpp != 32) {
                     return EngineOpen.Refused(EngineStatus.InvalidInput, "BI_BITFIELDS requires 16 or 32 bpp, got $bpp")
                 } else if (headerSize == 40L) {
-                    // The three channel masks follow the 40-byte header.
+                    // The three channel masks follow the 40-byte header; when 16 bytes
+                    // remain before the pixels, a 4th (alpha) mask travels with them
+                    // (the ffmpeg layout — M5: without it the alpha dropped silently).
                     val r = reader.u32le() ?: return truncatedDib()
                     val g = reader.u32le() ?: return truncatedDib()
                     val b = reader.u32le() ?: return truncatedDib()
-                    masks = ChannelMasks(r, g, b, 0)
-                    bitfieldsAfterHeader = true
+                    val fourMasks = dataOffset - (14L + headerSize) >= 16L
+                    val a = if (fourMasks) reader.u32le() ?: return truncatedDib() else 0L
+                    masks = ChannelMasks(r, g, b, a)
+                    masksBytesAfterHeader = if (fourMasks) 16L else 12L
                 }
                 4L, 5L -> return EngineOpen.Refused(
                     EngineStatus.Unsupported,
                     "a BMP with an embedded JPEG/PNG payload (compression $compression) is not decodable",
                 )
+                6L -> return EngineOpen.Refused(
+                    EngineStatus.Unsupported,
+                    "BI_ALPHABITFIELDS (compression 6) is not supported",
+                )
                 else -> return EngineOpen.Refused(
                     EngineStatus.Unsupported,
-                    "BMP compression $compression is not defined",
+                    "BMP compression $compression is not supported",
                 )
             }
 
@@ -626,15 +652,14 @@ internal class BmpEngine private constructor(
             }
 
             // 16 bpp without explicit masks: the default 5-5-5 (32 bpp BI_RGB without
-            // masks is the plain BGRA layout handled by the defaults below).
-            val effectiveMasks = when {
-                bpp == 16 && masks == null && compression == 3L -> ChannelMasks(0x7C00, 0x03E0, 0x001F, 0)
-                else -> masks
-            }
+            // masks is the plain BGRA layout handled by the defaults below). Masks
+            // (from a V4/V5 header or after an INFO header) exist only under
+            // BI_BITFIELDS — under BI_RGB they are left null by the gating above.
+            val effectiveMasks = masks
 
             // Align the source to the pixel-data offset (the D6 entry end).
             val consumed = 14L + headerSize +
-                (if (bitfieldsAfterHeader) 12L else 0L) +
+                masksBytesAfterHeader +
                 paletteEntries * entrySize
             if (dataOffset < consumed) {
                 return EngineOpen.Refused(
@@ -671,8 +696,8 @@ internal class BmpEngine private constructor(
         private data class ChannelMasks(val red: Long, val green: Long, val blue: Long, val alpha: Long) {
             fun extractByte(pixel: Int, mask: Long): Byte {
                 if (mask == 0L) return 0
-                val bits = java.lang.Long.bitCount(mask)
-                val shift = java.lang.Long.numberOfTrailingZeros(mask)
+                val bits = mask.countOneBits()
+                val shift = mask.countTrailingZeroBits()
                 val value = ((pixel.toLong() and mask) shr shift).toInt()
                 val max = (1 shl bits) - 1
                 val scaled = if (bits >= 8) value shr (bits - 8) else ((value * 255) + max / 2) / max

@@ -4,8 +4,6 @@ import kotlinx.io.Buffer
 import kotlinx.io.RawSource
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
-import java.nio.file.Files
-import java.nio.file.Path
 import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -19,19 +17,6 @@ import kotlin.test.assertTrue
  * classification the BufferedImage carries (WAP-237 §4.5.1: white=1, black=0, opaque).
  */
 class WbmpImageIoOracleTest {
-
-    private class ChunkedSource(private val data: ByteArray, private val maxChunk: Int) : RawSource {
-        override fun readAtMostTo(sink: Buffer, byteCount: Long): Long {
-            val n = minOf(byteCount, maxChunk.toLong(), (data.size - consumed).toLong())
-            if (n <= 0L) return -1L
-            sink.write(data, consumed, consumed + n.toInt())
-            consumed += n.toInt()
-            return n
-        }
-        var consumed = 0
-            private set
-        override fun close() {}
-    }
 
     @Test
     fun jdkWrittenWbmpDecodesWithTheEngine() {

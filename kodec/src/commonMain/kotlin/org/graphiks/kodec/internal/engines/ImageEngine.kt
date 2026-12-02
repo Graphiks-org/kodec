@@ -36,7 +36,8 @@ internal interface ImageEngine : AutoCloseable {
      * written into [dst] at [offset] with the given [stride] (32-bit pixels,
      * [stride] bytes per row). The verdicts follow the native read contract:
      * [EngineStatus.Rows] while progress is made, [EngineStatus.Done] when the frame
-     * completes, a settled verdict lifting the whole remainder once the stream can
+     * completes, a settled verdict lifting the decoded rows to their positions (the
+     * never-decoded ones zero-filled) once the stream can
      * make no more progress, and terminal verdicts repeating with `rows = 0` until
      * [restart]. Out-of-range frames answer [EngineStatus.InvalidArgument].
      */

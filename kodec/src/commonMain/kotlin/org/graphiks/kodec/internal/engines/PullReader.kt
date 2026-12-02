@@ -43,11 +43,19 @@ internal class PullReader(private val source: RawSource, private val scratch: Bu
         var value = 0L
         var shift = 0L
         while (true) {
+            if (shift >= 63L) {
+                // A tenth group would land at (or past) bit 63 — saturate, but still
+                // consume the group so the stream stays aligned (R2: `80×9 01` must
+                // yield the Limit verdict, not a wrapped 0×1 or a shifted stream).
+                var tail = byte() ?: return null
+                while (tail.toInt() and 0x80 != 0) tail = byte() ?: return null
+                return Long.MAX_VALUE
+            }
             val b = byte() ?: return null
             value += (b.toLong() and 0x7F) shl shift.toInt()
             if (b.toInt() and 0x80 == 0) return value
             shift += 7
-            if (value < 0 || shift > 63) return Long.MAX_VALUE // saturate: the caller's limit verdict
+            if (value < 0) return Long.MAX_VALUE // saturate: the caller's limit verdict
         }
     }
 

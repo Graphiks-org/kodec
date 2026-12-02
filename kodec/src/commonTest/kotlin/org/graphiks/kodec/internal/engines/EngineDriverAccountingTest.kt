@@ -20,19 +20,6 @@ import kotlin.test.assertTrue
  */
 class EngineDriverAccountingTest {
 
-    private class ChunkedSource(private val data: ByteArray, private val maxChunk: Int) : RawSource {
-        override fun readAtMostTo(sink: Buffer, byteCount: Long): Long {
-            val n = minOf(byteCount, maxChunk.toLong(), (data.size - consumed).toLong())
-            if (n <= 0L) return -1L
-            sink.write(data, consumed, consumed + n.toInt())
-            consumed += n.toInt()
-            return n
-        }
-        var consumed = 0
-            private set
-        override fun close() {}
-    }
-
     /** A bottom-up 24bpp BMP truncated to [rows] of its `height` pixel rows. */
     private fun truncatedBmp(width: Int, height: Int, rows: Int): ByteArray {
         val stride = ((width * 24 + 31) / 32) * 4

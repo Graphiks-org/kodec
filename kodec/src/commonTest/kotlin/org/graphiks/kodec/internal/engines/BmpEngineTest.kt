@@ -2,8 +2,6 @@ package org.graphiks.kodec.internal.engines
 
 import kotlinx.io.Buffer
 import kotlinx.io.RawSource
-import java.nio.file.Files
-import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -28,19 +26,6 @@ private fun quad(b: Int, g: Int, r: Int): ByteArray = byteArrayOf(b.toByte(), g.
  * asserted against the documented mapping.
  */
 class BmpEngineTest {
-
-    private class ChunkedSource(private val data: ByteArray, private val maxChunk: Int) : RawSource {
-        override fun readAtMostTo(sink: Buffer, byteCount: Long): Long {
-            val n = minOf(byteCount, maxChunk.toLong(), (data.size - consumed).toLong())
-            if (n <= 0L) return -1L
-            sink.write(data, consumed, consumed + n.toInt())
-            consumed += n.toInt()
-            return n
-        }
-        var consumed = 0
-            private set
-        override fun close() {}
-    }
 
     /** Builds a BMP file: file header + DIB header + optional masks + palette + pixels. */
     private fun bmp(
@@ -97,14 +82,6 @@ class BmpEngineTest {
         return when (opened) {
             is EngineOpen.Ready -> opened.engine
             is EngineOpen.Refused -> fail("unexpected refusal: ${opened.status} ${opened.detail}")
-        }
-    }
-
-    private fun openDiagnostic(bytes: ByteArray): String {
-        val opened = BmpEngine.open(ChunkedSource(bytes, Int.MAX_VALUE), Buffer())
-        return when (opened) {
-            is EngineOpen.Ready -> "Ready ${opened.engine.width}x${opened.engine.height} alpha=${opened.engine.alphaMode}"
-            is EngineOpen.Refused -> "Refused ${opened.status} ${opened.detail}"
         }
     }
 
@@ -207,12 +184,10 @@ class BmpEngineTest {
         // V4 with a non-zero alpha mask: straight alpha → UNPREMULTIPLIED, the mask
         // extracted (0x40 → 64).
         val bytes = bmp(1, 1, 32, compression = 3, v4 = true, pixels = byteArrayOf(0x10, 0x20, 0x30, 0x40))
-        println("DBG V4 open: " + openDiagnostic(bytes))
         val engine = opened(bytes)
         assertEquals(AlphaMode.UNPREMULTIPLIED, engine.alphaMode, "V4 alpha mask declares straight alpha")
         val buffer = ByteArray(4)
         assertEquals(EngineStatus.Done, engine.read(0, buffer, 0, 4, 1).status)
-        println("DBG V4 buffer: " + buffer.toList().map { it.toInt() })
         assertPixel(buffer, 0, 4, 0, intArrayOf(48, 32, 16, 64), "32bpp V4 alpha extraction")
         engine.close()
     }
@@ -271,7 +246,6 @@ class BmpEngineTest {
     fun v5HeaderDecodes() {
         val bytes = bmp(1, 1, 32, v5 = true, pixels = byteArrayOf(0x10, 0x20, 0x30, -1))
         val buffer = decoded(bytes)
-        println("DBG V5 buffer: " + buffer.toList().map { it.toInt() })
         assertPixel(buffer, 0, 4, 0, intArrayOf(48, 32, 16, -1), "V5 BI_RGB 32bpp is opaque (alpha mask 0)")
     }
 
@@ -334,24 +308,245 @@ class BmpEngineTest {
         )
         for (x in 0 until 6) assertPixel(buffer, 2, 24, x, row1[x], "RLE4 image row 2 (absolute) pixel $x")
         for (x in 0 until 6) assertPixel(buffer, 1, 24, x, row0[x], "RLE4 image row 1 pixel $x")
-        // File row 3 is never painted: the EOB fills it opaque black (the RLE remainder).
+        // File row 3 is never painted: the EOB fills it opaque black (the frame remainder is black).
         for (x in 0 until 6) assertPixel(buffer, 0, 24, x, intArrayOf(0, 0, 0, -1), "RLE4 image row 0 (EOB black fill) pixel $x")
     }
 
+    /** A grey-scale palette: entry [i] renders (i, i, i, opaque). */
+    private fun greyPalette(entries: Int): ByteArray {
+        val out = ByteArray(entries * 4)
+        for (i in 0 until entries) {
+            out[i * 4] = i.toByte()
+            out[i * 4 + 1] = i.toByte()
+            out[i * 4 + 2] = i.toByte()
+            // the reserved 4th byte is unused for indexed entries
+        }
+        return out
+    }
+
     @Test
-    fun rle4AbsoluteNibblePaddingIsConsumed() {
-        // 3×1, absolute 3 nibbles → 2 payload bytes, EVEN count so no pad byte: the
-        // third nibble pair is padding (never decoded).
-        val palette = quad(0, 0, 0) + quad(255, 255, 255) + quad(0, 0, 255) // entry 2 = red
+    fun rleAbsoluteOddPayloadPadIsConsumedExactlyOnce() {
+        // B1: the 16-bit word pad travels with the pulled payload — consumed exactly
+        // once. RLE4 count 5: 3 payload bytes + 1 pad; RLE8 count 5: 5 + 1. A second
+        // consumption would eat the next op and make the decode chunk-dependent.
+        val rle4 = bmp(
+            6, 2, 4, compression = 2, palette = greyPalette(16), clrUsed = 16,
+            pixels = byteArrayOf(
+                0x00, 0x05, 0x12, 0x34, 0x50, 0x00, // absolute 5 (1 2 3 4 5) + pad
+                0x01, 0x06, // run 1 of the high nibble (0): the row completes
+                0x00, 0x01, // EOB
+            ),
+        )
+        val rle4Row = listOf(1, 2, 3, 4, 5, 0)
+        for (chunk in intArrayOf(Int.MAX_VALUE, 1)) {
+            val buffer = decoded(rle4, chunk)
+            for (x in 0 until 6) {
+                assertPixel(buffer, 1, 24, x, intArrayOf(rle4Row[x], rle4Row[x], rle4Row[x], -1), "RLE4 absolute 5 @$chunk pixel $x")
+            }
+            assertPixel(buffer, 0, 24, 0, intArrayOf(0, 0, 0, -1), "RLE4 absolute 5 @$chunk: image row 0 is the EOB fill")
+        }
+        val rle8 = bmp(
+            6, 2, 8, compression = 1, palette = greyPalette(256), clrUsed = 256,
+            pixels = byteArrayOf(
+                0x00, 0x05, 0x10, 0x20, 0x30, 0x40, 0x50, 0x00, // absolute 5 + pad
+                0x01, 0x06, // run 1 of index 6
+                0x00, 0x01, // EOB
+            ),
+        )
+        val rle8Row = listOf(0x10, 0x20, 0x30, 0x40, 0x50, 6)
+        for (chunk in intArrayOf(Int.MAX_VALUE, 1)) {
+            val buffer = decoded(rle8, chunk)
+            for (x in 0 until 6) {
+                assertPixel(buffer, 1, 24, x, intArrayOf(rle8Row[x], rle8Row[x], rle8Row[x], -1), "RLE8 absolute 5 @$chunk pixel $x")
+            }
+        }
+    }
+
+    @Test
+    fun rle8AbsoluteCountOf255ConsumesOnePad() {
+        // The widest absolute run: 255 literals + one pad byte; the op after it must
+        // not be swallowed (B1) under any chunking.
+        val literals = ByteArray(255) { (it + 1).toByte() }
+        val pixels = byteArrayOf(0x00, 0xFF.toByte()) + literals + byteArrayOf(0x00) +
+            byteArrayOf(0x01, 0x00) + // run 1 of index 0 completes the 256-wide row
+            byteArrayOf(0x00, 0x01) // EOB
+        val bytes = bmp(256, 1, 8, compression = 1, palette = greyPalette(256), clrUsed = 256, pixels = pixels)
+        for (chunk in intArrayOf(Int.MAX_VALUE, 7, 1)) {
+            val buffer = decoded(bytes, chunk)
+            for (x in 0 until 255) {
+                assertPixel(buffer, 0, 1024, x, intArrayOf(x + 1, x + 1, x + 1, -1), "count-255 @$chunk pixel $x")
+            }
+            assertPixel(buffer, 0, 1024, 255, intArrayOf(0, 0, 0, -1), "count-255 @$chunk pixel 255 (the run-1 index)")
+        }
+    }
+
+    /** The MSDN "Bitmap Compression" RLE8 worked example, verbatim. */
+    private fun msdnRle8File(): ByteArray = bmp(
+        20, 3, 8, compression = 1, palette = greyPalette(256), clrUsed = 256,
+        pixels = byteArrayOf(
+            0x03, 0x04, // row 0: run 3 of 04
+            0x05, 0x06, // row 0: run 5 of 06
+            0x00, 0x03, 0x45, 0x56, 0x67, 0x00, // row 0: absolute 3 (45 56 67) + pad
+            0x02, 0x78, // row 0: run 2 of 78 → x 11..12
+            0x00, 0x02, 0x05, 0x01, // delta: +5 right, +1 up → x 18 on row 1
+            0x02, 0x78, // row 1: 78 78 at x 18..19 (the row completes)
+            0x00, 0x00, // EOL after a full row: redundant
+            0x09, 0x1E, // row 2: 1E ×9
+            0x00, 0x01, // EOB
+        ),
+    )
+
+    /** The MSDN "Bitmap Compression" RLE4 worked example, verbatim. */
+    private fun msdnRle4File(): ByteArray = bmp(
+        27, 3, 4, compression = 2, palette = greyPalette(16), clrUsed = 16,
+        pixels = byteArrayOf(
+            0x03, 0x04, // row 0: run 3 of the nibble pair (0, 4)
+            0x05, 0x06, // row 0: run 5 of (0, 6)
+            0x00, 0x06, 0x45, 0x56, 0x67, 0x00, // row 0: absolute 6 (4 5 5 6 6 7) + pad
+            0x04, 0x78, // row 0: run 4 of (7, 8) → x 14..17
+            0x00, 0x02, 0x05, 0x01, // delta: +5 right, +1 up → x 23 on row 1
+            0x04, 0x78, // row 1: 7 8 7 8 at x 23..26 (the row completes)
+            0x00, 0x00, // EOL: redundant
+            0x09, 0x1E, // row 2: 1 E 1 E 1 E 1 E 1
+            0x00, 0x01, // EOB
+        ),
+    )
+
+    @Test
+    fun msdnRle8WorkedExampleDecodesByteExact() {
+        // The MSDN worked example byte-exact under every chunking — the cheapest
+        // oracle covering B1 (pad once), N1 (relative delta: x 13 + 5 = 18) and N2
+        // (the EOL after the full row is redundant).
+        val bytes = msdnRle8File()
+        val stride = 80
+        for (chunk in intArrayOf(Int.MAX_VALUE, 7, 1)) {
+            val buffer = decoded(bytes, chunk)
+            val painted = intArrayOf(0x04, 0x04, 0x04, 0x06, 0x06, 0x06, 0x06, 0x06, 0x45, 0x56, 0x67, 0x78, 0x78)
+            for (x in 0 until 13) {
+                assertPixel(buffer, 2, stride, x, intArrayOf(painted[x], painted[x], painted[x], -1), "MSDN RLE8 @$chunk row 2 pixel $x")
+            }
+            for (x in 13 until 20) {
+                assertPixel(buffer, 2, stride, x, intArrayOf(0, 0, 0, -1), "MSDN RLE8 @$chunk row 2 fill pixel $x")
+            }
+            for (x in 0 until 18) {
+                assertPixel(buffer, 1, stride, x, intArrayOf(0, 0, 0, -1), "MSDN RLE8 @$chunk row 1 skip pixel $x")
+            }
+            assertPixel(buffer, 1, stride, 18, intArrayOf(0x78, 0x78, 0x78, -1), "MSDN RLE8 @$chunk row 1 pixel 18 (post-delta)")
+            assertPixel(buffer, 1, stride, 19, intArrayOf(0x78, 0x78, 0x78, -1), "MSDN RLE8 @$chunk row 1 pixel 19")
+            for (x in 0 until 9) {
+                assertPixel(buffer, 0, stride, x, intArrayOf(0x1E, 0x1E, 0x1E, -1), "MSDN RLE8 @$chunk row 0 pixel $x")
+            }
+            for (x in 9 until 20) {
+                assertPixel(buffer, 0, stride, x, intArrayOf(0, 0, 0, -1), "MSDN RLE8 @$chunk row 0 fill pixel $x")
+            }
+        }
+    }
+
+    @Test
+    fun msdnRle4WorkedExampleDecodesByteExact() {
+        val bytes = msdnRle4File()
+        val stride = 27 * 4
+        for (chunk in intArrayOf(Int.MAX_VALUE, 7, 1)) {
+            val buffer = decoded(bytes, chunk)
+            val painted = intArrayOf(0, 4, 0, 0, 6, 0, 6, 0, 4, 5, 5, 6, 6, 7, 7, 8, 7, 8)
+            for (x in 0 until 18) {
+                assertPixel(buffer, 2, stride, x, intArrayOf(painted[x], painted[x], painted[x], -1), "MSDN RLE4 @$chunk row 2 pixel $x")
+            }
+            for (x in 18 until 27) {
+                assertPixel(buffer, 2, stride, x, intArrayOf(0, 0, 0, -1), "MSDN RLE4 @$chunk row 2 fill pixel $x")
+            }
+            for (x in 0 until 23) {
+                assertPixel(buffer, 1, stride, x, intArrayOf(0, 0, 0, -1), "MSDN RLE4 @$chunk row 1 skip pixel $x")
+            }
+            val tail = intArrayOf(7, 8, 7, 8)
+            for (i in 0 until 4) {
+                assertPixel(buffer, 1, stride, 23 + i, intArrayOf(tail[i], tail[i], tail[i], -1), "MSDN RLE4 @$chunk row 1 pixel ${23 + i}")
+            }
+            val last = intArrayOf(1, 14, 1, 14, 1, 14, 1, 14, 1)
+            for (x in 0 until 9) {
+                assertPixel(buffer, 0, stride, x, intArrayOf(last[x], last[x], last[x], -1), "MSDN RLE4 @$chunk row 0 pixel $x")
+            }
+            for (x in 9 until 27) {
+                assertPixel(buffer, 0, stride, x, intArrayOf(0, 0, 0, -1), "MSDN RLE4 @$chunk row 0 fill pixel $x")
+            }
+        }
+    }
+
+    @Test
+    fun rleDecodeIsChunkingInvariant() {
+        // §6.6 #10: the same bytes through 1-byte, 7-byte and whole-file feeds decode
+        // to identical pixels (the removed pad-skip only fired while the scratch held
+        // bytes — chunk-dependent).
+        val whole8 = decoded(msdnRle8File())
+        val whole4 = decoded(msdnRle4File())
+        for (chunk in intArrayOf(7, 1)) {
+            assertTrue(decoded(msdnRle8File(), chunk).contentEquals(whole8), "RLE8 decodes identically at chunk $chunk")
+            assertTrue(decoded(msdnRle4File(), chunk).contentEquals(whole4), "RLE4 decodes identically at chunk $chunk")
+        }
+    }
+
+    @Test
+    fun deltaLandsRelativeToThePaintedPosition() {
+        // N1: delta (dx, dy) moves from the CURRENT position (MSDN: "offset … from the
+        // current position") — x = 1 + 1 = 2, not an absolute x = 1.
         val pixels = byteArrayOf(
-            0x00, 0x03, 0x10, 0x20, // absolute 3: nibbles 1, 0, 2 (the 4th is padding)
+            0x01, 0x01, // row 0: one pixel of index 1 at x 0
+            0x00, 0x02, 0x01, 0x01, // delta +1 right, +1 up
+            0x01, 0x02, // one pixel of index 2 at x 2 on row 1
             0x00, 0x01, // EOB
         )
-        val bytes = bmp(3, 1, 4, compression = 2, palette = palette, clrUsed = 3, pixels = pixels)
+        val bytes = bmp(4, 3, 8, compression = 1, palette = greyPalette(4), clrUsed = 4, pixels = pixels)
         val buffer = decoded(bytes)
-        assertPixel(buffer, 0, 12, 0, intArrayOf(255, 255, 255, -1), "absolute nibble 1 (white)")
-        assertPixel(buffer, 0, 12, 1, intArrayOf(0, 0, 0, -1), "absolute nibble 0 (black)")
-        assertPixel(buffer, 0, 12, 2, intArrayOf(255, 0, 0, -1), "absolute nibble 2 (red)")
+        assertPixel(buffer, 2, 16, 0, intArrayOf(1, 1, 1, -1), "row 0 pixel 0")
+        assertPixel(buffer, 2, 16, 1, intArrayOf(0, 0, 0, -1), "row 0 pixel 1 (unpainted)")
+        assertPixel(buffer, 1, 16, 1, intArrayOf(0, 0, 0, -1), "row 1 pixel 1 (an absolute landing would paint here)")
+        assertPixel(buffer, 1, 16, 2, intArrayOf(2, 2, 2, -1), "row 1 pixel 2 (relative landing)")
+        assertPixel(buffer, 1, 16, 3, intArrayOf(0, 0, 0, -1), "row 1 pixel 3")
+        assertPixel(buffer, 0, 16, 0, intArrayOf(0, 0, 0, -1), "row 2 (EOB fill)")
+    }
+
+    @Test
+    fun blankRowsAdvanceTheLine() {
+        // N2: a bare `00 00` is END OF LINE — a blank line advances. Only an EOL
+        // directly after a full-width auto-stage is redundant.
+        val palette = quad(0, 0, 0) + quad(255, 255, 255)
+        val pixels = byteArrayOf(
+            0x00, 0x00, // a blank line (file row 0)
+            0x00, 0x00, // another blank line (file row 1)
+            0x04, 0x01, // file row 2: 4× white
+            0x00, 0x00, // redundant after the full-width run
+            0x00, 0x01, // EOB
+        )
+        val bytes = bmp(4, 4, 8, compression = 1, palette = palette, clrUsed = 2, pixels = pixels)
+        val buffer = decoded(bytes)
+        assertPixel(buffer, 1, 16, 0, intArrayOf(255, 255, 255, -1), "file row 2 lifts to image row 1 pixel 0")
+        assertPixel(buffer, 1, 16, 3, intArrayOf(255, 255, 255, -1), "file row 2 pixel 3")
+        assertPixel(buffer, 3, 16, 0, intArrayOf(0, 0, 0, -1), "blank file row 0 (opaque black)")
+        assertPixel(buffer, 2, 16, 0, intArrayOf(0, 0, 0, -1), "blank file row 1 (opaque black)")
+        assertPixel(buffer, 0, 16, 0, intArrayOf(0, 0, 0, -1), "EOB fill (file row 3)")
+    }
+
+    @Test
+    fun masksAreHonouredOnlyUnderBitfields() {
+        // N5: the channel masks (V4/V5 fields or after an INFO header) are honoured
+        // under BI_BITFIELDS only; under BI_RGB they are ignored (defaults apply).
+        val rgbBuffer = decoded(bmp(1, 1, 32, v5 = true, pixels = byteArrayOf(0x10, 0x20, 0x30, 0x40)))
+        assertPixel(rgbBuffer, 0, 4, 0, intArrayOf(48, 32, 16, -1), "V5 BI_RGB ignores the mask fields (opaque BGRA)")
+        val bfBuffer = decoded(bmp(1, 1, 32, compression = 3, v5 = true, pixels = byteArrayOf(0x10, 0x20, 0x30, 0x40)))
+        assertPixel(bfBuffer, 0, 4, 0, intArrayOf(48, 32, 16, 64), "V5 BI_BITFIELDS honours the declared masks")
+        // INFO + BI_BITFIELDS with a 4th (alpha) mask: dataOffset 70 = 14+40+16 → read.
+        val dib = u32(40) + i32(1) + i32(1) + u16(1) + u16(32) + u32(3) + u32(0) + i32(0) + i32(0) + u32(0) + u32(0)
+        val masks4 = u32(0x00FF0000.toInt()) + u32(0x0000FF00) + u32(0x000000FF) + u32(0xFF000000.toInt())
+        val offset4 = 14 + dib.size + masks4.size
+        val file4 = "BM".toByteArray(Charsets.US_ASCII) + u32(offset4 + 4) + u16(0) + u16(0) + u32(offset4) + dib + masks4 +
+            byteArrayOf(0x10, 0x20, 0x30, 0x40)
+        assertPixel(decoded(file4), 0, 4, 0, intArrayOf(48, 32, 16, 64), "INFO BI_BITFIELDS 4-mask alpha honoured")
+        // Only 12 mask bytes (dataOffset 66 < 70): no alpha mask → opaque.
+        val masks3 = u32(0x00FF0000.toInt()) + u32(0x0000FF00) + u32(0x000000FF)
+        val offset3 = 14 + dib.size + masks3.size
+        val file3 = "BM".toByteArray(Charsets.US_ASCII) + u32(offset3 + 4) + u16(0) + u16(0) + u32(offset3) + dib + masks3 +
+            byteArrayOf(0x10, 0x20, 0x30, 0x40)
+        assertPixel(decoded(file3), 0, 4, 0, intArrayOf(48, 32, 16, -1), "INFO BI_BITFIELDS 3 masks stay opaque")
     }
 
     // ── truncation + corruption ─────────────────────────────────────────────
@@ -372,8 +567,6 @@ class BmpEngineTest {
         // the bottom rows first, so image rows 3 and 4 carry pixels and the top rows
         // (0, 1, 2 — the never-stored rows) lift to zero.
         for (row in 0 until 5) {
-            print("DBG TRUNC row $row: " + accounting.buffer.copyOfRange(row * 8, row * 8 + 8).toList().map { it.toInt() })
-            println()
         }
         assertPixel(accounting.buffer, 4, 8, 0, intArrayOf(2, 1, 0, -1), "bottom-up truncation: image row 4 (bottom)")
         assertPixel(accounting.buffer, 3, 8, 0, intArrayOf(10, 9, 8, -1), "bottom-up truncation: image row 3")
