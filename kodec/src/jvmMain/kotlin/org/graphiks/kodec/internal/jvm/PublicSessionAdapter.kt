@@ -41,6 +41,12 @@ internal object PublicSessionAdapter {
 
     private const val CHUNK = 64 * 1024
 
+    /**
+     * The bytes the format sniff accumulates before the verdict: the longest
+     * magic any format identifies by (WebP: `RIFF` size `WEBP` spans 12).
+     */
+    private const val SNIFF_BYTES = 12
+
     /** The header state after the chunk loop, including the driver's continuation state. */
     private class Headers(
         val ready: Boolean,
@@ -106,7 +112,7 @@ internal object PublicSessionAdapter {
             }
             val streaming = !headers.eofReached
             driver = JvmDecodeDriver(
-                session, source, options, streaming, info.format,
+                session, source, options, streaming,
                 headers.chunk, headers.scratch, headers.sniffed, headers.eofReached,
             )
             return ImageDecodeSession(info, frames, native.repetition, options, driver)
@@ -136,20 +142,34 @@ internal object PublicSessionAdapter {
         var eof = false
         var verdict = Status.NeedInput
         var native: KdcInfo? = null
-        while (!eof) {
-            val read = source.readAtMostTo(scratch, CHUNK.toLong())
-            if (read <= 0L) {
-                eof = true
-                break
+        while (true) {
+            // Before the FIRST move, accumulate at least SNIFF_BYTES — the
+            // longest magic any format identifies by (WebP: RIFF size WEBP) —
+            // or end of stream, so the format verdict never depends on how
+            // the source chunks: a stream that hands out 1 byte per read is
+            // identified exactly like a whole-file one.
+            if (!sniffed && scratch.size < SNIFF_BYTES) {
+                if (source.readAtMostTo(scratch, CHUNK.toLong()) <= 0L) {
+                    eof = true
+                    if (scratch.size == 0L) break // the stream ended empty
+                } else {
+                    continue // keep accumulating; nothing moves before the verdict
+                }
             }
-            val count = read.toInt()
+            if (scratch.size == 0L) {
+                // Refill for the next push.
+                if (source.readAtMostTo(scratch, CHUNK.toLong()) <= 0L) {
+                    eof = true
+                    break
+                }
+            }
+            val count = minOf(scratch.size, CHUNK.toLong()).toInt()
             scratch.readAtMostTo(chunk, 0, count)
             if (!sniffed) {
-                // The sniff runs as soon as bytes are available; a short read
-                // is fine — not-yet-decodable formats are identified by their
-                // complete magic, anything else (native or unrecognized) is
-                // handed to the native session, whose verdict names the
-                // failure truthfully.
+                // The accumulated prefix — or the whole short stream —
+                // identifies the format. A native or unrecognized stream goes
+                // to the native session, whose verdict names the failure
+                // truthfully.
                 sniffed = true
                 val label = nonNativeLabel(chunk, count)
                 if (label != null) {
@@ -299,7 +319,6 @@ internal class JvmDecodeDriver internal constructor(
     private val options: DecodeOptions,
     /** `true` when the source drained and EOF was signalled at open (WebP). */
     private val streaming: Boolean,
-    private val format: ImageFormat,
     private var chunk: ByteArray,
     private var scratch: Buffer,
     private var sniffed: Boolean,
@@ -315,6 +334,12 @@ internal class JvmDecodeDriver internal constructor(
     /** Rows already written into the caller's buffer for the configured frame. */
     private var delivered = 0
 
+    /** Complete rows the engine decoded for the configured frame (the truth `Incomplete` reports). */
+    private var decodedRows = 0
+
+    /** Whether `session.eof()` was signalled on the read path. */
+    private var eofSignaled = false
+
     override fun outputSize(frame: Int): ImageSize {
         configureFor(frame)
         val size = session.outputSize()
@@ -327,46 +352,83 @@ internal class JvmDecodeDriver internal constructor(
         configureFor(frame)
         val total = buffer.size.height
         while (true) {
+            val before = delivered
             val read = session.read(
                 buffer.pixels,
-                offset = delivered * buffer.rowStride,
+                offset = before * buffer.rowStride,
                 stride = buffer.rowStride,
-                maxRows = total - delivered,
+                maxRows = total - before,
             )
             when (read.status) {
                 Status.NeedInput -> {
                     // The engine consumed everything buffered: push the next
-                    // chunk, or signal EOF once the source drained (the next
-                    // read settles the frame).
-                    feed()
+                    // chunk. When the source has drained, read once BEFORE
+                    // signalling EOF — that read delivers exactly the rows
+                    // the engine decoded, with their true count (kdc_api's
+                    // non-settled cap) — then signal EOF; the next read
+                    // settles the frame with the zero-filled remainder.
+                    if (feed()) continue
+                    if (!eofSignaled) {
+                        eofSignaled = true
+                        val pre = session.read(
+                            buffer.pixels,
+                            offset = before * buffer.rowStride,
+                            stride = buffer.rowStride,
+                            maxRows = total - before,
+                        )
+                        when (pre.status) {
+                            Status.Success -> {
+                                val n = pre.value ?: 0
+                                swapRange(buffer, before, before + n)
+                                delivered = 0
+                                decodedRows = 0
+                                return ImageDecodeSession.DriverOutcome.Complete
+                            }
+                            Status.Rows -> {
+                                val n = pre.value ?: 0
+                                delivered += n
+                                decodedRows += n
+                                swapRange(buffer, before, delivered)
+                                return ImageDecodeSession.DriverOutcome.Rows(n)
+                            }
+                            else -> session.eof()
+                        }
+                        continue
+                    }
+                    throw IllegalStateException(
+                        "the session still asks for input after end of stream",
+                    )
                 }
                 Status.Rows -> {
-                    // Rows delivered and the input exhausted: hand the result
-                    // back to the caller, who drives the next read (and the
-                    // next chunk push) — the D6 interleave.
-                    delivered += read.value ?: 0
-                    swapDelivered(buffer, delivered)
-                    return ImageDecodeSession.DriverOutcome.Rows(read.value ?: 0)
+                    val n = read.value ?: 0
+                    delivered += n
+                    decodedRows += n
+                    swapRange(buffer, before, delivered)
+                    return ImageDecodeSession.DriverOutcome.Rows(n)
                 }
                 Status.Success -> {
-                    delivered += read.value ?: 0
-                    swapDelivered(buffer, delivered)
+                    val n = read.value ?: 0
+                    swapRange(buffer, before, before + n)
                     delivered = 0
                     return ImageDecodeSession.DriverOutcome.Complete
                 }
                 Status.IncompleteInput -> {
-                    delivered += read.value ?: 0
-                    swapDelivered(buffer, delivered)
-                    val partial = delivered
+                    // The settled verdict: the native zero-fills the whole
+                    // remainder (its delivers_settled take = remaining), so
+                    // the PLACEMENT advances by the full remainder while
+                    // decodedRows keeps the engine's pre-EOF truth.
+                    swapRange(buffer, before, total)
+                    val decoded = decodedRows
                     delivered = 0
-                    return ImageDecodeSession.DriverOutcome.Partial(partial, DecodeError.TRUNCATED)
+                    decodedRows = 0
+                    return ImageDecodeSession.DriverOutcome.Partial(decoded, DecodeError.TRUNCATED)
                 }
                 Status.ErrorInInput, Status.InvalidInput -> {
-                    delivered += read.value ?: 0
-                    swapDelivered(buffer, delivered)
-                    val partial = delivered
+                    swapRange(buffer, before, total)
+                    val decoded = decodedRows
                     delivered = 0
-                    return ImageDecodeSession.DriverOutcome.Partial(partial, DecodeError.CORRUPT)
+                    decodedRows = 0
+                    return ImageDecodeSession.DriverOutcome.Partial(decoded, DecodeError.CORRUPT)
                 }
                 Status.Unsupported -> throw ImageDecodingException(
                     DecodeError.UNSUPPORTED_FEATURE,
@@ -398,17 +460,17 @@ internal class JvmDecodeDriver internal constructor(
     }
 
     /**
-     * Pushes the next chunk of the source, signalling EOF once it drained.
-     * Returns `false` when nothing more can be pushed. An `OutOfMemory`
-     * refusal throws the named exception; any definitive verdict that
-     * surfaces through the push is left for the next read to report.
+     * Pushes the next chunk of the source. Returns `false` when the source
+     * drained (EOF is then signalled by the read loop, after its pre-EOF
+     * read) or was drained earlier. An `OutOfMemory` refusal throws the
+     * named exception; any definitive verdict that surfaces through the
+     * push is left for the next read to report.
      */
     private fun feed(): Boolean {
         if (eofReached) return false
         val read = source.readAtMostTo(scratch, CHUNK.toLong())
         if (read <= 0L) {
             eofReached = true
-            session.eof()
             return false
         }
         val count = read.toInt()
@@ -425,19 +487,19 @@ internal class JvmDecodeDriver internal constructor(
     }
 
     /**
-     * Channel-swaps the bytes the native wrote, in place, when the target is
-     * BGRA. On a settled failure PNG and JPEG write the WHOLE frame (partial
-     * rows and zero fill), so the swap covers the whole buffer; WebP delivers
-     * only its own completed rows, so the swap covers exactly [rows] rows.
+     * Channel-swaps the rows [fromRow] until [untilRow] of the caller's
+     * buffer, in place, when the target is BGRA. Each swap covers EXACTLY
+     * the range this call wrote: the R↔B swap is an involution, so a range
+     * swapped twice would come out corrupted. On a settled failure PNG and
+     * JPEG write the whole remainder of the frame (partial rows and zero
+     * fill) — the swap covers that whole range; WebP writes only its own
+     * rows, and the untouched zero tail is unaffected by a swap.
      */
-    private fun swapDelivered(buffer: ImageBuffer, deliveredRows: Int) {
+    private fun swapRange(buffer: ImageBuffer, fromRow: Int, untilRow: Int) {
         if (buffer.pixelFormat != PixelFormat.BGRA_8888) return
-        val bytes = when (format) {
-            ImageFormat.WEBP -> deliveredRows * buffer.rowStride
-            else -> buffer.pixels.size
-        }
-        var i = 0
-        while (i + 2 < bytes) {
+        var i = fromRow * buffer.rowStride
+        val end = untilRow * buffer.rowStride
+        while (i + 2 < end) {
             val red = buffer.pixels[i]
             buffer.pixels[i] = buffer.pixels[i + 2]
             buffer.pixels[i + 2] = red
@@ -463,6 +525,7 @@ internal class JvmDecodeDriver internal constructor(
         if (status == Status.Success) {
             configuredFrame = frame
             delivered = 0
+            decodedRows = 0
             return
         }
         throw when (status) {

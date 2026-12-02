@@ -48,7 +48,7 @@ public class ImageDecodeSession internal constructor(
      * Current scope: the engines resolve the request at their own scale
      * granularity (JPEG by n/8 fit-within fractions, WebP by exact fit, PNG
      * not at all), so this is today a fit-within bound of the encoded size;
-     * exact target sizing arrives with the Kotlin resampler.
+     * exact target sizing is not part of this version.
      */
     public fun outputSize(frame: Int = 0): ImageSize {
         checkOpen()

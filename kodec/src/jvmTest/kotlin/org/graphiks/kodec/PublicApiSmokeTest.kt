@@ -10,6 +10,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.test.fail
+import kotlin.test.Ignore
 import org.graphiks.kodec.internal.jvm.KodecSession
 import org.graphiks.kodec.internal.jvm.Status
 
@@ -190,24 +191,27 @@ class PublicApiSmokeTest {
                 assertEquals(1, session.info.frameCount, "$relative: one frame pre-EOF")
                 assertEquals(ExifOrientation.NORMAL, session.info.orientation)
                 val buffer = ImageBuffer(session.outputSize(0))
-                var firstRows = -1
+                var consumedAtFirstDelivery = -1
                 var complete = false
                 while (!complete) {
-                    val consumedBefore = source.consumed
                     when (val result = session.read(buffer, 0)) {
                         is ReadResult.Rows -> {
                             assertTrue(result.count > 0, "$relative: Rows must carry a count")
-                            if (firstRows == -1) {
-                                firstRows = result.count
-                                assertTrue(
-                                    source.consumed < bytes.size,
-                                    "$relative: the first Rows arrived with the source fully consumed",
-                                )
-                            }
-                            assertTrue(source.consumed >= consumedBefore, "$relative: reads must progress")
                         }
                         ReadResult.Complete -> complete = true
                         is ReadResult.Incomplete -> fail("$relative: unexpected Incomplete: $result")
+                    }
+                    // STRUCTURAL D6 bound: the first delivery — a Rows batch
+                    // or the single Complete — must land while the source
+                    // still holds unread bytes. Vacuous for neither fixture:
+                    // every result here carries rows.
+                    if (consumedAtFirstDelivery == -1) {
+                        consumedAtFirstDelivery = source.consumed
+                        assertTrue(
+                            consumedAtFirstDelivery < bytes.size,
+                            "$relative: the first delivery landed with the source fully consumed " +
+                                "(${source.consumed} of ${bytes.size})",
+                        )
                     }
                 }
                 // Assemble: compare with the internal oracle.
@@ -306,28 +310,147 @@ class PublicApiSmokeTest {
     }
 
     @Test
-    fun bgraDecodesThroughThePublicPath() {
-        val (bytes, width) = corpusImage("png")
-        val rgba = ImageDecoder.decode(Buffer().apply { write(bytes, 0, bytes.size) })
-        val bgra = ImageDecoder.decode(
-            Buffer().apply { write(bytes, 0, bytes.size) },
-            DecodeOptions(pixelFormat = PixelFormat.BGRA_8888),
+    fun truncatedDecodesReportTheTrueDecodedRows() {
+        // `Incomplete.decodedRows` counts the rows the engine DECODED before
+        // the truncation (the native's own pre-EOF delivery count), never the
+        // frame height the settled remainder zero-fills. The same truth must
+        // hold whatever the source's chunking.
+        val expected = mapOf(
+            "jpeg-task6/tall-cut-1000.jpg" to 14,
+            "jpeg-task6/tall-cut-999.jpg" to 14,
+            "jpeg-task6/tall-cut-386.jpg" to 0,
+            "jpeg-task6/tall-cut-693.jpg" to 0,
+            "png-task5/interlace-truncate-41.png" to 0,
         )
-        assertEquals(width, bgra.size.width)
-        // Byte-swapped channels, same alpha, same geometry.
-        for (i in bgra.pixels.indices) {
-            if (i % 4 == 1 || i % 4 == 3) {
-                assertEquals(rgba.pixels[i], bgra.pixels[i], "channel $i at pixel ${i / 4}")
+        for ((relative, truth) in expected) {
+            val bytes = fixtureBytes(relative)
+            for (maxChunk in listOf(100, 7)) {
+                val session = ImageDecoder.open(
+                    CountingSource(bytes, maxChunk),
+                    DecodeOptions(incomplete = IncompletePolicy.ACCEPT_PARTIAL),
+                )
+                try {
+                    val out = session.outputSize(0)
+                    val buffer = ImageBuffer(out)
+                    var deliveredRows = 0
+                    var settled: ReadResult.Incomplete? = null
+                    while (settled == null) {
+                        when (val result = session.read(buffer, 0)) {
+                            is ReadResult.Rows -> deliveredRows += result.count
+                            ReadResult.Complete -> fail("$relative@$maxChunk must NOT complete (truncated)")
+                            is ReadResult.Incomplete -> settled = result
+                        }
+                    }
+                    assertEquals(truth, settled.decodedRows, "$relative@$maxChunk decodedRows")
+                    assertEquals(
+                        deliveredRows,
+                        settled.decodedRows,
+                        "$relative@$maxChunk: the reported count must equal the rows actually delivered",
+                    )
+                    assertTrue(settled.decodedRows < out.height, "$relative@$maxChunk: below the height")
+                } finally {
+                    session.close()
+                }
             }
         }
-        assertEquals(rgba.pixels.size, bgra.pixels.size)
+    }
+
+    @Test
+    fun truncatedFailMessageNamesTheTrueRowCount() {
+        // Under FAIL the exception message carries the same truth.
+        val bytes = fixtureBytes("jpeg-task6/tall-cut-1000.jpg")
+        val thrown = assertFailsWith<ImageDecodingException> {
+            ImageDecoder.decode(
+                CountingSource(bytes, 100),
+                DecodeOptions(incomplete = IncompletePolicy.FAIL),
+            )
+        }
+        assertEquals(DecodeError.TRUNCATED, thrown.reason)
+        assertTrue(
+            thrown.message.orEmpty().contains("after 14 complete row(s)"),
+            "the FAIL message must name the true count, got: ${thrown.message}",
+        )
+    }
+
+    @Test
+    fun nonNativeMagicSplitAcrossReadsIsUnsupportedFormat() {
+        // The sniff accumulates the longest format magic (12 bytes) before
+        // the verdict: a GIF/BMP/ICO whose magic arrives 1-2-3 bytes per read
+        // is UNSUPPORTED_FORMAT exactly like a whole-file read — never the
+        // native session's UNSUPPORTED_FEATURE.
+        val fixtures = listOf(
+            "capture-2026-11/inputs/flightAnim.gif",
+            "capture-2026-11/inputs/rgb24prof.bmp",
+            "capture-2026-11/inputs/color_wheel.ico",
+        )
+        for (relative in fixtures) {
+            val bytes = fixtureBytes(relative)
+            for (maxChunk in listOf(1, 2, 3, 100)) {
+                val thrown = assertFailsWith<ImageDecodingException> {
+                    ImageDecoder.probe(CountingSource(bytes, maxChunk))
+                }
+                assertEquals(DecodeError.UNSUPPORTED_FORMAT, thrown.reason, "$relative@$maxChunk")
+            }
+        }
+    }
+
+    @Ignore("T4 Step 3 brief (re-review R5): re-arm the session after a terminal read — today the second readFrame(0) returns a Complete that writes nothing (kodec.h repeats the terminal status until the next configure)")
+    @Test
+    fun rereadingTheSameFrameIsSupported() {
+        val (bytes, _) = corpusImage("png")
+        val session = ImageDecoder.open(Buffer().apply { write(bytes, 0, bytes.size) })
+        try {
+            val first = session.readFrame(0)
+            val second = session.readFrame(0)
+            assertEquals(first.size, second.size)
+            assertContentEquals(first.pixels, second.pixels)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun bgraDecodesThroughThePublicPath() {
+        // BGRA output must equal the whole-file BGRA byte for byte — ALL
+        // channels (R and B swapped, G and A preserved) — whether the rows
+        // arrive in one delivery or stream in several: a throttled source
+        // splits the deliveries and the channel swap is row-exact per call.
+        val fixtures = listOf(
+            "png-task5/suffix-on-icc.png",
+            "jpeg-task6/tall-cut-1282.jpg",
+        )
+        for (relative in fixtures) {
+            val bytes = fixtureBytes(relative)
+            val rgba = ImageDecoder.decode(Buffer().apply { write(bytes, 0, bytes.size) })
+            val whole = ImageDecoder.decode(
+                Buffer().apply { write(bytes, 0, bytes.size) },
+                DecodeOptions(pixelFormat = PixelFormat.BGRA_8888),
+            )
+            assertEquals(rgba.size, whole.size, relative)
+            assertEquals(rgba.pixels.size, whole.pixels.size, relative)
+            for (i in whole.pixels.indices) {
+                if (i % 4 == 1 || i % 4 == 3) {
+                    assertEquals(rgba.pixels[i], whole.pixels[i], "$relative channel $i at pixel ${i / 4}")
+                }
+            }
+            for (maxChunk in listOf(100, 7)) {
+                val streamed = ImageDecoder.decode(
+                    CountingSource(bytes, maxChunk),
+                    DecodeOptions(pixelFormat = PixelFormat.BGRA_8888),
+                )
+                assertEquals(whole.size, streamed.size, "$relative@$maxChunk")
+                assertContentEquals(whole.pixels, streamed.pixels, "$relative@$maxChunk ALL channels")
+            }
+        }
     }
 
     @Test
     fun probeOfAHugeDeclaredHeaderStaysCheap() {
         // A 16384x16384 header (46 bytes of PNG): the probe must stay at the
-        // headers — no canvas allocation, no decode. Consumed == the header
-        // size and a generous wall-clock bound stand in for the allocation.
+        // headers — no pixel canvas may arm. The structural bound is the
+        // consumption (exactly the 46 header bytes); the 200 ms wall-clock
+        // bound pins the canvas: an armed canvas measured 1.1-1.4 s, the
+        // unarmed probe measures 0-3 ms.
         val header = buildPngHeader(16384, 16384)
         val source = CountingSource(header, maxChunk = 100)
         val started = System.currentTimeMillis()
@@ -337,7 +460,7 @@ class PublicApiSmokeTest {
         assertEquals(16384, info.size.width)
         assertEquals(16384, info.size.height)
         assertEquals(header.size, source.consumed)
-        assertTrue(elapsed < 2_000, "a header-only probe took ${elapsed}ms — the canvas must not arm")
+        assertTrue(elapsed < 200, "a header-only probe took ${elapsed}ms — the canvas must not arm")
     }
 
     /** 46-byte PNG: signature + IHDR(16384x16384, 8-bit RGB) + an empty IDAT + IEND. */
