@@ -21,19 +21,6 @@ internal class LzwBitWriter {
 }
 
 /**
- * A reference GIF LZW encoder (greedy, standard): emits clear first, grows the code
- * width exactly like the decoder (symmetric next-code bookkeeping), saturates at
- * 4096 by emitting a clear, ends with EOI — the round-trip oracle for the decoder.
- */
-/**
- * A reference GIF LZW encoder (greedy, standard): emits clear first, ends with EOI.
- * The encoder's table runs ONE ENTRY AHEAD of the decoder's (it adds the string at
- * emit time; the decoder adds it one code later), so the WIDTH schedule tracks the
- * DECODER's lagging counter: it grows when the decoder's `next` reaches `1 << width`
- * (one emitted code behind the encoder's own counter — using `==` against the
- * encoder's own counter desyncs the streams).
- */
-/**
  * A reference GIF LZW encoder (greedy, standard): emits clear first, ends with EOI.
  * The encoder's table runs ONE ENTRY AHEAD of the decoder's (it adds the string at
  * emit time; the decoder adds it one code later), so the WIDTH schedule tracks the
@@ -87,16 +74,12 @@ internal fun encodeGifLzw(pixels: ByteArray, minCodeSize: Int): ByteArray {
         if (table.containsKey(candidate)) {
             current = candidate
         } else {
-            val code = table[current]
-            if (code == null) println("DBGMISS current='$current' missing at i=$i")
-            emitWithSaturation(code!!)
+            emitWithSaturation(table[current]!!)
             if (next < 4096) table[candidate] = next++
             current = (pixels[i].toInt() and 0xFF).toString()
         }
     }
-    val fin = table[current]
-    if (fin == null) println("DBGMISS final='$current' missing")
-    emitWithSaturation(fin!!)
+    emitWithSaturation(table[current]!!)
     writeCode(end)
     return bits.toByteArray()
 }
@@ -148,7 +131,7 @@ internal fun gifFile(
     for (frame in frames) {
         // Graphic control extension.
         b(0x21); b(0xF9); b(4)
-        val tFlag = if (frame.transparentIndex >= 0) 0x02 else 0
+        val tFlag = if (frame.transparentIndex >= 0) 0x01 else 0 // GIF89a §23: bit 0 = transparency
         b(((frame.disposal and 0x7) shl 2) or tFlag)
         u16(frame.delayHundredths.toInt())
         b(frame.transparentIndex.let { if (it < 0) 0 else it })
