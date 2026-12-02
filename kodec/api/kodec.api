@@ -88,6 +88,35 @@ public final class org/graphiks/kodec/FrameInfoKt {
 	public static final field REPEAT_FOREVER I
 }
 
+public final class org/graphiks/kodec/Image {
+	public final fun getAlphaMode ()Lorg/graphiks/kodec/AlphaMode;
+	public final fun getColorProfile ()Lorg/graphiks/kodec/ColorProfile;
+	public final fun getOrientation ()Lorg/graphiks/kodec/ExifOrientation;
+	public final fun getPixelFormat ()Lorg/graphiks/kodec/PixelFormat;
+	public final fun getPixels ()[B
+	public final fun getRowStride ()I
+	public final fun getSize ()Lorg/graphiks/kodec/ImageSize;
+	public final fun isComplete ()Z
+	public final fun oriented (Lorg/graphiks/kodec/ExifOrientation;)Lorg/graphiks/kodec/Image;
+	public static synthetic fun oriented$default (Lorg/graphiks/kodec/Image;Lorg/graphiks/kodec/ExifOrientation;ILjava/lang/Object;)Lorg/graphiks/kodec/Image;
+	public final fun toAlphaMode (Lorg/graphiks/kodec/AlphaMode;)Lorg/graphiks/kodec/Image;
+	public final fun toBuffer ()Lorg/graphiks/kodec/ImageBuffer;
+	public final fun toPixelFormat (Lorg/graphiks/kodec/PixelFormat;)Lorg/graphiks/kodec/Image;
+}
+
+public final class org/graphiks/kodec/ImageBuffer : java/lang/AutoCloseable {
+	public fun <init> (Lorg/graphiks/kodec/ImageSize;Lorg/graphiks/kodec/PixelFormat;Lorg/graphiks/kodec/AlphaMode;Lorg/graphiks/kodec/ColorProfile;)V
+	public synthetic fun <init> (Lorg/graphiks/kodec/ImageSize;Lorg/graphiks/kodec/PixelFormat;Lorg/graphiks/kodec/AlphaMode;Lorg/graphiks/kodec/ColorProfile;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun close ()V
+	public final fun getAlphaMode ()Lorg/graphiks/kodec/AlphaMode;
+	public final fun getColorProfile ()Lorg/graphiks/kodec/ColorProfile;
+	public final fun getPixelFormat ()Lorg/graphiks/kodec/PixelFormat;
+	public final fun getPixels ()[B
+	public final fun getRowStride ()I
+	public final fun getSize ()Lorg/graphiks/kodec/ImageSize;
+	public final fun toImage ()Lorg/graphiks/kodec/Image;
+}
+
 public final class org/graphiks/kodec/ImageDecodingException : org/graphiks/kodec/KodecException {
 	public fun <init> (Lorg/graphiks/kodec/DecodeError;Ljava/lang/String;Ljava/lang/Throwable;)V
 	public synthetic fun <init> (Lorg/graphiks/kodec/DecodeError;Ljava/lang/String;Ljava/lang/Throwable;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
