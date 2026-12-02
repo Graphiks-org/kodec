@@ -11,6 +11,9 @@ import org.graphiks.kodec.ImageFormat
 internal object EngineSniffer {
 
     /** The pure-Kotlin engine format for [prefix], or `null` when none matches. */
-    fun detect(prefix: ByteArray): ImageFormat? =
-        if (WbmpEngine.matches(prefix)) ImageFormat.WBMP else null
+    fun detect(prefix: ByteArray): ImageFormat? = when {
+        BmpEngine.matches(prefix) -> ImageFormat.BMP
+        WbmpEngine.matches(prefix) -> ImageFormat.WBMP
+        else -> null
+    }
 }

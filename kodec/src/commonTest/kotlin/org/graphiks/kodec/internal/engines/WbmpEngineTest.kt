@@ -311,6 +311,26 @@ class WbmpEngineTest {
     }
 
     @Test
+    fun fixHeaderContinuationBitRefusesEvenWhenTheValueIsZero() {
+        // R1 (T1 re-review): `00 80 00 03 02 …` — the FixHeaderField's continuation bit
+        // announces extension header fields (MUST NOT for type 0, Table 4-6), and the
+        // value 0 after the continuation must NOT open as a 3×2 image.
+        val refused = refused(byteArrayOf(0x00, 0x80.toByte(), 0x00, 0x03, 0x02, 0x60, 0xE0.toByte()))
+        assertEquals(EngineStatus.InvalidInput, refused.status)
+        assertTrue(refused.detail.contains("extension"))
+    }
+
+    @Test
+    fun tenGroupDimensionsReachTheLimitVerdict() {
+        // R2 (T1 re-review): a 10-group uintvar spans ≥ 2^63 — the accumulation must
+        // saturate into the LIMIT verdict, never a negative (0×1) engine.
+        val refused = refused(
+            byteArrayOf(0x00, 0x00) + ByteArray(10) { 0x80.toByte() } + byteArrayOf(0x01) + multibyte(2),
+        )
+        assertEquals(EngineStatus.Limit, refused.status)
+    }
+
+    @Test
     fun dimensionsBeyondTheAbsoluteEnvelopeRefuse() {
         // 70000-wide: beyond the engine's absolute guard (the caller's limits are the
         // driver's layer) → Limit.
@@ -327,7 +347,7 @@ class WbmpEngineTest {
         // ICO shares the leading 00 00 — its complete magic wins first.
         assertNull(EngineSniffer.detect(byteArrayOf(0x00, 0x00, 0x01, 0x00)))
         // Non-WBMP magics.
-        assertNull(EngineSniffer.detect("BM".toByteArray(Charsets.US_ASCII)))
+        assertEquals(ImageFormat.BMP, EngineSniffer.detect("BM".toByteArray(Charsets.US_ASCII)), "BM routes to the BMP engine")
         assertNull(EngineSniffer.detect("GIF89a".toByteArray(Charsets.US_ASCII)))
         assertNull(EngineSniffer.detect(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)))
         assertNull(EngineSniffer.detect(ByteArray(0)))

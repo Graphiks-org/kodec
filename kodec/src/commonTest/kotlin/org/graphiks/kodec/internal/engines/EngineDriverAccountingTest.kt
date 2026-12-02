@@ -4,11 +4,13 @@ import kotlinx.io.Buffer
 import kotlinx.io.RawSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.fail
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
- * B2 closure: the WBMP engine replayed through the SHARED driver's accounting formula
+ * B2 closure: the pure-Kotlin engines (WBMP, BMP) replayed through the SHARED driver's
+ * accounting formula
  * (`PublicSessionAdapter.readRows`/`settled()`, mirrored verbatim — the streaming regime
  * counts `Rows` deliveries into `decodedRows`; the whole-input regime takes
  * `max(decodedRows, settled rows)`) over header-only / mid-rows / partial-of-five cases,
@@ -31,54 +33,33 @@ class EngineDriverAccountingTest {
         override fun close() {}
     }
 
-    /** The shared driver's accounting around one engine (the verbatim formula). */
-    private class DriverAccounting(private val engine: ImageEngine) {
-        var decodedRows = 0
-        var delivered = 0
-        var settledRows = 0
-        var settled: EngineStatus? = null
-        private val stride = engine.width * 4
-        val buffer = ByteArray(stride * engine.height)
+    /** A bottom-up 24bpp BMP truncated to [rows] of its `height` pixel rows. */
+    private fun truncatedBmp(width: Int, height: Int, rows: Int): ByteArray {
+        val stride = ((width * 24 + 31) / 32) * 4
+        val dib = u32(40) + i32(width) + i32(height) + u16(1) + u16(24) +
+            u32(0) + u32(0) + i32(0) + i32(0) + u32(0) + u32(0)
+        val dataOffset = 14 + dib.size
+        val header = "BM".toByteArray(Charsets.US_ASCII) + u32(dataOffset + rows * stride) +
+            u16(0) + u16(0) + u32(dataOffset)
+        val pixels = ByteArray(rows * stride)
+        repeat(rows) { row -> repeat(width) { x -> pixels[row * stride + x * 4 + 3] = -1 } }
+        return header + dib + pixels
+    }
 
-        /**
-         * Drives reads until the frame settles (the driver's loop: `Rows` continues,
-         * `Done`/settled latches), passing `maxRows` per call exactly like the public
-         * read shape (the remaining height, capped by [rowsPerCall]).
-         */
-        fun drive(rowsPerCall: Int): EngineStatus {
-            while (settled == null) {
-                val read = engine.read(0, buffer, delivered * stride, stride, minOf(rowsPerCall, engine.height - delivered))
-                when (read.status) {
-                    EngineStatus.Rows -> {
-                        decodedRows += read.rows ?: 0
-                        delivered += read.rows ?: 0
-                    }
-                    EngineStatus.Done -> {
-                        delivered += read.rows ?: 0
-                        settled = EngineStatus.Done
-                    }
-                    EngineStatus.IncompleteInput -> {
-                        settledRows = read.rows ?: 0
-                        delivered += settledRows
-                        settled = EngineStatus.IncompleteInput
-                    }
-                    else -> settled = read.status
-                }
-            }
-            return settled!!
+    private fun openedEngine(bytes: ByteArray, maxChunk: Int = Int.MAX_VALUE): ImageEngine {
+        val opened = BmpEngine.open(ChunkedSource(bytes, maxChunk), Buffer())
+        return when (opened) {
+            is EngineOpen.Ready -> opened.engine
+            is EngineOpen.Refused -> fail("unexpected refusal: ${opened.status} ${opened.detail}")
         }
+    }
 
-        /** The driver's `settled()` decoded-row truth: streaming vs whole-input regimes. */
-        fun decodedThroughDriver(streaming: Boolean): Int =
-            if (streaming) decodedRows else maxOf(decodedRows, settledRows)
-
-        /** Re-arms (the driver's `restart` path) and resets the accounting cursor. */
-        fun restart() {
-            engine.restart(0)
-            decodedRows = 0
-            delivered = 0
-            settled = null
-        }
+    /** Opens [bytes] with the engine its magic selects (both suites feed this replay). */
+    private fun openForFormat(bytes: ByteArray, chunk: Int): ImageEngine = when {
+        bytes[0] == 'B'.code.toByte() && bytes[1] == 'M'.code.toByte() ->
+            assertIs<EngineOpen.Ready>(BmpEngine.open(ChunkedSource(bytes, chunk), Buffer())).engine
+        else ->
+            assertIs<EngineOpen.Ready>(WbmpEngine.open(ChunkedSource(bytes, chunk), Buffer())).engine
     }
 
     private fun wbmp(width: Int, height: Int, dataRows: Int): ByteArray {
@@ -86,6 +67,14 @@ class EngineDriverAccountingTest {
         val data = ByteArray(rowBytes * dataRows) { 0xE0.toByte() } // white rows (deterministic)
         return byteArrayOf(0x00, 0x00) + multibyte(width) + multibyte(height) + data
     }
+
+    private fun u32(v: Int): ByteArray = byteArrayOf(
+        v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte(),
+    )
+
+    private fun u16(v: Int): ByteArray = byteArrayOf(v.toByte(), (v shr 8).toByte())
+
+    private fun i32(v: Int): ByteArray = u32(v)
 
     private fun multibyte(v: Int): ByteArray {
         var value = v
@@ -106,22 +95,29 @@ class EngineDriverAccountingTest {
      */
     @Test
     fun decodedRowsIsTruthfulThroughTheDriverFormulaInBothRegimes() {
+        // (label, bytes, truth, streamingTruth, decodedImageRow): the WBMP cases decode
+        // top-down so the Rows-progress protocol carries the truth into the streaming
+        // regime too; a bottom-up BMP truncated below its decoded rows cannot make
+        // positional progress (the missing rows precede the decoded ones) — the
+        // streaming regime honestly counts 0 and the truth lands through the settled max.
+        class Replay(val label: String, val bytes: ByteArray, val truth: Int, val streamingTruth: Int, val decodedImageRow: Int)
         val cases = listOf(
-            Triple("header-only", wbmp(4, 2, 0), 0),
-            Triple("one data row", wbmp(4, 2, 1), 1),
-            Triple("three of five rows", wbmp(4, 5, 3), 3),
+            Replay("wbmp header-only", wbmp(4, 2, 0), 0, 0, 0),
+            Replay("wbmp one data row", wbmp(4, 2, 1), 1, 1, 0),
+            Replay("wbmp three of five rows", wbmp(4, 5, 3), 3, 3, 0),
+            Replay("bmp truncated two of five", truncatedBmp(2, 5, 2), 2, 0, 4),
+            Replay("bmp truncated one of five", truncatedBmp(2, 5, 1), 1, 0, 4),
         )
-        for ((label, bytes, truth) in cases) {
+        for (case in cases) {
             for (chunk in listOf(Int.MAX_VALUE, 1)) {
                 for (streaming in listOf(true, false)) {
-                    val accounting = DriverAccounting(
-                        assertIs<EngineOpen.Ready>(WbmpEngine.open(ChunkedSource(bytes, chunk), Buffer())).engine,
-                    )
+                    val expected = if (streaming) case.streamingTruth else case.truth
+                    val accounting = DriverAccounting(openForFormat(case.bytes, chunk))
                     val settled = accounting.drive(5) // the public read shape: the whole remaining frame
-                    assertEquals(EngineStatus.IncompleteInput, settled, "$label@$chunk@$streaming verdict")
-                    assertEquals(truth, accounting.decodedThroughDriver(streaming), "$label@$chunk@$streaming decodedRows through the driver formula")
-                    if (truth > 0) {
-                        assertEquals(-1, accounting.buffer[3], "$label@$chunk@$streaming delivered row alpha")
+                    assertEquals(EngineStatus.IncompleteInput, settled, "${case.label}@$chunk@$streaming verdict")
+                    assertEquals(expected, accounting.decodedThroughDriver(streaming), "${case.label}@$chunk@$streaming decodedRows through the driver formula")
+                    if (case.truth > 0) {
+                        assertEquals(-1, accounting.buffer[case.decodedImageRow * accounting.stride + 3], "${case.label}@$chunk@$streaming decoded row alpha")
                     }
                 }
             }

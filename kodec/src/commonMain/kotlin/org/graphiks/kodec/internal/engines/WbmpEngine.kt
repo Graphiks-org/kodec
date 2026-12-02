@@ -25,9 +25,9 @@ import org.graphiks.kodec.ImageFormat
  * **D6 discipline + read protocol**: [open] reads only the header and keeps the
  * [RawSource] open; [read] streams rows lazily with the native session's protocol —
  * progress verdicts ([EngineStatus.Rows]) while rows decode, the terminal
- * [EngineStatus.Done] when the frame completes, a settled lift (zero-filled remainder,
- * [EngineStatus.IncompleteInput] with the full remainder as the row count) once the
- * stream can make no more progress, terminal repeats with `rows = 0`, and
+ * [EngineStatus.Done] when the frame completes, a settled lift (zero-filled remaining
+ * rows, [EngineStatus.IncompleteInput] with the DECODED-row count as the verdict rows)
+ * once the stream can make no more progress, terminal repeats with `rows = 0`, and
  * [restart] re-arming (design §6.2: any frame, any order, twice). Decoded rows are
  * staged so a re-armed read re-delivers them byte-identically.
  */
@@ -52,17 +52,18 @@ internal class WbmpEngine private constructor(
     /** The pixel bytes of one row (`width × 4`). */
     private val pixelWidth = width * 4
 
-    /** Decoded rows, retained so a re-armed read re-delivers byte-identically. */
+    /** Decoded rows, retained so a re-armed read re-delivers them byte-identically. */
     private val staging = ArrayList<ByteArray>()
 
     /** The latched terminal verdict; repeats with `rows = 0` until [restart]. */
     private var latched: EngineStatus? = null
 
-    /** One packed row, allocated lazily at the first read (M2: open allocates nothing). */
+    /** One packed row, allocated lazily at the first read (open allocates nothing). */
     private var packed: ByteArray? = null
 
     override fun read(frame: Int, dst: ByteArray, offset: Int, stride: Int, maxRows: Int): EngineRead {
         if (frame != 0) return EngineRead(EngineStatus.InvalidArgument, 0) // single-frame engine
+        if (maxRows < 1) return EngineRead(EngineStatus.InvalidArgument, 0)
         latched?.let { return EngineRead(it, 0) } // terminal repeat: rows = 0
         var written = 0
         while (true) {
@@ -114,6 +115,11 @@ internal class WbmpEngine private constructor(
         scratch.clear()
     }
 
+    /** Places one staged row at [start]. */
+    private fun copyRow(pixels: ByteArray, dst: ByteArray, start: Int) {
+        pixels.copyInto(dst, start, 0, pixelWidth)
+    }
+
     /** Pulls the next packed row from the source, decodes it into the staging; `null` on drain. */
     private fun decodeNextRow(): ByteArray? {
         val packedRow = packed ?: ByteArray(rowBytes).also { packed = it }
@@ -137,11 +143,6 @@ internal class WbmpEngine private constructor(
             o += 4
         }
         return pixels
-    }
-
-    /** Places one staged row at [start]. */
-    private fun copyRow(pixels: ByteArray, dst: ByteArray, start: Int) {
-        pixels.copyInto(dst, start, 0, pixelWidth)
     }
 
     /** Refills the scratch from the source; kotlinx-io moves at most one segment per call. */
@@ -172,8 +173,8 @@ internal class WbmpEngine private constructor(
          * stream is truncated, malformed, unsupported or oversized.
          */
         fun open(source: RawSource, scratch: Buffer): EngineOpen {
-            val reader = HeaderReader(source, scratch)
-            val type = reader.multibyte()
+            val reader = PullReader(source, scratch)
+            val type = reader.uintvar()
                 ?: return EngineOpen.Refused(EngineStatus.IncompleteInput, "the WBMP type field is truncated")
             if (type != 0L) {
                 return EngineOpen.Refused(
@@ -181,25 +182,27 @@ internal class WbmpEngine private constructor(
                     "WBMP type $type is not defined (type 0 is the only standard WAP bitmap)",
                 )
             }
-            val fix = reader.multibyte()
+            // FixHeaderField: for type 0 exactly one 0x00 byte (WAP-237 §4.5.1, Table
+            // 4-6). Bit 7 announces extension header fields, which MUST NOT be presented
+            // for type 0; a non-zero value violates the type-0 fix header as well.
+            val fix = reader.byte()
                 ?: return EngineOpen.Refused(EngineStatus.IncompleteInput, "the WBMP fix-header field is truncated")
-            if (fix > 0x7F) {
-                // A continuation bit announces extension header fields, which MUST NOT
-                // be presented for type 0 (WAP-237 §4.5.1, Table 4-6).
+            if (fix.toInt() and 0x80 != 0) {
                 return EngineOpen.Refused(
                     EngineStatus.InvalidInput,
-                    "the WBMP fix-header field must be a single 0x00 byte for type 0, got 0x${fix.toString(16)}",
+                    "the WBMP fix-header field announces extension headers (bit 7 set, got " +
+                        "0x${fix.toUByte().toString(16)}), which MUST NOT be presented for type 0",
                 )
             }
-            if (fix != 0L) {
+            if (fix != 0.toByte()) {
                 return EngineOpen.Refused(
                     EngineStatus.InvalidInput,
-                    "the WBMP fix-header field must be 0, got 0x${fix.toString(16)}",
+                    "the WBMP fix-header field must be 0, got 0x${fix.toUByte().toString(16)}",
                 )
             }
-            val width = reader.multibyte()
+            val width = reader.uintvar()
                 ?: return EngineOpen.Refused(EngineStatus.IncompleteInput, "the WBMP width field is truncated")
-            val height = reader.multibyte()
+            val height = reader.uintvar()
                 ?: return EngineOpen.Refused(EngineStatus.IncompleteInput, "the WBMP height field is truncated")
             if (width == 0L || height == 0L) {
                 return EngineOpen.Refused(
@@ -223,41 +226,5 @@ internal class WbmpEngine private constructor(
          * overflow-free regardless of any raised limits.
          */
         private const val ABSOLUTE_DIMENSION = 1 shl 16
-    }
-}
-
-/**
- * A minimal pull-reader over the source: bytes arrive through [Buffer] scratch
- * (refilled with the at-most-one-segment loop) and multi-byte integers follow the WBMP
- * uintvar rule (WAP-237 §4.3: 7 bits per byte, lowest group first, bit 7 = continuation),
- * accumulated in 64 bits so an absurd field overflows into the caller's limit verdict
- * instead of a negative dimension (design §6.6 #11: integer overflow is the limit error).
- */
-private class HeaderReader(private val source: RawSource, private val scratch: Buffer) {
-    fun byte(): Byte? {
-        if (scratch.size == 0L && refill() == 0L) return null
-        return scratch.readByte()
-    }
-
-    fun multibyte(): Long? {
-        var value = 0L
-        var shift = 0L
-        while (true) {
-            val b = byte() ?: return null
-            value += (b.toLong() and 0x7F) shl shift.toInt()
-            if (b.toInt() and 0x80 == 0) return value
-            shift += 7
-            if (shift > 63) return Long.MAX_VALUE // absurd field length: the caller guards
-        }
-    }
-
-    private fun refill(): Long {
-        var total = 0L
-        while (total == 0L) {
-            val n = source.readAtMostTo(scratch, 256L)
-            if (n <= 0L) break
-            total += n
-        }
-        return total
     }
 }

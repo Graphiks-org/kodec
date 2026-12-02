@@ -1,20 +1,22 @@
 package org.graphiks.kodec.internal.engines
 
 import kotlinx.io.Buffer
+import kotlinx.io.RawSource
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
+import java.nio.file.Files
+import java.nio.file.Path
 import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
-import kotlinx.io.RawSource
 
 /**
- * An independent-encoder oracle (B1's fix item b): the JDK's own WBMP writer produces
- * the SPEC layout (`TypeField FixHeaderField Width Height` + packed rows — no extension
- * header), and the engine must decode its bytes to the same white/black classification
- * the BufferedImage carries (WAP-237 §4.5.1: white=1, black=0, opaque).
+ * B1's fix item (b): an independent-encoder oracle — the JDK's own WBMP writer
+ * produces the SPEC layout (`TypeField FixHeaderField Width Height` + packed rows, no
+ * extension header), and the engine must decode its bytes to the same white/black
+ * classification the BufferedImage carries (WAP-237 §4.5.1: white=1, black=0, opaque).
  */
 class WbmpImageIoOracleTest {
 
@@ -48,8 +50,7 @@ class WbmpImageIoOracleTest {
         assertEquals(0x00, bytes[0])
         assertEquals(0x00, bytes[1])
 
-        val opened = WbmpEngine.open(ChunkedSource(bytes, 1), Buffer())
-        val engine = assertIs<EngineOpen.Ready>(opened).engine
+        val engine = assertIs<EngineOpen.Ready>(WbmpEngine.open(ChunkedSource(bytes, 1), Buffer())).engine
         assertEquals(width, engine.width)
         assertEquals(height, engine.height)
         val buffer = ByteArray(width * 4 * height)
