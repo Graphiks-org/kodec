@@ -1,0 +1,81 @@
+package org.graphiks.kodec.internal.engines
+
+import org.graphiks.kodec.AlphaMode
+import org.graphiks.kodec.ImageFormat
+import org.graphiks.kodec.ImageSize
+
+/**
+ * The pure-Kotlin engine SPI (design §6.7): an engine owns its [RawSource] — reading
+ * only headers/entries at open (the D6 discipline) and keeping the source open so
+ * `read` streams rows lazily, exactly like the shared driver feeds the native session.
+ * Engines produce [EngineStatus] verdicts; the shared driver stays the only mapping
+ * point to the public [org.graphiks.kodec.DecodeError].
+ *
+ * The header facts the public API builds `ImageInfo`/`ImageBuffer` from are declared
+ * here: [alphaMode] (design §6.5: `OPAQUE` when the format declares no alpha),
+ * geometry and the frame axis.
+ */
+internal interface ImageEngine : AutoCloseable {
+    /** The decoded format. */
+    val format: ImageFormat
+
+    /** The declared alpha mode (design §6.5) — `OPAQUE` for formats without alpha. */
+    val alphaMode: AlphaMode
+
+    /** The encoded pixel width (no scaling at this layer; the resampler arrives later). */
+    val width: Int
+
+    /** The encoded pixel height. */
+    val height: Int
+
+    /** The D6 frame count (single-frame engines: 1). */
+    val frameCount: Int
+        get() = 1
+
+    /**
+     * The animation repetition count (design §6.5): the ADDITIONAL plays after
+     * the first play-through, −1 for endless; 0 when the format carries no
+     * repetition concept (single-frame engines).
+     */
+    val repetitionCount: Int
+        get() = 0
+
+    /**
+     * Whether a settled failure lifts the whole frame into the caller's buffer
+     * (the decoded rows at their positions, the never-decoded ones zero-filled).
+     * Engines answering `false` write only their decoded/staged rows; the driver
+     * limits its post-delivery work (the BGRA swap) to the written rows.
+     */
+    val zeroFillsTailOnSettle: Boolean
+        get() = true
+
+    /**
+     * The declared geometry of [frame] — the size its pixels are produced at
+     * (design §6.5 `outputSize(frame)`). The SPI default: the engine's canvas
+     * (the single-canvas engines, design §6.2); engines with per-frame
+     * geometries (ICO's per-entry DIBs) override.
+     */
+    fun frameSize(frame: Int): ImageSize = ImageSize(width, height)
+
+    /**
+     * Delivers up to [maxRows] rows of [frame] starting at the engine's row cursor,
+     * written into [dst] at [offset] with the given [stride] (32-bit pixels,
+     * [stride] bytes per row). The verdicts follow the native read contract:
+     * [EngineStatus.Rows] while progress is made, [EngineStatus.Done] when the frame
+     * completes, a settled verdict lifting the decoded rows to their positions (the
+     * never-decoded ones zero-filled) once the stream can
+     * make no more progress, and terminal verdicts repeating with `rows = 0` until
+     * [restart]. Out-of-range frames answer [EngineStatus.InvalidArgument].
+     */
+    fun read(frame: Int, dst: ByteArray, offset: Int, stride: Int, maxRows: Int): EngineRead
+
+    /**
+     * Re-arms [frame] (design §6.2: any frame, in any order, twice): the delivery
+     * cursor returns to row 0 and a latched terminal verdict is cleared; already
+     * decoded rows are re-delivered from the engine's retained staging.
+     */
+    fun restart(frame: Int)
+
+    /** Releases the engine's scratch state (the caller's source is never closed). */
+    override fun close()
+}

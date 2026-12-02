@@ -94,8 +94,9 @@ read order, one canvas) and exact target sizing — per engine, exactly as the
 codecs behave: JPEG downscales by its native n/8 fractions and cuts the
 target out of the scaled output; WebP scales aspect-exact targets and
 center-cuts anything else at native resolution, while animated WebP never
-scales; PNG never scales and center-cuts. Formats: **PNG, JPEG, WebP** decode (GIF, BMP, ICO and WBMP
-arrive with the pure-Kotlin engines; encoding is not part of this API).
+scales; PNG never scales and center-cuts. Formats: **PNG, JPEG, WebP** decode through the native engine;
+**GIF, BMP, ICO, WBMP** decode through the pure-Kotlin engines (routing
+table below). Encoding is not part of this API yet.
 
 ```kotlin
 // One-shot decode from bytes (RGBA_8888; incomplete input throws by default).
@@ -132,6 +133,79 @@ Gradle test tasks) and a built `libkodec` — the `KODEC_NATIVE_LIB`
 environment variable is the developer/CI override. CI replays the frozen
 corpus through this public path: **4168 cases, 0 failures, 347 labelled
 skips**, 2645 golden comparisons byte-for-byte.
+
+---
+
+## 🧩 Formats and routing
+
+| Format | Decode | Engine | Notes |
+|---|---|---|---|
+| PNG | ✅ | native (libpng) | |
+| JPEG | ✅ | native (libjpeg) | n/8 native scaling |
+| WebP | ✅ | native (libwebp) | animated frames on one canvas |
+| GIF | ✅ | pure Kotlin | whole-file-at-open (D6: the frame table and the NETSCAPE loop are only known at the trailer); every frame composites onto one canvas, readable in any order |
+| BMP | ✅ | pure Kotlin | |
+| ICO | ✅ | pure Kotlin | entries decode in image order (no best-entry policy); an entry whose payload is an embedded **PNG** image refuses `UNSUPPORTED_FEATURE` (kodec has no Kotlin PNG decoder — a documented, reversible gap) |
+| WBMP | ✅ | pure Kotlin | WAP-237 polarity: bit set = white, bit clear = black, MSB first |
+
+Encoding (`canEncode`) is `false` for every format. The routing is by
+magic sniff at [ImageDecoder.open]/[probe]; the pure-Kotlin formats
+consume the complete source at open (they are whole-input engines) and
+serve rows through the same `SessionDriver` surface the native session
+uses. GIF per-frame animation **metadata** is not exposed yet on engine-routed
+formats — `FrameInfo.duration` is `0`, `disposal` is `NONE`, `blend` is
+`SOURCE` (the engine parses the real values; the timing/disposal/blend axis
+is not on the engine SPI yet — a documented v0.1 gap, so an animation player
+built on kodec today plays every GIF at zero delay); animation repetition
+counts come from the NETSCAPE block (loop `N` → `N` additional plays,
+current-Skia parity).
+
+## 📐 The resampler (pure-Kotlin formats, public contract)
+
+The pure-Kotlin formats reach exact target sizes and regions through a
+fixed-point box resampler — the same public contract as the native path:
+
+- **Scale selection** mirrors libjpeg's discipline: the candidate scales are
+  the fractions N/8 (N = 8..1); the chosen fraction is the one whose output
+  most closely CONTAINS the requested target (least scaled excess, ties prefer
+  the finer scale). No engine upscales — a larger target clamps to the encoded
+  size (the identity stays 1/1). A target smaller than the 1/8 output is still
+  exact: the 1/8 scale is delivered and cropped, never refused.
+- **The filter** is a separable box in eighth-of-pixel units: the output pixel
+  `x` covers the source window `[x·8, (x+1)·8)`; the source pixel `p` covers
+  `[p·N, (p+1)·N)` — all integers, so every overlap weight is exact and each
+  axis sums to 8 (64 for the 2-D filter). Two exact passes: a horizontal sum
+  (no division), then one vertical division by 64 — a single, truncating
+  rounding for the whole filter. Edge windows drop their out-of-image part;
+  the alpha divisor is the in-image coverage.
+- **Alpha** is box-averaged (the coverage); the colors are averaged
+  alpha-weighted (premultiplied space) `C = Σ(c·a·w)/Σ(a·w)` — GIF's binary
+  transparency therefore yields the opaque pixels' color at the coverage alpha
+  (a 3/4-opaque box → alpha 191), never an invented intermediate tint.
+- **Composition** = scale → centered cut to the exact target → the user crop
+  (target coordinates; without a target a crop is an encoded-space rect).
+
+## 🌈 Experimental raw YUV planes (JPEG)
+
+`ImageDecodeSession.readRawPlanes(frame = 0): YuvPlanes?` — opt-in with
+`@OptIn(ExperimentalKodecApi::class)` — returns the JPEG's raw 8-bit Y/U/V
+planes INSTEAD of the RGBA rows, or `null` for every non-JPEG image.
+The planes cover the whole encoded image: `DecodeOptions.outputSize`, `crop`
+and `pixelFormat` do not apply. Each plane is `rows` lines of `stride` bytes;
+the meaningful bytes of a line are its width prefix (the `stride − width`
+trailing bytes of every row, when the width is not a multiple of 8, are the
+codec's written block padding — deterministic, never pixel data).
+
+libjpeg does not mix the two delivery modes on one decode: the planes require
+a frame whose rows were never read, and afterwards the RGBA reads of that
+frame refuse — both directions throw `IllegalArgumentException`, enforced
+deterministically in kodec (the native layer would silently re-decode).
+
+```kotlin
+@OptIn(ExperimentalKodecApi::class)
+val planes = session.readRawPlanes(0) ?: return   // non-JPEG: null
+// planes.y: ByteArray, planes.strideY: Int — index line r at r * strideY
+```
 
 ---
 

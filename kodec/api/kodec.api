@@ -15,6 +15,18 @@ public final class org/graphiks/kodec/Blend : java/lang/Enum {
 	public static fun values ()[Lorg/graphiks/kodec/Blend;
 }
 
+public final class org/graphiks/kodec/ChromaSubsampling : java/lang/Enum {
+	public static final field S410 Lorg/graphiks/kodec/ChromaSubsampling;
+	public static final field S411 Lorg/graphiks/kodec/ChromaSubsampling;
+	public static final field S420 Lorg/graphiks/kodec/ChromaSubsampling;
+	public static final field S422 Lorg/graphiks/kodec/ChromaSubsampling;
+	public static final field S440 Lorg/graphiks/kodec/ChromaSubsampling;
+	public static final field S444 Lorg/graphiks/kodec/ChromaSubsampling;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/ChromaSubsampling;
+	public static fun values ()[Lorg/graphiks/kodec/ChromaSubsampling;
+}
+
 public abstract interface class org/graphiks/kodec/ColorProfile {
 }
 
@@ -99,6 +111,9 @@ public final class org/graphiks/kodec/ExifOrientation : java/lang/Enum {
 	public static fun values ()[Lorg/graphiks/kodec/ExifOrientation;
 }
 
+public abstract interface annotation class org/graphiks/kodec/ExperimentalKodecApi : java/lang/annotation/Annotation {
+}
+
 public final class org/graphiks/kodec/FrameInfo {
 	public final fun getBlend ()Lorg/graphiks/kodec/Blend;
 	public final fun getBounds ()Lorg/graphiks/kodec/IntRect;
@@ -152,6 +167,8 @@ public final class org/graphiks/kodec/ImageDecodeSession : java/lang/AutoCloseab
 	public static synthetic fun read$default (Lorg/graphiks/kodec/ImageDecodeSession;Lorg/graphiks/kodec/ImageBuffer;IILjava/lang/Object;)Lorg/graphiks/kodec/ReadResult;
 	public final fun readFrame (I)Lorg/graphiks/kodec/Image;
 	public static synthetic fun readFrame$default (Lorg/graphiks/kodec/ImageDecodeSession;IILjava/lang/Object;)Lorg/graphiks/kodec/Image;
+	public final fun readRawPlanes (I)Lorg/graphiks/kodec/YuvPlanes;
+	public static synthetic fun readRawPlanes$default (Lorg/graphiks/kodec/ImageDecodeSession;IILjava/lang/Object;)Lorg/graphiks/kodec/YuvPlanes;
 }
 
 public final class org/graphiks/kodec/ImageDecoder {
@@ -296,6 +313,17 @@ public final class org/graphiks/kodec/ReadResult$Rows : org/graphiks/kodec/ReadR
 	public final fun getCount ()I
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class org/graphiks/kodec/YuvPlanes {
+	public fun <init> (Lorg/graphiks/kodec/ChromaSubsampling;[BI[BI[BI)V
+	public final fun getStrideU ()I
+	public final fun getStrideV ()I
+	public final fun getStrideY ()I
+	public final fun getSubsampling ()Lorg/graphiks/kodec/ChromaSubsampling;
+	public final fun getU ()[B
+	public final fun getV ()[B
+	public final fun getY ()[B
 }
 
 public final class org/graphiks/kodec/internal/jvm/generated/Kodec_hKt {

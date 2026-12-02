@@ -1,0 +1,471 @@
+package org.graphiks.kodec.internal.engines
+
+import kotlinx.io.Buffer
+import kotlinx.io.RawSource
+import org.graphiks.kodec.AlphaMode
+import org.graphiks.kodec.ImageFormat
+import org.graphiks.kodec.ImageSize
+
+/**
+ * The pure-Kotlin ICO engine (design §6.5): the ICONDIR + ICONDIRENTRY directory is
+ * parsed at open (D6 — it is the stream's prefix) and every directory entry is one
+ * frame ([frameCount] = the entry count, any-order reads, out-of-range →
+ * [EngineStatus.InvalidArgument]).
+ *
+ * **What is read when.** The native session seeks, so its D6 reads every entry header
+ * at open; a pull [RawSource] is forward-only, so this mirror parses the directory at
+ * open and then streams the body region into a cache — a read of frame k pulls the
+ * body through entry k (decoding and staging every entry it passes; a forward stream
+ * cannot revisit bytes) and entry k decodes its OWN `[imageOffset, imageOffset +
+ * bytesInRes)` window over that cache — the offsets are the truth, contiguity is not
+ * assumed (gaps, reverse storage and duplicate windows all work). Later any-order
+ * reads (and [restart] re-arms, design §6.2) re-deliver from the staging.
+ *
+ * **Embedded BMP entries.** The payload is a bare DIB whose declared height covers the
+ * XOR rows plus the 1-bit AND-mask rows; it is decoded through
+ * [BmpEngine.openEmbeddedDib] over a random-access sub-view of the cached body that
+ * cannot leak outside the entry's window. Each engine owns its own [Buffer] scratch
+ * (the single-owner discipline). PNG-type payloads and RLE payloads are refused per
+ * entry (`Unsupported` — see the task-3 report for the scoping decision and its
+ * test-data evidence).
+ *
+ * **AND-mask combination rule** (spec + common practice, verified in the task-3
+ * report): a 32-bpp entry carries a real alpha channel and its AND mask is ignored
+ * (per the spec such masks are typically all-0; combining them per pixel would let a
+ * stale mask clobber declared alpha). For every other pixel format (24/16/8/4/1 bpp)
+ * the mask decides per pixel: bit 1 → fully transparent (0, 0, 0, 0), bit 0 → the
+ * opaque XOR color. Mask rows are 1 bpp padded to 32 bits, stored in the same row
+ * order as the XOR plane (bottom-up here). A mask cut by EOF applies the complete
+ * rows it holds (the predecessor's decodeIcoMask parity).
+ *
+ * **Granularity.** Directory structure (reserved/type/count) fails at open; a single
+ * bad entry (window inside the directory, overlapping a decoded window, truncated or
+ * corrupt payload, unsupported payload type) fails at THAT frame's read with the
+ * truthful per-entry verdict, the other frames untouched. Read protocol: an entry is
+ * decoded atomically into staging, then rows stream out with [EngineStatus.Rows]
+ * progress and the final [EngineStatus.Done]; `IncompleteInput`/`InvalidInput`
+ * settle in one call with the DECODED-row count (the whole frame lifts — a window
+ * cut by EOF decodes the cached prefix first), while `Unsupported`/`Limit` refusals
+ * write nothing; everything repeats `rows = 0` until [restart].
+ */
+internal class IcoEngine private constructor(
+    private val source: RawSource,
+    private val scratch: Buffer,
+    private val entries: List<Entry>,
+) : ImageEngine {
+
+    /** One ICONDIRENTRY: the declared canvas and the payload's extent. */
+    private class Entry(val width: Int, val height: Int, val bytesInRes: Long, val imageOffset: Long)
+
+    /** A decoded entry: the authoritative DIB geometry and the RGBA canvas. */
+    private class Frame(val width: Int, val height: Int, val pixels: ByteArray)
+
+    override val format: ImageFormat = ImageFormat.ICO
+
+    /**
+     * ICO frames carry per-pixel transparency (32-bpp alpha or the AND mask) as
+     * straight (un-premultiplied) alpha (design §6.5).
+     */
+    override val alphaMode: AlphaMode = AlphaMode.UNPREMULTIPLIED
+
+    /** The first entry's declared canvas (the SPI's single-canvas facts; design §6.2). */
+    override val width: Int = entries[0].width
+    override val height: Int = entries[0].height
+    override val frameCount: Int = entries.size
+
+    /**
+     * The PRODUCED geometry of [frame]: the entry's DIB header — the directory's
+     * declared size is informational and KNOWN to lie (the T3-M2 record: ico_oversized
+     * declares 256×256 over a 512×384 image), and the frames are produced at the DIB's
+     * geometry (`decodeEntry` builds every `Frame` from the embedded engine's
+     * width/height). The header is parsed through `openEmbeddedDib` itself — the same
+     * dispatch, validation and refusal logic the decode will run — and cached per
+     * frame: the parse happens LAZILY, on the first `frameSize` call for that frame
+     * (never for every frame at once), and it READS the source forward (the body
+     * cache grows through the entry's DIB header — a read side-effect, bounded at
+     * 124 bytes, the V5 header maximum; the pixel payload is not pulled). When the
+     * DIB cannot be parsed (a truncated header) or is refused, the decode fails
+     * truthfully with nothing written — a failed entry settles with the zero-filled
+     * lift of the declared size — so the directory declaration is a safe fallback
+     * for the caller's sizing.
+     */
+    override fun frameSize(frame: Int): ImageSize {
+        if (frame < 0 || frame >= entries.size) return ImageSize(width, height)
+        return frameGeometry[frame] ?: computeFrameSize(frame).also { frameGeometry[frame] = it }
+    }
+
+    /** The per-frame produced sizes (F2: the DIB truth, computed on demand). */
+    private val frameGeometry = arrayOfNulls<ImageSize>(entries.size)
+
+    private fun computeFrameSize(frame: Int): ImageSize {
+        val entry = entries[frame]
+        val declared = ImageSize(entry.width, entry.height)
+        // The same directory-level guard `decodeEntry` applies first: an offset
+        // inside the directory is refused `InvalidInput` by the decode — the
+        // fallback here keeps `frameSize` exception-free (the wrapped path then
+        // settles the identical refusal, the lift sized by the same `declared`).
+        if (startsInsideDirectory(entry)) return declared
+        // G2: the DIB HEADER is all frameSize needs (124 = the V5 maximum) — the
+        // pixel payload is not pulled at plan time (the D6 read profile).
+        ensureBodyThrough(entry.imageOffset + 124L) // EOF caps the cache
+        val available = bodyFilled + bodyStart - entry.imageOffset
+        if (available <= 0L) return declared
+        val bounded = WindowSource(
+            (entry.imageOffset - bodyStart),
+            minOf(entry.bytesInRes, available),
+        )
+        return when (val opened = BmpEngine.openEmbeddedDib(bounded, Buffer())) {
+            is EngineOpen.Ready -> {
+                val engine = opened.engine as BmpEngine
+                val size = ImageSize(engine.width, engine.height)
+                engine.close()
+                size
+            }
+            is EngineOpen.Refused -> declared
+        }
+    }
+
+    /** Pulls the directory (open); the body cache fills through it afterwards. */
+    private val reader = PullReader(source, scratch)
+
+    /**
+     * The entry windows live wherever the directory points, so the body region
+     * (everything after the directory) is cached as it streams past — icons are
+     * small, and a cached body gives every entry random access to its OWN
+     * `[imageOffset, imageOffset + bytesInRes)` window (B1: offsets are the truth;
+     * contiguity is not assumed). `bodyFilled` bytes of `bodyCache` are valid; EOF
+     * caps it (deeper entries then settle `IncompleteInput`).
+     */
+    private val bodyStart = 6L + 16L * entries.size
+
+    /**
+     * The directory-level entry guard (the single source both callers apply):
+     * an entry window pointing INSIDE the directory is refused `InvalidInput`
+     * (B1: the offsets are the truth — but not the layout's).
+     */
+    private fun startsInsideDirectory(entry: Entry): Boolean = entry.imageOffset < bodyStart
+
+    private var bodyCache = ByteArray(0)
+    private var bodyFilled = 0L
+
+    /** The windows of the entries already decoded (overlap = truthful refusal). */
+    private val decodedWindows = ArrayList<LongArray>()
+
+    /** The next entry the sequential pass stages. */
+    private var pulledThrough = -1
+
+    /** Decoded frames (staged; re-delivered on any-order reads and re-arms). */
+    private val frames = arrayOfNulls<Frame>(entries.size)
+
+    /** Per-entry failure verdicts (a failed frame settles with the inner's verdict). */
+    private val entryVerdicts = arrayOfNulls<EngineStatus>(entries.size)
+
+    /** The decoded-row counts of the failed entries (the settled lift's truth). */
+    private val entryDecoded = IntArray(entries.size)
+
+    /** The decoded TOP-prefix counts of the failed entries (0 for bottom-up DIBs). */
+    private val entryTop = IntArray(entries.size)
+
+    /** The truthful refusal details (the read verdicts carry only statuses). */
+    private val entryDetails = arrayOfNulls<String>(entries.size)
+
+    /** The delivery cursors and latched verdicts, per frame. */
+    private val cursors = IntArray(entries.size)
+    private val latches = arrayOfNulls<EngineStatus>(entries.size)
+
+    override fun read(frame: Int, dst: ByteArray, offset: Int, stride: Int, maxRows: Int): EngineRead {
+        if (frame < 0 || frame >= entries.size) {
+            return EngineRead(EngineStatus.InvalidArgument, 0)
+        }
+        if (maxRows < 1) return EngineRead(EngineStatus.InvalidArgument, 0)
+        latches[frame]?.let { return EngineRead(it, 0) } // terminal repeat: rows = 0
+        // The pass stages EVERY entry it moves across (a forward-only source cannot
+        // revisit a payload), so any-order reads work after the first, deepest one.
+        while (pulledThrough < frame) {
+            val next = pulledThrough + 1
+            val verdict = decodeEntry(next) // the decode advances pulledThrough
+            if (verdict != null && next == frame) {
+                // The requested entry itself failed: settle it now (one call, the
+                // inner's verdict, the DECODED-row count).
+                return settle(frame, dst, offset, stride, verdict.first, verdict.second, verdict.third)
+            }
+            // An intermediate entry's failure must not block deeper frames: its
+            // payload rest is consumed, the pass moves on, and its own read settles
+            // with the recorded verdict when that frame is requested.
+        }
+        val failure = entryVerdicts[frame]
+        if (failure != null) {
+            return settle(frame, dst, offset, stride, failure, entryDecoded[frame], entryTop[frame])
+        }
+        val decoded = frames[frame]
+        if (decoded == null) {
+            // The pass could not reach this entry (EOF mid-payload earlier).
+            return settle(frame, dst, offset, stride, EngineStatus.IncompleteInput, 0, 0)
+        }
+        var written = 0
+        while (cursors[frame] < decoded.height && written < maxRows) {
+            val rowStart = cursors[frame] * decoded.width * 4
+            decoded.pixels.copyInto(dst, offset + written * stride, rowStart, rowStart + decoded.width * 4)
+            cursors[frame]++
+            written++
+        }
+        if (cursors[frame] >= decoded.height) {
+            latches[frame] = EngineStatus.Done
+            return EngineRead(EngineStatus.Done, written) // the final delivery
+        }
+        return EngineRead(EngineStatus.Rows, written) // progress; call again
+    }
+
+    /**
+     * Decodes entry [index]: seeks the cached body to the entry's OWN window
+     * (`[imageOffset, imageOffset + bytesInRes)` — B1: the offsets are the truth),
+     * checks the explicit PNG-type magic, and decodes through the embedded BMP
+     * engine. Returns `(verdict, decodedRows)` when the entry itself failed (its
+     * pixels still staged — the inner lift zero-filled the gaps), or `null` on
+     * success.
+     */
+    private fun decodeEntry(index: Int): Triple<EngineStatus, Int, Int>? {
+        pulledThrough = index // staged or verdicted by the end of this call
+        val entry = entries[index]
+        if (startsInsideDirectory(entry)) {
+            entryVerdicts[index] = EngineStatus.InvalidInput
+            entryDetails[index] =
+                "the entry imageOffset (${entry.imageOffset}) lies inside the directory (ends at $bodyStart)"
+            return Triple(EngineStatus.InvalidInput, 0, 0)
+        }
+        ensureBodyThrough(entry.imageOffset + entry.bytesInRes) // EOF caps the cache (RR2: grows on read)
+        val available = bodyFilled + bodyStart - entry.imageOffset
+        if (available <= 0L) {
+            // The window STARTS past the cached body (an offset beyond EOF).
+            entryVerdicts[index] = EngineStatus.IncompleteInput
+            entryDetails[index] = "the stream ends before the entry window"
+            entryDecoded[index] = 0
+            return Triple(EngineStatus.IncompleteInput, 0, 0)
+        }
+        if (overlapsADecodedWindow(entry)) {
+            entryVerdicts[index] = EngineStatus.InvalidInput
+            entryDetails[index] =
+                "the entry window [${entry.imageOffset}, ${entry.imageOffset + entry.bytesInRes}) overlaps an already-decoded entry"
+            return Triple(EngineStatus.InvalidInput, 0, 0)
+        }
+        val off = (entry.imageOffset - bodyStart).toInt()
+        if (available >= 4 &&
+            bodyCache[off] == 0x89.toByte() && bodyCache[off + 1] == 0x50.toByte() &&
+            bodyCache[off + 2] == 0x4E.toByte() && bodyCache[off + 3] == 0x47.toByte()
+        ) {
+            // The explicit scoping refusal (M4): the PNG magic at the entry offset.
+            entryVerdicts[index] = EngineStatus.Unsupported
+            entryDetails[index] =
+                "a PNG-typed ICO entry needs a PNG decoder (the scoping decision in the task-3 report)"
+            entryDecoded[index] = 0
+            return Triple(EngineStatus.Unsupported, 0, 0)
+        }
+        // RR1: a window cut by EOF decodes the CACHED PREFIX — the inner engine
+        // settles IncompleteInput with the truthful decoded-row count.
+        val bounded = WindowSource(off.toLong(), minOf(entry.bytesInRes, available))
+        val inner = when (val opened = BmpEngine.openEmbeddedDib(bounded, Buffer())) {
+            is EngineOpen.Ready -> opened.engine as BmpEngine // openEmbeddedDib only builds BmpEngines
+            is EngineOpen.Refused -> {
+                entryVerdicts[index] = opened.status
+                entryDetails[index] = opened.detail
+                entryDecoded[index] = 0
+                return Triple(opened.status, 0, 0)
+            }
+        }
+        val width = inner.width
+        val height = inner.height
+        // M1: the declared DIB geometry can be absurd (the envelope only bounds each
+        // axis) — check the Long product BEFORE allocating (no Int overflow crash).
+        val planeBytes = width.toLong() * 4L * height
+        if (frameBudgetExceeded(width, height)) {
+            inner.close()
+            entryVerdicts[index] = EngineStatus.Limit
+            entryDetails[index] =
+                "the decoded canvas $width×$height (${planeBytes / (1L shl 20)} MiB) exceeds the frame budget (${MAX_FRAME_BYTES / (1L shl 20)} MiB)"
+            entryDecoded[index] = 0
+            return Triple(EngineStatus.Limit, 0, 0)
+        }
+        val plane = ByteArray(planeBytes.toInt())
+        val innerRead = inner.read(0, plane, 0, width * 4, height)
+        inner.close()
+        decodedWindows.add(longArrayOf(entry.imageOffset, entry.imageOffset + entry.bytesInRes))
+        if (innerRead.status != EngineStatus.Done) {
+            frames[index] = Frame(width, height, plane) // the inner lift zero-filled the gaps
+            entryVerdicts[index] = innerRead.status
+            entryDecoded[index] = innerRead.rows ?: 0
+            entryTop[index] = innerRead.topRows ?: entryDecoded[index]
+            return Triple(innerRead.status, entryDecoded[index], entryTop[index])
+        }
+        // The inner embedded engine already applied the AND-mask combination rule.
+        frames[index] = Frame(width, height, plane)
+        return null
+    }
+
+    /** The decoded-canvas budget per entry (M1: products checked in Long → `Limit`). */
+    private fun frameBudgetExceeded(width: Int, height: Int): Boolean =
+        width.toLong() * 4L * height > MAX_FRAME_BYTES
+
+    /**
+     * Caches the body region through absolute [end]; `false` when the stream ends
+     * first (the cache then holds exactly what exists). The cache grows IN BOUNDED
+     * STEPS AS BYTES ARRIVE — never to the declared window end (RR2: a 32-byte file
+     * citing a 1 GiB window stays O(bytes actually read), no pre-allocation).
+     */
+    private fun ensureBodyThrough(end: Long): Boolean {
+        val need = end - bodyStart
+        if (need <= bodyFilled) return true
+        while (bodyFilled < need) {
+            if (bodyFilled >= bodyCache.size.toLong()) {
+                val step = minOf(need - bodyFilled, 65536L)
+                bodyCache = bodyCache.copyOf((bodyFilled + step).toInt())
+            }
+            val b = reader.byte() ?: return false // EOF: the cache holds what exists
+            bodyCache[bodyFilled.toInt()] = b
+            bodyFilled++
+        }
+        return true
+    }
+
+    /**
+     * `true` when [entry]'s declared window PARTIALLY overlaps an already-decoded
+     * window. Byte-identical duplicate windows are ALLOWED (the ruling: the
+     * predecessor decodes both; the cache makes the re-decode cheap).
+     */
+    private fun overlapsADecodedWindow(entry: Entry): Boolean {
+        val start = entry.imageOffset
+        val end = entry.imageOffset + entry.bytesInRes
+        return decodedWindows.any { candidate ->
+            start < candidate[1] && candidate[0] < end && !(start == candidate[0] && end == candidate[1])
+        }
+    }
+
+    /**
+     * The settled lift for a failed frame. kodec.h delivery rules: `IncompleteInput`
+     * and `InvalidInput` deliver the whole frame (the decoded rows at their
+     * positions, the never-decoded ones zero-filled) with `rows` = the DECODED
+     * count; `Unsupported` and `Limit` refusals write NOTHING and report
+     * `rows = 0` (M5). The verdict latches either way.
+     */
+    private fun settle(
+        frame: Int,
+        dst: ByteArray,
+        offset: Int,
+        stride: Int,
+        verdict: EngineStatus,
+        decodedRows: Int,
+        topRows: Int,
+    ): EngineRead {
+        if (verdict == EngineStatus.Unsupported || verdict == EngineStatus.Limit) {
+            cursors[frame] = frames[frame]?.height ?: entries[frame].height
+            latches[frame] = verdict
+            return EngineRead(verdict, 0) // refusals write nothing (kodec.h)
+        }
+        val decoded = frames[frame]
+        val height = decoded?.height ?: entries[frame].height
+        val width = decoded?.width ?: entries[frame].width
+        var placed = 0
+        for (idx in cursors[frame] until height) {
+            val start = offset + placed * stride
+            if (decoded != null) {
+                val rowStart = idx * width * 4
+                decoded.pixels.copyInto(dst, start, rowStart, rowStart + width * 4)
+            } else {
+                for (i in 0 until width * 4) dst[start + i] = 0
+            }
+            placed++
+        }
+        cursors[frame] = height
+        latches[frame] = verdict
+        return EngineRead(verdict, decodedRows, topRows)
+    }
+
+    override fun restart(frame: Int) {
+        if (frame < 0 || frame >= entries.size) return // out-of-range: guarded at read
+        cursors[frame] = 0
+        latches[frame] = null
+    }
+
+    /** The truthful refusal detail of [frame] (the read verdicts carry statuses only). */
+    internal fun refusalDetail(frame: Int): String? = entryDetails[frame]
+
+    override fun close() {
+        scratch.clear()
+    }
+
+    /**
+     * A random-access sub-view over the cached body region: serves at most [limit]
+     * bytes starting at the cache-relative [start] offset (the entry's window). The
+     * inner engine keeps its own scratch (the single-owner discipline); this view
+     * holds none — the bytes live in [bodyCache], already streamed.
+     */
+    private inner class WindowSource(private val start: Long, private val limit: Long) : RawSource {
+        private var pos = 0L
+
+        override fun readAtMostTo(sink: Buffer, byteCount: Long): Long {
+            if (pos >= limit) return -1L
+            val want = minOf(byteCount, limit - pos)
+            var n = 0L
+            while (n < want) {
+                sink.writeByte(bodyCache[(start + pos).toInt()])
+                pos++
+                n++
+            }
+            return n
+        }
+
+        override fun close() {}
+    }
+
+    companion object {
+
+        /** The decoded-canvas budget per entry (M1: products checked in Long → `Limit`). */
+        private const val MAX_FRAME_BYTES = 1L shl 28 // 256 MiB of RGBA
+
+        /** The complete ICO magic: reserved 0, type 1 (icon) — or 2 (cursor). */
+        fun matches(prefix: ByteArray): Boolean =
+            prefix.size >= 4 && prefix[0] == 0.toByte() && prefix[1] == 0.toByte() && prefix[3] == 0.toByte() &&
+                (prefix[2] == 1.toByte() || prefix[2] == 2.toByte())
+
+        fun open(source: RawSource, scratch: Buffer): EngineOpen {
+            val reader = PullReader(source, scratch)
+
+            // ICONDIR: reserved u16 (= 0), type u16 (1 = icon, 2 = cursor), count u16.
+            val reserved = reader.u16le()
+                ?: return EngineOpen.Refused(EngineStatus.IncompleteInput, "the ICO directory header is truncated")
+            if (reserved != 0) {
+                return EngineOpen.Refused(EngineStatus.InvalidInput, "the ICO reserved field must be 0, got $reserved")
+            }
+            val type = reader.u16le()
+                ?: return EngineOpen.Refused(EngineStatus.IncompleteInput, "the ICO directory header is truncated")
+            if (type != 1 && type != 2) {
+                return EngineOpen.Refused(
+                    EngineStatus.InvalidInput,
+                    "the ICO type must be 1 (icon) or 2 (cursor), got $type",
+                )
+            }
+            val count = reader.u16le()
+                ?: return EngineOpen.Refused(EngineStatus.IncompleteInput, "the ICO directory header is truncated")
+            if (count == 0) {
+                return EngineOpen.Refused(EngineStatus.InvalidInput, "the ICO directory declares no images")
+            }
+
+            // ICONDIRENTRY × count: width/height bytes (0 = 256), colorCount, reserved,
+            // planes, bitCount, bytesInRes, imageOffset. Structural corruption fails at
+            // open; a bad ENTRY fails when its frame is read (per-entry granularity).
+            val entries = ArrayList<Entry>(count)
+            repeat(count) { index ->
+                val raw = reader.pullBytes(16) ?: return EngineOpen.Refused(
+                    EngineStatus.IncompleteInput,
+                    "the ICO directory is truncated (entry $index)",
+                )
+                fun at(i: Int): Int = raw[i].toInt() and 0xFF
+                val width = at(0).let { if (it == 0) 256 else it }
+                val height = at(1).let { if (it == 0) 256 else it }
+                val bytesInRes = (at(8)) or (at(9) shl 8) or (at(10) shl 16) or (at(11) shl 24)
+                val imageOffset = (at(12)) or (at(13) shl 8) or (at(14) shl 16) or (at(15) shl 24)
+                entries.add(Entry(width, height, bytesInRes.toLong() and 0xFFFFFFFFL, imageOffset.toLong() and 0xFFFFFFFFL))
+            }
+            return EngineOpen.Ready(IcoEngine(source, scratch, entries))
+        }
+    }
+}
