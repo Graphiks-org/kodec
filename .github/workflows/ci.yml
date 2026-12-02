@@ -65,31 +65,38 @@ jobs:
         run: ./gradlew :kodec:prepareNative check --no-daemon --stacktrace
 
       # Step 5: Skip policy for the binding tests. The deep track builds both
-      # native libraries, so CorpusJvmTest and KodecFaultMatrixTest must RUN —
-      # a labelled skip can never mask a broken build on the deep track, and
-      # ABSENT results count as skipped: the gate tracks the two expected
-      # suites and fails when either was not seen.
+      # native libraries, so CorpusJvmTest, CorpusPublicTest, KodecFaultMatrixTest
+      # and PublicFaultProbesTest must RUN — a labelled skip can never mask a
+      # broken build on the deep track, and ABSENT results count as skipped:
+      # the gate tracks the expected suites per task and fails when one was
+      # not seen (the public corpus + fault probes replay through the PUBLIC
+      # API: ImageDecoder/open/read must stay on the deep track too).
       - name: Fail on skipped binding tests (skip policy)
         if: steps.test-strategy.outputs.strategy == 'deep'
         run: |
           python3 - <<'EOF'
           import glob, sys, xml.etree.ElementTree as ET
-          expected = ("CorpusJvmTest", "KodecFaultMatrixTest")
-          seen = set()
+          # Gated suite -> the task whose result file must carry it (the public
+          # fault probes ride the fault-variant JVM like the internal matrix).
+          expected = {
+              "jvmTest": ("CorpusJvmTest", "CorpusPublicTest"),
+              "jvmFaultTest": ("KodecFaultMatrixTest", "PublicFaultProbesTest"),
+          }
           bad = []
-          for path in (glob.glob("kodec/build/test-results/jvmTest/TEST-*.xml") +
-                       glob.glob("kodec/build/test-results/jvmFaultTest/TEST-*.xml")):
-              suite = path.rsplit("TEST-", 1)[-1].removesuffix(".xml")
-              root = ET.parse(path).getroot()
-              tests, skipped, failures = (int(root.get(name, 0)) for name in ("tests", "skipped", "failures"))
-              print(f"{suite}: tests={tests} skipped={skipped} failures={failures}")
-              for gated in expected:
-                  if gated in suite:
-                      seen.add(gated)
-                      if tests == 0 or skipped != 0 or failures != 0:
-                          bad.append(f"{suite} (tests={tests} skipped={skipped} failures={failures})")
-          for gated in sorted(set(expected) - seen):
-              bad.append(f"{gated}: no result file found — the suite did not run")
+          for task, gated_names in expected.items():
+              seen = set()
+              for path in glob.glob(f"kodec/build/test-results/{task}/TEST-*.xml"):
+                  suite = path.rsplit("TEST-", 1)[-1].removesuffix(".xml")
+                  root = ET.parse(path).getroot()
+                  tests, skipped, failures = (int(root.get(name, 0)) for name in ("tests", "skipped", "failures"))
+                  print(f"{task}/{suite}: tests={tests} skipped={skipped} failures={failures}")
+                  for gated in gated_names:
+                      if gated in suite:
+                          seen.add(gated)
+                          if tests == 0 or skipped != 0 or failures != 0:
+                              bad.append(f"{task}/{suite} (tests={tests} skipped={skipped} failures={failures})")
+              for gated in sorted(set(gated_names) - seen):
+                  bad.append(f"{task}/{gated}: no result file found — the suite did not run")
           if bad:
               sys.exit("skip policy violated (deep track: binding tests must run, not skip):\n  " + "\n  ".join(bad))
           EOF
