@@ -6,7 +6,10 @@ package org.graphiks.kodec
  * kodec decodes into [RGBA_8888] by default; [BGRA_8888] is the byte-swapped
  * variant some renderers ask for.
  */
-public enum class PixelFormat(public val bytesPerPixel: Int) {
+public enum class PixelFormat(
+    /** The number of bytes one pixel occupies. */
+    public val bytesPerPixel: Int,
+) {
     /** Four bytes per pixel: red, green, blue, alpha — in this order. */
     RGBA_8888(4),
 

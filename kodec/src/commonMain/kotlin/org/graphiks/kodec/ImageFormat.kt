@@ -3,16 +3,16 @@ package org.graphiks.kodec
 /**
  * The format of an encoded image stream, identified by its IANA media type.
  *
- * Capability table (reflects the state of the engines shipped with kodec):
- * - [PNG], [JPEG] and [WEBP] decode natively (the C engines of
- *   `kodec-native`, delivered by the native plan).
- * - [GIF], [BMP], [ICO] and [WBMP] do not decode yet: their pure-Kotlin
- *   engines arrive in the pure-Kotlin engines plan ([canDecode] is `false`
- *   until then).
- * - Nothing encodes yet: the encoding plan adds the encoders ([canEncode] is
- *   `false` for every format until then).
+ * Capability table (what kodec supports today):
+ * - [PNG], [JPEG] and [WEBP] decode natively.
+ * - [GIF], [BMP], [ICO] and [WBMP] are not decodable yet.
+ * - Encoding is not part of this API yet ([canEncode] is `false` for every
+ *   format).
  */
-public enum class ImageFormat(public val mimeType: String) {
+public enum class ImageFormat(
+    /** The IANA media type of the format. */
+    public val mimeType: String,
+) {
     PNG("image/png"),
     JPEG("image/jpeg"),
     WEBP("image/webp"),

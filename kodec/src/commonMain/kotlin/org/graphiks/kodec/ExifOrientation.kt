@@ -6,7 +6,10 @@ package org.graphiks.kodec
  * The orientation describes the transform that maps the encoded pixels to the
  * upright image. Values 5 to 8 swap the width and height of the encoded size.
  */
-public enum class ExifOrientation(public val id: Int) {
+public enum class ExifOrientation(
+    /** The EXIF orientation value, 1 to 8. */
+    public val id: Int,
+) {
     /** 1: the image is stored upright. */
     NORMAL(1),
 
@@ -16,16 +19,16 @@ public enum class ExifOrientation(public val id: Int) {
     /** 3: rotated by 180 degrees. */
     ROTATE_180(3),
 
-    /** 4: mirrored horizontally, then rotated by 180 degrees. */
+    /** 4: mirrored vertically. */
     FLIP_VERTICAL(4),
 
-    /** 5: mirrored horizontally, then rotated by 90 degrees clockwise. */
+    /** 5: mirrored horizontally, then rotated by 90 degrees counter-clockwise. */
     TRANSPOSE(5),
 
     /** 6: rotated by 90 degrees clockwise. */
     ROTATE_90(6),
 
-    /** 7: mirrored horizontally, then rotated by 270 degrees clockwise. */
+    /** 7: mirrored horizontally, then rotated by 90 degrees clockwise. */
     TRANSVERSE(7),
 
     /** 8: rotated by 270 degrees clockwise. */

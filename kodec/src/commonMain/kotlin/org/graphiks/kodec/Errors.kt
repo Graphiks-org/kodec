@@ -33,7 +33,7 @@ public open class KodecException(message: String, cause: Throwable? = null) : Ru
 /**
  * A decode failed for the [reason] described by the [DecodeError] value.
  *
- * Errors of the SOURCE being decoded (an unreadable or failing input stream)
+ * Errors of the source being decoded (an unreadable or failing input stream)
  * propagate unwrapped: kodec never wraps them in this exception.
  */
 public class ImageDecodingException(

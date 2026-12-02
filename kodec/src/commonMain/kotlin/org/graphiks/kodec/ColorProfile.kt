@@ -16,12 +16,15 @@ public sealed interface ColorProfile {
     /**
      * The image embeds an ICC profile.
      *
-     * The bytes are copied on construction and [bytes] returns a copy, so an
-     * [Icc] value can never be mutated through the caller's array.
+     * The bytes are copied on construction and [bytes] returns a copy: the
+     * stored state never aliases the caller's array, so an [Icc] value is
+     * immutable.
      */
-    public class Icc(private val bytes: ByteArray) : ColorProfile {
+    public class Icc(bytes: ByteArray) : ColorProfile {
+
+        private val stored: ByteArray = bytes.copyOf()
 
         /** A copy of the embedded profile bytes. */
-        public fun bytes(): ByteArray = bytes.copyOf()
+        public fun bytes(): ByteArray = stored.copyOf()
     }
 }
