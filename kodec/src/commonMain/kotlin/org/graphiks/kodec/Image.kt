@@ -8,18 +8,15 @@ package org.graphiks.kodec
  * `pixels.size == rowStride * size.height`.
  *
  * **Aliasing**: [pixels] is the live backing array, not a copy. kodec never
- * mutates it after construction; callers must not modify it either. Every
- * transform ([toPixelFormat], [toAlphaMode], [oriented]) and [toBuffer]
- * produce new, independent storage — no transform mutates its input, and no
- * result aliases its source.
- *
- * Constructed by the decode paths (the constructor is internal); convert an
- * [ImageBuffer] with [toBuffer].
+ * mutates it after construction; callers must not modify it either.
  *
  * Transform rule: a transform NEVER mutates its input. When the requested
  * representation is already in effect, the transform returns `this`;
  * otherwise it returns a new [Image] whose storage is independent of the
- * source.
+ * source. [toBuffer] always copies.
+ *
+ * Constructed by the decode paths (the constructor is internal); convert an
+ * [ImageBuffer] with [ImageBuffer.toImage].
  */
 public class Image internal constructor(
     /** The pixel dimensions of the image. */
@@ -314,9 +311,12 @@ public class ImageBuffer(
      * after the call. Throws [IllegalStateException] once the buffer is
      * closed.
      */
-    public fun toImage(): Image {
+    public fun toImage(): Image = toImage(isComplete = true, orientation = ExifOrientation.NORMAL)
+
+    /** The conversion behind [toImage] with the decode path's metadata. */
+    internal fun toImage(isComplete: Boolean, orientation: ExifOrientation): Image {
         check(!closed) { "the image buffer is closed" }
-        return Image(size, pixelFormat, alphaMode, colorProfile, ExifOrientation.NORMAL, true, pixels.copyOf())
+        return Image(size, pixelFormat, alphaMode, colorProfile, orientation, isComplete, pixels.copyOf())
     }
 
     /**

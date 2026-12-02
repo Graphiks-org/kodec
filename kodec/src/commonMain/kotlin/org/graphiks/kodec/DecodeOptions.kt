@@ -25,20 +25,25 @@ public enum class OrientationPolicy {
  * Limits applied to the ENCODED dimensions — the ones the file declares —
  * before any scaling. An image whose declared dimensions exceed the limits
  * fails with [DecodeError.LIMIT_EXCEEDED] even when a smaller output size was
- * requested (design constraint: the limits guard the decode surface, the
- * caller bounds the output through [DecodeOptions.outputSize]).
+ * requested: the limits guard the decode surface, while the caller bounds the
+ * output through [DecodeOptions.outputSize].
  *
  * Beyond the configured limits, kodec also enforces its own per-engine
  * geometry guards (libjpeg's maximum dimension, the WebP canvas limit, the
  * PNG staging envelope); those apply regardless of the configured values.
  */
 public class DecodeLimits(
-    /** The largest encoded width kodec accepts, in pixels. */
+    /** The largest encoded width kodec accepts, in pixels. Must be positive. */
     public val maxWidth: Int,
 
-    /** The largest encoded height kodec accepts, in pixels. */
+    /** The largest encoded height kodec accepts, in pixels. Must be positive. */
     public val maxHeight: Int,
 ) {
+    init {
+        require(maxWidth > 0 && maxHeight > 0) {
+            "decode limits must be positive: ${maxWidth}x${maxHeight}"
+        }
+    }
     public companion object {
         /**
          * The library default: 16384 x 16384 encoded pixels.

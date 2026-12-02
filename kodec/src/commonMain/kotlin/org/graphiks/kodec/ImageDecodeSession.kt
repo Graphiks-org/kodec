@@ -44,6 +44,11 @@ public class ImageDecodeSession internal constructor(
     /**
      * The pixel size the options produce for [frame] — the size the read
      * buffer must have.
+     *
+     * Current scope: the engines resolve the request at their own scale
+     * granularity (JPEG by n/8 fit-within fractions, WebP by exact fit, PNG
+     * not at all), so this is today a fit-within bound of the encoded size;
+     * exact target sizing arrives with the Kotlin resampler.
      */
     public fun outputSize(frame: Int = 0): ImageSize {
         checkOpen()
@@ -58,7 +63,9 @@ public class ImageDecodeSession internal constructor(
      * [ReadResult.Complete] at the end of the frame, or — with
      * `IncompletePolicy.ACCEPT_PARTIAL` — [ReadResult.Incomplete] when the
      * engine fails (under `IncompletePolicy.FAIL` the failure throws
-     * [ImageDecodingException]).
+     * [ImageDecodingException]). The rows are delivered in ENCODED space:
+     * `OrientationPolicy.HONOR` applies to [readFrame] and
+     * [ImageDecoder.decode], not here.
      */
     public fun read(buffer: ImageBuffer, frame: Int = 0): ReadResult {
         checkOpen()
@@ -88,7 +95,10 @@ public class ImageDecodeSession internal constructor(
     /**
      * Decodes [frame] entirely into a new [Image]. With
      * `OrientationPolicy.HONOR` the image carries the EXIF transform applied
-     * (the result is upright and its orientation is NORMAL).
+     * (the result is upright and its orientation is NORMAL); with
+     * `OrientationPolicy.RAW` the image keeps the encoded pixels and the
+     * session's [info] orientation stamp. An image accepted under
+     * `IncompletePolicy.ACCEPT_PARTIAL` reports [Image.isComplete] = `false`.
      */
     public fun readFrame(frame: Int = 0): Image {
         checkOpen()
@@ -96,19 +106,28 @@ public class ImageDecodeSession internal constructor(
         val out = driver.outputSize(frame)
         val alpha = options.alphaMode ?: info.alphaMode
         val buffer = ImageBuffer(out, options.pixelFormat, alpha, info.colorProfile)
-        while (true) {
-            when (read(buffer, frame)) {
-                is ReadResult.Rows -> continue
-                ReadResult.Complete -> break
-                is ReadResult.Incomplete -> break
+        var complete = false
+        try {
+            while (true) {
+                when (read(buffer, frame)) {
+                    is ReadResult.Rows -> continue
+                    ReadResult.Complete -> {
+                        complete = true
+                        break
+                    }
+                    is ReadResult.Incomplete -> break
+                }
             }
-        }
-        val image = buffer.toImage()
-        buffer.close()
-        return if (options.orientation == OrientationPolicy.HONOR && info.orientation != ExifOrientation.NORMAL) {
-            image.oriented(info.orientation)
-        } else {
-            image
+            val image = buffer.toImage(
+                isComplete = complete,
+                orientation = if (options.orientation == OrientationPolicy.RAW) info.orientation else ExifOrientation.NORMAL,
+            )
+            if (options.orientation == OrientationPolicy.HONOR && info.orientation != ExifOrientation.NORMAL) {
+                return image.oriented(info.orientation)
+            }
+            return image
+        } finally {
+            buffer.close()
         }
     }
 
