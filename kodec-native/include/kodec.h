@@ -296,7 +296,12 @@ KODEC_API kdc_status kdc_decoder_read_planes(kdc_decoder* decoder, uint8_t* y, s
  * KDC_INVALID_ARGUMENT. The sRGB intent, when requested, is perceptual.
  *
  * kdc_encoder_free(encoder): releases everything; NULL is allowed and
- * ignored; every session must be freed exactly once. */
+ * ignored; every session must be freed exactly once.
+ *
+ * kdc_encoder_new returns NULL only when the session itself could not be
+ * built (an allocation failure) — never for a contract refusal: a rejected
+ * request produces a session whose first write/finish answers the mapped
+ * status (and repeats). */
 typedef struct kdc_encoder kdc_encoder;
 
 KODEC_API kdc_encoder* kdc_encoder_new(int32_t format, int32_t width, int32_t height, int32_t has_alpha,

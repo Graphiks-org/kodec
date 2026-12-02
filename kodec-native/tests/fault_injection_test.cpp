@@ -897,6 +897,91 @@ KODEC_FAULT_PROBE static void guards_survive_without_state(const char* test_data
 
 // ---------------------------------------------------------------------------
 
+/* The R2 sweep: the encoder session under per-k allocator exhaustion. The
+ * bar — every k ends in NULL (the session itself could not be built) or a
+ * sticky KDC_OUT_OF_MEMORY (the leaf abandoned the libpng/zlib state);
+ * never a signal, never an escaped exception. The process surviving every k
+ * IS the proof that the never-NULL allocator policy shields the vendored
+ * zlib's unchecked window/prev zmemzero (deflate.c:479-489): under the armed
+ * leaf a failed allocation png_errors into the leaf instead of returning
+ * NULL into zlib's memset. Covers the untagged encode and the ICC shapes
+ * (the profile copy at new, the in-leaf profile deflate). */
+KODEC_FAULT_PROBE static void encoder_session_oom_sweep(const std::vector<uint8_t>& icc) {
+    const std::vector<uint8_t> pixels = noise_rgba(64, 64);
+    const size_t stride = 256;
+    struct Shape {
+        const char* label;
+        const uint8_t* profile;
+        size_t profile_size;
+    };
+    const uint8_t one = 1;
+    const Shape shapes[] = {
+        {"untagged", nullptr, 0},
+        {"icc", icc.data(), icc.size()},
+        {"srgb-marker", &one, 0}, // the sRGB intent (non-null, zero size)
+    };
+    for (const Shape& shape : shapes) {
+        // Measure the allocation window of one full (unfaulted) encode.
+        fault::reset();
+        kdc_status last_seen = KDC_INTERNAL;
+        {
+            const int32_t options[2] = {6, 5};
+            kdc_encoder* e = kdc_encoder_new(KDC_FORMAT_PNG, 64, 64, 1, shape.profile,
+                                             shape.profile_size, options, 2);
+            CHECK(e != nullptr);
+            CHECK(kdc_encoder_write(e, pixels.data(), pixels.size(), stride, 64) == KDC_INFO_READY);
+            last_seen = kdc_encoder_finish(e);
+            CHECK(last_seen == KDC_FRAME_DONE);
+            std::vector<uint8_t> bytes;
+            uint8_t buf[4096];
+            size_t written = 0;
+            while ((last_seen = kdc_encoder_read(e, buf, sizeof buf, &written)) == KDC_INFO_READY)
+                bytes.insert(bytes.end(), buf, buf + written);
+            CHECK(last_seen == KDC_FRAME_DONE);
+            kdc_encoder_free(e);
+        }
+        const size_t total = fault::count();
+        CHECK(total > 0 && total <= kSweepCap);
+        int oom_paths = 0, null_paths = 0, absorbed_paths = 0;
+        for (size_t k = 1; k <= total; ++k) {
+            fault::arm(k);
+            const int32_t options[2] = {6, 5};
+            kdc_encoder* e = kdc_encoder_new(KDC_FORMAT_PNG, 64, 64, 1, shape.profile,
+                                             shape.profile_size, options, 2);
+            kdc_status outcome;
+            if (e == nullptr) {
+                outcome = KDC_OUT_OF_MEMORY; // the session itself could not be built
+                ++null_paths;
+            } else {
+                kdc_status st = kdc_encoder_write(e, pixels.data(), pixels.size(), stride, 64);
+                if (st != KDC_OUT_OF_MEMORY) st = kdc_encoder_finish(e);
+                if (st == KDC_OUT_OF_MEMORY) {
+                    ++oom_paths;
+                    // Sticky: the repeats answer the same status.
+                    CHECK(kdc_encoder_write(e, pixels.data(), pixels.size(), stride, 1) == KDC_OUT_OF_MEMORY ||
+                          kdc_encoder_finish(e) == KDC_OUT_OF_MEMORY);
+                } else {
+                    // The armed failure was absorbed in this run (the faulted
+                    // sequence made fewer allocations than k): the encode
+                    // completed truthfully. Safe either way — the bar is
+                    // "never a signal, never an escaped exception".
+                    ++absorbed_paths;
+                    CHECK(st == KDC_FRAME_DONE || st == KDC_INFO_READY);
+                }
+                outcome = st;
+                kdc_encoder_free(e);
+            }
+            // Never a data-error/argument status from pure exhaustion, never a
+            // signal (the process surviving this k is the proof), never an
+            // escaped exception.
+            CHECK(outcome == KDC_OUT_OF_MEMORY || outcome == KDC_FRAME_DONE || outcome == KDC_INFO_READY);
+            fault::disarm();
+        }
+        std::printf("  encoder sweep (%s): k=1..%zu — NULL %d, sticky-OOM %d, absorbed %d\n",
+                    shape.label, total, null_paths, oom_paths, absorbed_paths);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) {
         std::fprintf(stderr, "usage: fault_injection_test <test-data>\n");
@@ -935,6 +1020,8 @@ int main(int argc, char** argv) {
         ProbeStamp stamp("icc_from_png");
         png_encode_allocation_matrix(icc_from_png(test_data));
     }
+    encoder_session_oom_sweep(icc_from_png(test_data));
+
     jpeg_encode_destination_growth_matrix();
     guards_survive_without_state(test_data);
     if (failures) std::printf("fault_injection: %d failure(s)\n", failures);

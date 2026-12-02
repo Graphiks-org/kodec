@@ -83,7 +83,7 @@ set(KODEC_SESSION_SOURCES
     src/jpeg_stream.cpp
     src/png_stream.cpp)
 add_library(kodec SHARED ${KODEC_SESSION_SOURCES})
-target_include_directories(kodec PUBLIC include)
+target_include_directories(kodec PUBLIC include PRIVATE "${CODEC_DEPS}/zlib" "${CODEC_DEPS}/libpng" "${KODEC_MODULE}/config")
 target_link_libraries(kodec PRIVATE kodec_backend)
 # Export allowlist: only the seventeen kodec entry points leave the binary. Upstream
 # libpng/libjpeg/libwebp/zlib symbols stay hidden so they cannot interpose

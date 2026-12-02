@@ -2,6 +2,10 @@
 #include "codec_backend.h"
 
 #include <png.h>
+
+// The vendored zlib (chromeconf-renamed symbols, statically linked through
+// codec_zlib) — the same zlib instance libpng uses, never the system libz.
+#include "chromeconf.h"
 #include <zlib.h>
 
 #include <csetjmp>
@@ -23,16 +27,27 @@ using kodec::Status;
  * png_jmpbuf leaf, set in the entry frame over POD-only locals (the decoder's
  * documented rule: neither a library longjmp nor a callback may cross a C++
  * destructor). The png_error policy mirrors the decoder's png_policy::error_fn
- * plus the malloc latch: an allocation failure (ours, the callback's, or
- * libpng's own) is classified OutOfMemory; any other png_error is internal to
- * the encode. No C++ exception escapes a C boundary: new builds the session
- * (and deflates the profile) inside its own try/catch, the leaves manipulate
- * POD state and the heap-owned buffers only.
+ * plus the malloc latch: an allocation failure anywhere — ours, the write
+ * callback's, or libpng's own allocator — is classified OutOfMemory; anything
+ * else is internal to the encode. No C++ exception escapes a C boundary: new
+ * builds the session inside its own try/catch, the leaves manipulate POD state
+ * and the heap-owned buffers only.
  *
- * The caller pushes whole RGBA rows and pulls the encoded bytes from one
- * growing buffer through a cursor (the buffer is append-only and holds the
- * whole stream until the session dies — the pull is a read cursor, not a
- * compaction; T5's bounded-pull note refers to this). */
+ * The allocation policy under memory pressure (the R2 bar: every
+ * allocation-failure k ends in NULL or a sticky KDC_OUT_OF_MEMORY, never a
+ * signal): while a leaf is ARMED, the session's zlib allocator never returns
+ * NULL — a failure latches OOM and png_errors into the armed leaf, whose
+ * longjmp unwinds only C frames (zlib and libpng hold no destructors), so the
+ * vendored zlib's unchecked window/prev zmemzero can never observe a NULL.
+ * Before the first leaf (kdc_encoder_new's create allocations) the allocator
+ * returns NULL normally and the create path answers NULL. The ICC profile's
+ * deflate runs inside the first write's leaf for the same reason (its zlib
+ * allocations go through the same allocator), into a session-owned staging
+ * buffer; on the OOM abandon path the staging is freed from the error handler
+ * (heap-stable) while libpng/zlib state is intentionally abandoned — a
+ * bounded, documented leak (~130 KiB of deflate window/state) that beats a
+ * signal. The caller-visible contract for that path is the sticky
+ * KDC_OUT_OF_MEMORY. */
 
 constexpr int32_t kMaxDimension = 1000000;    // libpng's default user limit
 constexpr size_t kMaxEncoded = size_t(std::numeric_limits<int32_t>::max());
@@ -68,19 +83,29 @@ ProfileIntent profile_intent(const uint8_t* profile, size_t profile_size) {
 }
 
 struct EncoderSession {
-    // The configuration (POD + the heap-owned iCCP payload, deflated at new —
-    // the leaves only read it through data()/size()).
+    // The configuration (POD + the raw ICC bytes, copied at new inside the
+    // try/catch; the deflated iCCP payload is built in the first write's leaf
+    // through the session allocator).
     int32_t width = 0, height = 0;
     bool has_alpha = false;
     int32_t compression = 6;
     int32_t filter = 6;
     bool srgb = false;
-    std::vector<uint8_t> iccp;         // name "kodec" + NUL + method + deflate(profile bytes)
+    std::vector<uint8_t> profile;      // the raw ICC bytes (copied at new)
+
+    // The sticky refusal of a request that produced no usable encoder (the
+    // first write/finish answers it and repeats, like a failed decoder open).
+    Status refused = Status::Success;
 
     // The pull buffer: realloc-grown by the write callback, read through a
-    // cursor; holds the whole encoded stream until the session dies.
+    // cursor; append-only (never compacted — the reads move the cursor).
     uint8_t* out = nullptr;
     size_t out_size = 0, out_capacity = 0, out_pulled = 0;
+
+    // The iCCP staging buffer (the deflated payload, built in the first
+    // write's leaf); freed from the leaf and from the abandon handler.
+    uint8_t* staging = nullptr;
+    size_t staging_size = 0;
 
     // libpng + the delivery state.
     png_structp png = nullptr;
@@ -89,40 +114,60 @@ struct EncoderSession {
     bool finished = false;
     uint64_t rows_pushed = 0;
 
-    // The sticky refusal of a request that produced no usable encoder (the
-    // first write/finish answers it and repeats, like a failed decoder open).
-    Status refused = Status::Success;
-
-    // The leaf's classification, latched by the callbacks (POD: read after the
-    // longjmp in the same entry frame).
+    // The leaf state (B3: POD only, stable across the longjmp): the allocator
+    // latch and the leaf's classification, written by the callbacks in the
+    // leaf frame and read by the guard.
     bool oom = false;
+    bool leaf_armed = false;
     Status leaf_status = Status::InternalError;
 };
 
 /* png_error policy (mirrors the decoder's png_policy::error_fn plus the malloc
- * latch): an allocation failure anywhere — our callback, or libpng's own
- * allocator through the latch — classifies OutOfMemory; anything else is
- * internal to the encode. png_longjmp reaches the entry-point leaf (B1: the
- * buffer is registered by png_jmpbuf before any erroring call). */
+ * latch): an allocation failure classifies OutOfMemory; anything else is
+ * internal to the encode. png_longjmp reaches the entry-point leaf. */
 void encoder_error_fn(png_structp p, png_const_charp) {
     auto* s = static_cast<EncoderSession*>(png_get_error_ptr(p));
     if (s) s->leaf_status = s->oom ? Status::OutOfMemory : Status::InternalError;
     png_longjmp(p, 1);
 }
-void* encoder_malloc_fn(png_structp p, png_alloc_size_t size) {
+
+/* The zlib allocator of the encode: while a leaf is ARMED it never returns
+ * NULL — a failure latches OOM and png_errors into the armed leaf (R2: the
+ * vendored zlib's deflateInit2 zmemzeros its window/prev without a NULL
+ * check, so a NULL here would signal; the png_error longjmp unwinds only C
+ * frames, which hold no destructors). Outside a leaf (create) it returns NULL
+ * normally: the create path answers NULL. */
+void* encoder_png_malloc_fn(png_structp p, png_alloc_size_t size) {
     auto* s = static_cast<EncoderSession*>(png_get_mem_ptr(p));
     void* ptr = std::malloc(size);
     if (!ptr && s) {
         s->oom = true;
         s->leaf_status = Status::OutOfMemory;
+        if (s->leaf_armed) png_error(p, "allocation failed");
     }
     return ptr;
 }
-void encoder_free_fn(png_structp, void* ptr) { std::free(ptr); }
+void encoder_png_free_fn(png_structp, void* ptr) { std::free(ptr); }
 
-/* The libpng write callback: append to the pull buffer. Allocation failures
- * latch OOM and png_error into the entry-point leaf (no exception crosses the
- * libpng C frames). */
+/* The zlib-side allocator pair for the iCCP deflate (opaque = the session):
+ * under the armed leaf the same never-NULL rule holds — a failure latches OOM
+ * and png_errors into the leaf. */
+void* iccp_zalloc(void* opaque, uInt items, uInt size) {
+    auto* s = static_cast<EncoderSession*>(opaque);
+    void* ptr = std::malloc(size_t(items) * size_t(size));
+    if (!ptr && s) {
+        s->oom = true;
+        s->leaf_status = Status::OutOfMemory;
+        png_error(s->png, "allocation failed");
+    }
+    return ptr;
+}
+void iccp_zfree(void* opaque, void* ptr) {
+    (void)opaque;
+    std::free(ptr);
+}
+
+/* The libpng write callback: append to the pull buffer (same policy). */
 void encoder_write_fn(png_structp p, png_bytep data, png_size_t count) {
     auto* s = static_cast<EncoderSession*>(png_get_io_ptr(p));
     if (count > kMaxEncoded - s->out_size) {
@@ -150,33 +195,52 @@ void encoder_write_fn(png_structp p, png_bytep data, png_size_t count) {
     s->out_size += count;
 }
 
-/* The deflated iCCP payload: the profile name "kodec" (kodec-owned, §6.6 #12
- * — never a third-party name), the compression-method byte, then the zlib
- * stream with libpng's own text-compression window selection (matching the
- * CMF the library itself emits for iCCP). Built at new, inside try/catch —
- * never inside a jump region. */
-Status build_iccp(const std::vector<uint8_t>& profile, std::vector<uint8_t>* out) {
-    const uLong bound = compressBound(profile.size());
-    if (bound > size_t(std::numeric_limits<int32_t>::max()) - 7) return Status::OutOfMemory;
+/* The deflated iCCP payload, built in the first write's leaf: the profile
+ * name "kodec" (kodec-owned, §6.6 #12 — never a third-party name), the
+ * compression-method byte, then the zlib stream (window selected like
+ * libpng's own iCCP writer). All allocations go through the session
+ * allocator — failures longjmp into this leaf as KDC_OUT_OF_MEMORY. The
+ * staging buffer is session-owned (POD pointers); on the abandon path the
+ * guard frees it from the handler. */
+void build_iccp_in_leaf(EncoderSession* s) {
+    const uLong bound = compressBound(size_t(s->profile.size()));
+    if (bound > size_t(std::numeric_limits<int32_t>::max()) - 7) {
+        s->oom = false;
+        s->leaf_status = Status::InternalError;
+        png_error(s->png, "the profile exceeds the embeddable size");
+    }
     const uint8_t name[] = "kodec";
-    out->assign(name, name + 5);
-    out->push_back(0); // the profile name NUL
-    out->push_back(0); // the compression method byte
-    out->resize(7 + bound);
-    int window = 15;
-    if (profile.size() <= 16384) while (profile.size() + 262 <= (1u << (window - 1))) --window;
+    s->staging = static_cast<uint8_t*>(std::malloc(size_t(bound) + 7));
+    if (!s->staging) {
+        s->oom = true;
+        s->leaf_status = Status::OutOfMemory;
+        png_error(s->png, "allocation failed");
+    }
+    std::memcpy(s->staging, name, 5);
+    s->staging[5] = 0; // the profile name NUL
+    s->staging[6] = 0; // the compression method byte
     z_stream z{};
-    if (deflateInit2(&z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, window, 8, Z_DEFAULT_STRATEGY) != Z_OK)
-        return Status::OutOfMemory;
-    z.next_in = const_cast<Bytef*>(profile.data());
-    z.avail_in = static_cast<uInt>(profile.size());
-    z.next_out = out->data() + 7;
+    z.zalloc = iccp_zalloc;
+    z.zfree = iccp_zfree;
+    z.opaque = s;
+    if (deflateInit2_(&z, s->compression, Z_DEFLATED, 15, 8, Z_DEFAULT_STRATEGY,
+                            ZLIB_VERSION, static_cast<int>(sizeof(z_stream))) != Z_OK) {
+        // The allocation failures already longjmped (the allocator never
+        // returns NULL under the leaf); any other init failure is internal.
+        s->leaf_status = Status::InternalError;
+        png_error(s->png, "the deflate init failed");
+    }
+    z.next_in = const_cast<Bytef*>(s->profile.data());
+    z.avail_in = static_cast<uInt>(s->profile.size());
+    z.next_out = s->staging + 7;
     z.avail_out = static_cast<uInt>(bound);
     const int compressed = deflate(&z, Z_FINISH);
     deflateEnd(&z);
-    if (compressed != Z_STREAM_END) return Status::InternalError;
-    out->resize(7 + z.total_out);
-    return Status::Success;
+    if (compressed != Z_STREAM_END) {
+        s->leaf_status = Status::InternalError;
+        png_error(s->png, "the profile deflate failed");
+    }
+    s->staging_size = 7 + z.total_out;
 }
 
 /* Frees the libpng structures (the pull buffer stays for the reads). */
@@ -209,82 +273,75 @@ extern "C" {
 kdc_encoder* kdc_encoder_new(int32_t format, int32_t width, int32_t height, int32_t has_alpha,
                              const uint8_t* profile, size_t profile_size,
                              const int32_t* options, int32_t option_count) {
+    // R1: the WHOLE body lives inside one exception shield — nothing built
+    // here (the session, the profile copy) may let an exception cross the C
+    // boundary; a refused-but-representable request returns a latched session,
+    // an allocation failure returns NULL.
     EncoderSession* session = nullptr;
     try {
         session = new EncoderSession;
-    } catch (...) {
-        return nullptr; // the session itself could not exist: NULL (OOM)
-    }
-    // The sticky refusal path: every rejected request produces a session whose
-    // first write/finish answers the mapped status (the decoder convention).
-    if (format != KDC_FORMAT_PNG && format != KDC_FORMAT_JPEG && format != KDC_FORMAT_WEBP) {
-        session->refused = Status::InvalidParameters;
-        return reinterpret_cast<kdc_encoder*>(session);
-    }
-    if (format != KDC_FORMAT_PNG) {
-        session->refused = Status::Unimplemented; // JPEG/WebP: their own tasks
-        return reinterpret_cast<kdc_encoder*>(session);
-    }
-    if (profile_intent(profile, profile_size) == ProfileIntent::Icc && (!profile || profile_size == 0)) {
-        session->refused = Status::InvalidParameters;
-        return reinterpret_cast<kdc_encoder*>(session);
-    }
-    if (!profile && profile_size > 0) {
-        session->refused = Status::InvalidParameters;
-        return reinterpret_cast<kdc_encoder*>(session);
-    }
-    if (width <= 0 || height <= 0) {
-        session->refused = Status::InvalidParameters;
-        return reinterpret_cast<kdc_encoder*>(session);
-    }
-    if (width > kMaxDimension || height > kMaxDimension ||
-        uint64_t(width) * uint64_t(height) > (uint64_t(1) << 32)) {
-        session->refused = Status::LimitExceeded;
-        return reinterpret_cast<kdc_encoder*>(session);
-    }
-    if (has_alpha != 0 && has_alpha != 1) {
-        session->refused = Status::InvalidParameters;
-        return reinterpret_cast<kdc_encoder*>(session);
-    }
-    if (option_count != kPngOptionCount || !options) {
-        session->refused = Status::InvalidOptions; // the count must match the layout
-        return reinterpret_cast<kdc_encoder*>(session);
-    }
-    if (options[0] < kPngCompressionMin || options[0] > kPngCompressionMax ||
-        options[1] < kPngFilterMin || options[1] > kPngFilterMax) {
-        session->refused = Status::InvalidOptions;
-        return reinterpret_cast<kdc_encoder*>(session);
-    }
-    session->width = width;
-    session->height = height;
-    session->has_alpha = has_alpha != 0;
-    session->compression = options[0];
-    session->filter = options[1];
-    const ProfileIntent intent = profile_intent(profile, profile_size);
-    session->srgb = intent == ProfileIntent::Srgb;
-    if (intent == ProfileIntent::Icc) {
-        // B3: the profile is deflated HERE, inside the try/catch — never inside
-        // a jump region; the leaves only read the finished payload.
-        const std::vector<uint8_t> source(profile, profile + profile_size);
-        if (build_iccp(source, &session->iccp) != Status::Success) {
-            delete session;
-            return nullptr; // the profile payload could not be prepared (OOM/internal)
+        if (format != KDC_FORMAT_PNG && format != KDC_FORMAT_JPEG && format != KDC_FORMAT_WEBP) {
+            session->refused = Status::InvalidParameters;
+            return reinterpret_cast<kdc_encoder*>(session);
         }
-    }
-    session->png = png_create_write_struct_2(PNG_LIBPNG_VER_STRING, session, encoder_error_fn,
-                                             nullptr, session, encoder_malloc_fn, encoder_free_fn);
-    if (!session->png) {
+        if (format != KDC_FORMAT_PNG) {
+            session->refused = Status::Unimplemented; // JPEG/WebP: their own tasks
+            return reinterpret_cast<kdc_encoder*>(session);
+        }
+        const ProfileIntent intent = profile_intent(profile, profile_size);
+        if (!profile && profile_size > 0) {
+            session->refused = Status::InvalidParameters;
+            return reinterpret_cast<kdc_encoder*>(session);
+        }
+        if (width <= 0 || height <= 0) {
+            session->refused = Status::InvalidParameters;
+            return reinterpret_cast<kdc_encoder*>(session);
+        }
+        if (width > kMaxDimension || height > kMaxDimension ||
+            uint64_t(width) * uint64_t(height) > (uint64_t(1) << 32)) {
+            session->refused = Status::LimitExceeded;
+            return reinterpret_cast<kdc_encoder*>(session);
+        }
+        if (has_alpha != 0 && has_alpha != 1) {
+            session->refused = Status::InvalidParameters;
+            return reinterpret_cast<kdc_encoder*>(session);
+        }
+        if (option_count != kPngOptionCount || !options) {
+            session->refused = Status::InvalidOptions; // the count must match the layout
+            return reinterpret_cast<kdc_encoder*>(session);
+        }
+        if (options[0] < kPngCompressionMin || options[0] > kPngCompressionMax ||
+            options[1] < kPngFilterMin || options[1] > kPngFilterMax) {
+            session->refused = Status::InvalidOptions;
+            return reinterpret_cast<kdc_encoder*>(session);
+        }
+        session->width = width;
+        session->height = height;
+        session->has_alpha = has_alpha != 0;
+        session->compression = options[0];
+        session->filter = options[1];
+        session->srgb = intent == ProfileIntent::Srgb;
+        if (intent == ProfileIntent::Icc) {
+            session->profile.assign(profile, profile + profile_size);
+        }
+        session->png = png_create_write_struct_2(PNG_LIBPNG_VER_STRING, session, encoder_error_fn,
+                                                 nullptr, session, encoder_png_malloc_fn, encoder_png_free_fn);
+        if (!session->png) {
+            delete session;
+            return nullptr; // the create allocations failed: NULL (OOM) — never a contract refusal
+        }
+        session->info = png_create_info_struct(session->png);
+        if (!session->info) {
+            png_destroy_write_struct(&session->png, nullptr);
+            delete session;
+            return nullptr;
+        }
+        png_set_write_fn(session->png, session, encoder_write_fn, nullptr);
+        return reinterpret_cast<kdc_encoder*>(session);
+    } catch (...) {
         delete session;
-        return nullptr; // create-time allocation failure: NULL (OOM) — libpng aborts internally, the decoder shares this reality
+        return nullptr; // R1: nothing escapes extern "C" (OOM -> NULL)
     }
-    session->info = png_create_info_struct(session->png);
-    if (!session->info) {
-        png_destroy_write_struct(&session->png, nullptr);
-        delete session;
-        return nullptr;
-    }
-    png_set_write_fn(session->png, session, encoder_write_fn, nullptr);
-    return reinterpret_cast<kdc_encoder*>(session);
 }
 
 kdc_status kdc_encoder_write(kdc_encoder* encoder, const uint8_t* rgba, size_t size, size_t stride,
@@ -295,21 +352,29 @@ kdc_status kdc_encoder_write(kdc_encoder* encoder, const uint8_t* rgba, size_t s
     if (s->finished) return KDC_INVALID_ARGUMENT;
     if (stride < size_t(s->width) * 4) return KDC_INVALID_ARGUMENT;
     // The overflow-safe size rule of the native read (the last row only needs
-    // width*4 bytes; M6: no wrap on 32-bit size_t).
+    // width*4 bytes; no wrap on 32-bit size_t).
     const uint64_t need = (uint64_t(rows - 1) * stride) + uint64_t(s->width) * 4;
     if (need > uint64_t(std::numeric_limits<size_t>::max()) || size < need) return KDC_INVALID_ARGUMENT;
     // B4: rows beyond the declared height are refused, not silently accepted.
     if (s->rows_pushed + uint64_t(rows) > uint64_t(s->height)) return KDC_INVALID_ARGUMENT;
-    // The leaf: one setjmp per entry frame, POD-only locals (B1/B3) — png_jmpbuf
-    // REGISTERS the buffer, so every png_error longjmps here instead of
+    // The leaf: one setjmp per entry frame, POD-only locals (B1/B3) —
+    // png_jmpbuf REGISTERS the buffer, so every png_error (including the
+    // allocator's, anywhere inside libpng/zlib) longjmps here instead of
     // aborting; the truthful classification comes from the callbacks.
     if (setjmp(png_jmpbuf(s->png))) {
+        s->leaf_armed = false;
+        std::free(s->staging); // heap-stable: freed from the guard, never a leak
+        s->staging = nullptr;
+        s->staging_size = 0;
         const Status st = s->leaf_status == Status::OutOfMemory ? Status::OutOfMemory : Status::InternalError;
         free_png(s);
         s->finished = true;
         s->refused = st; // the sticky verdict repeats on the later calls
         return map_encode_refusal(st);
     }
+    s->leaf_armed = true;
+    s->oom = false; // the leaf resets the latch (the decoder resets per feed)
+    s->leaf_status = Status::InternalError;
     if (!s->header_written) {
         const int color_type = s->has_alpha ? PNG_COLOR_TYPE_RGBA : PNG_COLOR_TYPE_RGB;
         png_set_IHDR(s->png, s->info, png_uint_32(s->width), png_uint_32(s->height), 8, color_type,
@@ -327,14 +392,17 @@ kdc_status kdc_encoder_write(kdc_encoder* encoder, const uint8_t* rgba, size_t s
             png_set_sRGB(s->png, s->info, PNG_sRGB_INTENT_PERCEPTUAL);
         }
         png_write_info(s->png, s->info);
-        if (!s->iccp.empty()) {
+        if (!s->profile.empty()) {
             // The ICC chunk, written raw after png_write_info (IHDR and sBIT are
-            // already out): kodec's own name, the payload deflated at new — the
-            // established policy of not letting libpng validate, canonicalize or
-            // drop opaque profile bytes.
+            // already out): kodec's own name, the payload deflated in this leaf
+            // through the session allocator.
+            build_iccp_in_leaf(s);
             png_write_chunk(s->png, reinterpret_cast<png_const_bytep>("iCCP"),
-                            reinterpret_cast<png_const_bytep>(s->iccp.data()),
-                            png_size_t(s->iccp.size()));
+                            reinterpret_cast<png_const_bytep>(s->staging),
+                            png_size_t(s->staging_size));
+            std::free(s->staging); // emitted: the staging is done (success path)
+            s->staging = nullptr;
+            s->staging_size = 0;
         }
         if (!s->has_alpha) {
             // RGB output from RGBA rows: the pushed rows carry the fourth byte
@@ -348,6 +416,7 @@ kdc_status kdc_encoder_write(kdc_encoder* encoder, const uint8_t* rgba, size_t s
         png_write_row(s->png, const_cast<png_bytep>(rgba + size_t(row) * stride));
     }
     s->rows_pushed += uint64_t(rows);
+    s->leaf_armed = false;
     return KDC_INFO_READY;
 }
 
@@ -377,13 +446,21 @@ kdc_status kdc_encoder_finish(kdc_encoder* encoder) {
     // a caller argument error, truthful and without any write.
     if (s->rows_pushed != uint64_t(s->height)) return KDC_INVALID_ARGUMENT;
     if (setjmp(png_jmpbuf(s->png))) {
+        s->leaf_armed = false;
+        std::free(s->staging);
+        s->staging = nullptr;
+        s->staging_size = 0;
         const Status st = s->leaf_status == Status::OutOfMemory ? Status::OutOfMemory : Status::InternalError;
         free_png(s);
         s->finished = true;
         s->refused = st;
         return map_encode_refusal(st);
     }
+    s->leaf_armed = true;
+    s->oom = false;
+    s->leaf_status = Status::InternalError;
     png_write_end(s->png, s->info);
+    s->leaf_armed = false;
     free_png(s);
     s->finished = true;
     return KDC_FRAME_DONE;
@@ -393,6 +470,7 @@ void kdc_encoder_free(kdc_encoder* encoder) {
     if (!encoder) return;
     auto* s = reinterpret_cast<EncoderSession*>(encoder);
     free_png(s);
+    std::free(s->staging);
     std::free(s->out);
     delete s;
 }
