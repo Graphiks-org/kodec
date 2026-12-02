@@ -1,7 +1,7 @@
 package org.graphiks.kodec.internal.engines
 
-import kotlinx.io.Buffer
-import kotlinx.io.RawSource
+import org.graphiks.kodec.AlphaMode
+import org.graphiks.kodec.ImageFormat
 
 /** The outcome of opening a stream with a pure-Kotlin engine. */
 internal sealed interface EngineOpen {

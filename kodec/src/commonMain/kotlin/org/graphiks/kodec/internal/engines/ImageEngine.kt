@@ -1,17 +1,25 @@
 package org.graphiks.kodec.internal.engines
 
+import org.graphiks.kodec.AlphaMode
 import org.graphiks.kodec.ImageFormat
 
 /**
  * The pure-Kotlin engine SPI (design §6.7): an engine owns its [RawSource] — reading
  * only headers/entries at open (the D6 discipline) and keeping the source open so
- * `read` streams rows lazily, exactly like the plan-4 driver feeds the native session.
+ * `read` streams rows lazily, exactly like the shared driver feeds the native session.
  * Engines produce [EngineStatus] verdicts; the shared driver stays the only mapping
  * point to the public [org.graphiks.kodec.DecodeError].
+ *
+ * The header facts the public API builds `ImageInfo`/`ImageBuffer` from are declared
+ * here: [alphaMode] (design §6.5: `OPAQUE` when the format declares no alpha),
+ * geometry and the frame axis.
  */
 internal interface ImageEngine : AutoCloseable {
     /** The decoded format. */
     val format: ImageFormat
+
+    /** The declared alpha mode (design §6.5) — `OPAQUE` for formats without alpha. */
+    val alphaMode: AlphaMode
 
     /** The encoded pixel width (no scaling at this layer; the resampler arrives later). */
     val width: Int
@@ -24,12 +32,22 @@ internal interface ImageEngine : AutoCloseable {
         get() = 1
 
     /**
-     * Delivers up to [maxRows] rows starting at the engine's row cursor, written into
-     * [dst] at [offset] with the given [stride] (RGBA/BGRA 32-bit pixels, `stride`
-     * bytes per row). Repeated calls continue at the delivered position; a settled
-     * failure lifts the whole remainder (the native's settled lift) exactly once.
+     * Delivers up to [maxRows] rows of [frame] starting at the engine's row cursor,
+     * written into [dst] at [offset] with the given [stride] (32-bit pixels,
+     * [stride] bytes per row). The verdicts follow the native read contract:
+     * [EngineStatus.Rows] while progress is made, [EngineStatus.Done] when the frame
+     * completes, a settled verdict lifting the whole remainder once the stream can
+     * make no more progress, and terminal verdicts repeating with `rows = 0` until
+     * [restart]. Out-of-range frames answer [EngineStatus.InvalidArgument].
      */
-    fun read(dst: ByteArray, offset: Int, stride: Int, maxRows: Int): EngineRead
+    fun read(frame: Int, dst: ByteArray, offset: Int, stride: Int, maxRows: Int): EngineRead
+
+    /**
+     * Re-arms [frame] (design §6.2: any frame, in any order, twice): the delivery
+     * cursor returns to row 0 and a latched terminal verdict is cleared; already
+     * decoded rows are re-delivered from the engine's retained staging.
+     */
+    fun restart(frame: Int)
 
     /** Releases the engine's scratch state (the caller's source is never closed). */
     override fun close()

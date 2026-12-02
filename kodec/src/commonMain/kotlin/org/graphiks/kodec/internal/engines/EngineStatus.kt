@@ -1,26 +1,35 @@
 package org.graphiks.kodec.internal.engines
 
 /**
- * The internal verdicts a pure-Kotlin engine produces. The vocabulary mirrors the
- * native session statuses the plan-4 driver already maps — the SHARED driver stays the
- * only mapping point to the public [org.graphiks.kodec.DecodeError]; engines produce
- * verdicts, never public exceptions.
+ * The internal verdicts a pure-Kotlin engine produces — the same vocabulary the native
+ * session statuses use, so the shared driver stays the only mapping point to the public
+ * [org.graphiks.kodec.DecodeError]. Per-call semantics follow the native read contract
+ * (kodec.h:163-207): [Rows] reports progress (more rows may follow), [Done] is the
+ * terminal full-delivery verdict, [IncompleteInput]/[InvalidInput] are settled
+ * failures, and terminal verdicts repeat with `rows = 0` until a re-arm.
  */
 internal enum class EngineStatus {
-    /** The configured frame is fully delivered (the native FRAME_DONE). */
-    Ok,
 
-    /** The stream ended before the frame completed (truncation). */
+    /** Progress: `rows` were written this call and more may follow (call again). */
+    Rows,
+
+    /** The configured frame is fully delivered (the native FRAME_DONE); terminal. */
+    Done,
+
+    /** The stream ended before the frame completed (truncation); settled, terminal. */
     IncompleteInput,
 
-    /** The stream is malformed (a header or data value violates the format). */
+    /** The stream is malformed (a header or data value violates the format); terminal. */
     InvalidInput,
 
-    /** A defined-but-unsupported feature of the format. */
+    /** A defined-but-unsupported feature of the format; terminal. */
     Unsupported,
 
-    /** The header's geometry exceeds the engine's internal envelope. */
+    /** The header's geometry exceeds an envelope; terminal. */
     Limit,
+
+    /** A caller argument was rejected (design §6.2: out-of-range frames). */
+    InvalidArgument,
 
     /** Transient allocation refusal; reserved for engines that allocate natively. */
     OutOfMemory,
