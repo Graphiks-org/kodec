@@ -444,6 +444,92 @@ class IcoEngineTest {
     }
 
     @Test
+    fun aTruncatedFileDecodesTheCachedPrefix() {
+        // RR1: the directory is intact and bytesInRes still cites the FULL window,
+        // but the FILE is cut — the cached prefix decodes (the truthful decoded
+        // count), never a silent zero frame.
+        val xor = xor8(4, 2, listOf(intArrayOf(2, 2, 2, 2), intArrayOf(1, 1, 1, 1)))
+        val full = icoFile(listOf(IcoEntry(4, 2, icoBmpEntry(4, 2, 8, xor)))) // 1080 bytes
+        val engine = icoOpen(full.copyOfRange(0, full.size - 11)) // 1 XOR row + nothing else
+        val buffer = ByteArray(4 * 4 * 2)
+        val read = engine.read(0, buffer, 0, 16, 2)
+        assertEquals(EngineStatus.IncompleteInput, read.status)
+        assertEquals(1, read.rows, "the cached prefix decodes: one XOR row")
+        assertEquals(listOf(1, 1, 1, 255), pixel(buffer, 4, 1, 3), "the decoded bottom row lifts to its position")
+        assertEquals(listOf(0, 0, 0, 0), pixel(buffer, 4, 0, 3), "the never-decoded row zero-fills")
+        engine.close()
+    }
+
+    @Test
+    fun aTruncatedSecondEntryStillDecodesItsPrefix() {
+        // RR1, the two-entry A/B shape: the file cuts 10 bytes into entry 1's payload
+        // (bytesInRes intact) — frame 1 settles with ITS decoded count, frame 0 done.
+        val xor = xor8(2, 2, listOf(intArrayOf(0, 0), intArrayOf(1, 1)))
+        val payload = icoBmpEntry(2, 2, 8, xor, palette = greyPalette(2))
+        val bytes = icoFile(listOf(IcoEntry(2, 2, payload), IcoEntry(2, 2, payload)))
+        val engine = icoOpen(bytes.copyOfRange(0, bytes.size - 10))
+        val first = ByteArray(2 * 4 * 2)
+        assertEquals(EngineStatus.Done, engine.read(0, first, 0, 8, 2).status)
+        val buffer = ByteArray(2 * 4 * 2)
+        val read = engine.read(1, buffer, 0, 8, 2)
+        assertEquals(EngineStatus.IncompleteInput, read.status)
+        assertEquals(1, read.rows, "entry 1's cached prefix decodes (one XOR row)")
+        assertEquals(listOf(1, 1, 1, 255), pixel(buffer, 2, 1, 1), "entry 1's decoded bottom row lifts")
+        assertEquals(listOf(0, 0, 0, 0), pixel(buffer, 2, 0, 1), "entry 1's never-decoded row zero-fills")
+        engine.close()
+    }
+
+    @Test
+    fun aGiantDeclaredWindowStaysWithinTheRealBytes() {
+        // RR2: the cache grows AS BYTES ARRIVE — a tiny file citing a 1 GiB window
+        // (or a huge offset) never pre-allocates; the frames refuse truthfully.
+        val xor = xor8(2, 2, listOf(intArrayOf(0, 0), intArrayOf(1, 1)))
+        val payload = icoBmpEntry(2, 2, 8, xor, palette = greyPalette(2))
+        // The offset cites 50 MB past EOF: the window starts outside the file.
+        val far = icoFile(listOf(IcoEntry(2, 2, payload, offset = 50_000_000L)))
+        val farEngine = icoOpen(far)
+        assertEquals(EngineStatus.IncompleteInput, farEngine.read(0, ByteArray(16), 0, 8, 2).status)
+        assertEquals("the stream ends before the entry window", farEngine.refusalDetail(0))
+        farEngine.close()
+        // bytesInRes cites a 1 GiB window from a valid offset: the cached prefix
+        // bytesInRes citing a 1 GiB window from a valid offset: the engine consumes
+        // only the bytes that exist (the cache grows on reads, never to the declared
+        // end — RR2) and the complete payload decodes Done.
+        val giant = icoFile(
+            listOf(IcoEntry(2, 2, payload, declaredSize = 1L shl 30)),
+        )
+        val giantEngine = icoOpen(giant)
+        val giantBuffer = ByteArray(16)
+        val read = giantEngine.read(0, giantBuffer, 0, 8, 2)
+        assertEquals(EngineStatus.Done, read.status, "only the real bytes are consumed (no 1 GiB pre-allocation)")
+        assertEquals(2, read.rows)
+        assertEquals(listOf(1, 1, 1, 255), pixel(giantBuffer, 2, 1, 0), "the frame decodes from the real bytes")
+        giantEngine.close()
+    }
+
+    @Test
+    fun duplicateWindowsDecodeBothFrames() {
+        // The ruling: byte-identical duplicate windows decode BOTH (predecessor
+        // parity — the cache makes the re-decode cheap); only partial overlaps refuse.
+        val xor = xor8(2, 2, listOf(intArrayOf(0, 0), intArrayOf(1, 1)))
+        val payload = icoBmpEntry(2, 2, 8, xor, palette = greyPalette(2))
+        val engine = icoOpen(
+            icoFile(
+                listOf(
+                    IcoEntry(2, 2, payload, offset = 38L),
+                    IcoEntry(2, 2, payload, offset = 38L),
+                ),
+            ),
+        )
+        val first = ByteArray(2 * 4 * 2)
+        assertEquals(EngineStatus.Done, engine.read(0, first, 0, 8, 2).status)
+        val second = ByteArray(2 * 4 * 2)
+        assertEquals(EngineStatus.Done, engine.read(1, second, 0, 8, 2).status, "the duplicate decodes too")
+        assertTrue(first.contentEquals(second), "both frames deliver the same bytes")
+        engine.close()
+    }
+
+    @Test
     fun directoryStructureCorruptionFailsAtOpen() {
         fun open(bytes: ByteArray): EngineOpen.Refused =
             assertIs<EngineOpen.Refused>(IcoEngine.open(ChunkedSource(bytes), Buffer()))

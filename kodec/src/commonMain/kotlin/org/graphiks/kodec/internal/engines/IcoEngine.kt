@@ -13,18 +13,20 @@ import org.graphiks.kodec.ImageFormat
  *
  * **What is read when.** The native session seeks, so its D6 reads every entry header
  * at open; a pull [RawSource] is forward-only, so this mirror parses the directory at
- * open and pulls each entry's payload lazily **in stream order** — a read of frame k
- * first advances the shared source across (skipping) the payloads of entries < k and
- * then decodes entry k. Decoded frames are staged, so later any-order reads (and
- * [restart] re-arms, design §6.2) re-deliver byte-identically without re-reading.
+ * open and then streams the body region into a cache — a read of frame k pulls the
+ * body through entry k (decoding and staging every entry it passes; a forward stream
+ * cannot revisit bytes) and entry k decodes its OWN `[imageOffset, imageOffset +
+ * bytesInRes)` window over that cache — the offsets are the truth, contiguity is not
+ * assumed (gaps, reverse storage and duplicate windows all work). Later any-order
+ * reads (and [restart] re-arms, design §6.2) re-deliver from the staging.
  *
  * **Embedded BMP entries.** The payload is a bare DIB whose declared height covers the
  * XOR rows plus the 1-bit AND-mask rows; it is decoded through
- * [BmpEngine.openEmbeddedDib] over a [BoundedSource] — a bounded sub-view of the
- * shared reader that cannot leak into the next entry. Each engine owns its own
- * [Buffer] scratch (the single-owner discipline). PNG-type payloads and RLE payloads
- * are refused per entry (`Unsupported` — see the task-3 report for the scoping
- * decision and its test-data evidence).
+ * [BmpEngine.openEmbeddedDib] over a random-access sub-view of the cached body that
+ * cannot leak outside the entry's window. Each engine owns its own [Buffer] scratch
+ * (the single-owner discipline). PNG-type payloads and RLE payloads are refused per
+ * entry (`Unsupported` — see the task-3 report for the scoping decision and its
+ * test-data evidence).
  *
  * **AND-mask combination rule** (spec + common practice, verified in the task-3
  * report): a 32-bpp entry carries a real alpha channel and its AND mask is ignored
@@ -32,15 +34,18 @@ import org.graphiks.kodec.ImageFormat
  * stale mask clobber declared alpha). For every other pixel format (24/16/8/4/1 bpp)
  * the mask decides per pixel: bit 1 → fully transparent (0, 0, 0, 0), bit 0 → the
  * opaque XOR color. Mask rows are 1 bpp padded to 32 bits, stored in the same row
- * order as the XOR plane (bottom-up here).
+ * order as the XOR plane (bottom-up here). A mask cut by EOF applies the complete
+ * rows it holds (the predecessor's decodeIcoMask parity).
  *
  * **Granularity.** Directory structure (reserved/type/count) fails at open; a single
- * bad entry (payload beyond EOF, truncated or corrupt payload, unsupported payload
- * type) fails at THAT frame's read with the truthful per-entry verdict, the other
- * frames untouched. Read protocol: an entry is decoded atomically into staging, then
- * rows stream out with [EngineStatus.Rows] progress and the final [EngineStatus.Done];
- * a frame whose decode failed settles in one call with the inner engine's verdict and
- * the DECODED-row count (the settled lift), repeating `rows = 0` until [restart].
+ * bad entry (window inside the directory, overlapping a decoded window, truncated or
+ * corrupt payload, unsupported payload type) fails at THAT frame's read with the
+ * truthful per-entry verdict, the other frames untouched. Read protocol: an entry is
+ * decoded atomically into staging, then rows stream out with [EngineStatus.Rows]
+ * progress and the final [EngineStatus.Done]; `IncompleteInput`/`InvalidInput`
+ * settle in one call with the DECODED-row count (the whole frame lifts — a window
+ * cut by EOF decodes the cached prefix first), while `Unsupported`/`Limit` refusals
+ * write nothing; everything repeats `rows = 0` until [restart].
  */
 internal class IcoEngine private constructor(
     private val source: RawSource,
@@ -164,9 +169,12 @@ internal class IcoEngine private constructor(
                 "the entry imageOffset (${entry.imageOffset}) lies inside the directory (ends at $bodyStart)"
             return EngineStatus.InvalidInput to 0
         }
-        if (!ensureBodyThrough(entry.imageOffset + entry.bytesInRes)) {
+        ensureBodyThrough(entry.imageOffset + entry.bytesInRes) // EOF caps the cache (RR2: grows on read)
+        val available = bodyFilled + bodyStart - entry.imageOffset
+        if (available <= 0L) {
+            // The window STARTS past the cached body (an offset beyond EOF).
             entryVerdicts[index] = EngineStatus.IncompleteInput
-            entryDetails[index] = "the stream ends inside the entry window"
+            entryDetails[index] = "the stream ends before the entry window"
             entryDecoded[index] = 0
             return EngineStatus.IncompleteInput to 0
         }
@@ -177,7 +185,7 @@ internal class IcoEngine private constructor(
             return EngineStatus.InvalidInput to 0
         }
         val off = (entry.imageOffset - bodyStart).toInt()
-        if (entry.bytesInRes >= 4 &&
+        if (available >= 4 &&
             bodyCache[off] == 0x89.toByte() && bodyCache[off + 1] == 0x50.toByte() &&
             bodyCache[off + 2] == 0x4E.toByte() && bodyCache[off + 3] == 0x47.toByte()
         ) {
@@ -188,7 +196,9 @@ internal class IcoEngine private constructor(
             entryDecoded[index] = 0
             return EngineStatus.Unsupported to 0
         }
-        val bounded = WindowSource(off.toLong(), entry.bytesInRes)
+        // RR1: a window cut by EOF decodes the CACHED PREFIX — the inner engine
+        // settles IncompleteInput with the truthful decoded-row count.
+        val bounded = WindowSource(off.toLong(), minOf(entry.bytesInRes, available))
         val inner = when (val opened = BmpEngine.openEmbeddedDib(bounded, Buffer())) {
             is EngineOpen.Ready -> opened.engine as BmpEngine // openEmbeddedDib only builds BmpEngines
             is EngineOpen.Refused -> {
@@ -230,26 +240,38 @@ internal class IcoEngine private constructor(
     private fun frameBudgetExceeded(width: Int, height: Int): Boolean =
         width.toLong() * 4L * height > MAX_FRAME_BYTES
 
-    /** Caches the body region through absolute [end]; `false` when the stream ends first. */
+    /**
+     * Caches the body region through absolute [end]; `false` when the stream ends
+     * first (the cache then holds exactly what exists). The cache grows IN BOUNDED
+     * STEPS AS BYTES ARRIVE — never to the declared window end (RR2: a 32-byte file
+     * citing a 1 GiB window stays O(bytes actually read), no pre-allocation).
+     */
     private fun ensureBodyThrough(end: Long): Boolean {
         val need = end - bodyStart
         if (need <= bodyFilled) return true
-        if (need > bodyCache.size.toLong()) {
-            bodyCache = bodyCache.copyOf(maxOf(need.toInt(), bodyCache.size * 2))
-        }
         while (bodyFilled < need) {
-            val b = reader.byte() ?: return false // EOF caps the cache
+            if (bodyFilled >= bodyCache.size.toLong()) {
+                val step = minOf(need - bodyFilled, 65536L)
+                bodyCache = bodyCache.copyOf((bodyFilled + step).toInt())
+            }
+            val b = reader.byte() ?: return false // EOF: the cache holds what exists
             bodyCache[bodyFilled.toInt()] = b
             bodyFilled++
         }
         return true
     }
 
-    /** `true` when [entry]'s window intersects any already-decoded window. */
+    /**
+     * `true` when [entry]'s declared window PARTIALLY overlaps an already-decoded
+     * window. Byte-identical duplicate windows are ALLOWED (the ruling: the
+     * predecessor decodes both; the cache makes the re-decode cheap).
+     */
     private fun overlapsADecodedWindow(entry: Entry): Boolean {
         val start = entry.imageOffset
         val end = entry.imageOffset + entry.bytesInRes
-        return decodedWindows.any { start < it[1] && it[0] < end }
+        return decodedWindows.any { candidate ->
+            start < candidate[1] && candidate[0] < end && !(start == candidate[0] && end == candidate[1])
+        }
     }
 
     /**

@@ -7,7 +7,13 @@ import kotlinx.io.Buffer
  * of entry payloads (each with its declared width/height directory bytes). Payloads
  * are laid out sequentially after the directory — the natural writer layout.
  */
-internal class IcoEntry(val dirWidth: Int, val dirHeight: Int, val payload: ByteArray, val offset: Long? = null)
+internal class IcoEntry(
+    val dirWidth: Int,
+    val dirHeight: Int,
+    val payload: ByteArray,
+    val offset: Long? = null,
+    val declaredSize: Long? = null, // the directory's bytesInRes override (RR2 probes)
+)
 
 internal fun u16le(v: Int): ByteArray = byteArrayOf(v.toByte(), (v shr 8).toByte())
 
@@ -77,7 +83,7 @@ internal fun icoFile(entries: List<IcoEntry>, type: Int = 1, body: ByteArray? = 
         b(0) // reserved
         u16(1) // planes
         u16(32) // bitCount (metadata only)
-        u32(entry.payload.size)
+        u32((entry.declaredSize ?: entry.payload.size.toLong()).toInt())
         u32(at.toInt())
         next = (at + entry.payload.size).toInt()
     }

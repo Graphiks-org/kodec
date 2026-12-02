@@ -166,6 +166,17 @@ class EngineDriverAccountingTest {
             assertEquals(1, accounting.decodedThroughDriver(streaming = false), "whole-input truth @$chunk")
             assertEquals(0, accounting.decodedThroughDriver(streaming = true), "the streaming lens counts deliveries @$chunk")
         }
+        // RR1: a truncated FILE (bytesInRes still cites the full window) decodes its
+        // cached prefix — the driver formula lands on the truthful decoded count
+        // (whole k, streaming 0: the settle precedes any Rows progress).
+        val cutFile = icoFile(listOf(IcoEntry(2, 2, icoBmpEntry(2, 2, 8, xor, palette = greyPalette(2)))))
+            .copyOfRange(0, 22 + 52) // dir 22 + header 40 + palette 8 + one XOR row
+        for (chunk in listOf(Int.MAX_VALUE, 1)) {
+            val accounting = DriverAccounting(openForFormat(cutFile, chunk))
+            assertEquals(EngineStatus.IncompleteInput, accounting.drive(2), "truncated FILE @$chunk")
+            assertEquals(1, accounting.decodedThroughDriver(streaming = false), "whole-input truth @$chunk")
+            assertEquals(0, accounting.decodedThroughDriver(streaming = true), "the streaming lens counts deliveries @$chunk")
+        }
         // Any-order frames: the deepest read first, then the earlier one re-delivers.
         val twoFrames = icoFile(
             listOf(
