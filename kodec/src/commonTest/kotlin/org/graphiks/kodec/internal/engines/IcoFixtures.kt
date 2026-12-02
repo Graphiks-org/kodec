@@ -7,7 +7,7 @@ import kotlinx.io.Buffer
  * of entry payloads (each with its declared width/height directory bytes). Payloads
  * are laid out sequentially after the directory — the natural writer layout.
  */
-internal class IcoEntry(val dirWidth: Int, val dirHeight: Int, val payload: ByteArray)
+internal class IcoEntry(val dirWidth: Int, val dirHeight: Int, val payload: ByteArray, val offset: Long? = null)
 
 internal fun u16le(v: Int): ByteArray = byteArrayOf(v.toByte(), (v shr 8).toByte())
 
@@ -54,7 +54,13 @@ internal fun icoPngEntry(): ByteArray = byteArrayOf(
     0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // the PNG signature
 ) + ByteArray(16)
 
-internal fun icoFile(entries: List<IcoEntry>, type: Int = 1): ByteArray {
+/**
+ * Builds the ICO: the directory cites each entry's [IcoEntry.offset] when explicit
+ * (B1: the offsets are the truth — gaps, reverse order), otherwise the payloads are
+ * laid out sequentially after the directory. [body] replaces the payload region
+ * entirely (gaps, exotic layouts).
+ */
+internal fun icoFile(entries: List<IcoEntry>, type: Int = 1, body: ByteArray? = null): ByteArray {
     val out = ArrayList<Byte>()
     fun b(v: Int) = out.add(v.toByte())
     fun u16(v: Int) { b(v); b(v shr 8) }
@@ -62,8 +68,9 @@ internal fun icoFile(entries: List<IcoEntry>, type: Int = 1): ByteArray {
     u16(0) // reserved
     u16(type)
     u16(entries.size)
-    var offset = 6 + 16 * entries.size
+    var next = 6 + 16 * entries.size
     for (entry in entries) {
+        val at = entry.offset ?: next.toLong()
         b(entry.dirWidth.let { if (it == 256) 0 else it })
         b(entry.dirHeight.let { if (it == 256) 0 else it })
         b(0) // colorCount
@@ -71,15 +78,19 @@ internal fun icoFile(entries: List<IcoEntry>, type: Int = 1): ByteArray {
         u16(1) // planes
         u16(32) // bitCount (metadata only)
         u32(entry.payload.size)
-        u32(offset)
-        offset += entry.payload.size
+        u32(at.toInt())
+        next = (at + entry.payload.size).toInt()
     }
-    for (entry in entries) entry.payload.forEach { out.add(it) }
+    if (body != null) {
+        body.forEach { out.add(it) }
+    } else {
+        for (entry in entries) entry.payload.forEach { out.add(it) }
+    }
     return out.toByteArray()
 }
 
-internal fun icoOpen(bytes: ByteArray): ImageEngine =
+internal fun icoOpen(bytes: ByteArray): IcoEngine =
     when (val opened = IcoEngine.open(ChunkedSource(bytes), Buffer())) {
-        is EngineOpen.Ready -> opened.engine
+        is EngineOpen.Ready -> opened.engine as IcoEngine
         is EngineOpen.Refused -> throw IllegalStateException("unexpected refusal: ${opened.status} ${opened.detail}")
     }

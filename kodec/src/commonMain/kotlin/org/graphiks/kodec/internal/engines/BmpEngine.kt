@@ -75,7 +75,7 @@ internal class BmpEngine private constructor(
      * pulled after the last XOR row and applied to the staging before any row is
      * delivered (32-bpp entries carry a real alpha channel and ignore their mask).
      */
-    private val andMaskBytes = ((width + 31) / 32) * 4 * height
+    private val andMaskBytes = (((width + 31L) / 32L) * 4L * height).toInt()
     private var frameResolved = false
 
     /** The delivery cursor (image rows handed out in the current read sequence). */
@@ -123,11 +123,15 @@ internal class BmpEngine private constructor(
                 }
             }
             if (bitsPerPixel != 32) {
-                val mask = pullBytes(andMaskBytes)
-                if (mask == null) {
-                    return settle(dst, offset, stride, EngineStatus.IncompleteInput) // the mask is truncated
-                }
+                // The AND mask trails the XOR rows on the stream; a truncated mask
+                // applies the complete rows it holds (parity with the predecessor's
+                // decodeIcoMask early-return) and the frame settles IncompleteInput
+                // with the DECODED-row count.
+                val mask = pullBytesAtMost(andMaskBytes)
                 applyAndMask(mask)
+                if (mask.size < andMaskBytes) {
+                    return settle(dst, offset, stride, EngineStatus.IncompleteInput)
+                }
             }
         }
         var written = 0
@@ -357,8 +361,9 @@ internal class BmpEngine private constructor(
     /** AND bit 1 → the pixel turns fully transparent (0, 0, 0, 0); bit 0 → the XOR color. */
     private fun applyAndMask(mask: ByteArray) {
         val rowBytes = (width + 31) / 32 * 4
-        for (imageRow in 0 until height) {
-            val fileRow = if (topDown) imageRow else height - 1 - imageRow
+        val rowsApplied = mask.size / rowBytes // a truncated mask applies its complete rows
+        for (fileRow in 0 until rowsApplied) {
+            val imageRow = height - 1 - fileRow // the mask shares the XOR row order
             val staged = staging[imageRow] ?: continue
             for (x in 0 until width) {
                 val bit = (mask[fileRow * rowBytes + (x shr 3)].toInt() shr (7 - (x and 7))) and 1
@@ -370,8 +375,20 @@ internal class BmpEngine private constructor(
         }
     }
 
+    /** Pulls up to [count] bytes (short only at the source's end). */
+    private fun pullBytesAtMost(count: Int): ByteArray {
+        val out = ByteArray(count)
+        var have = 0
+        while (have < count) {
+            val b = pullByte() ?: break
+            out[have++] = b
+        }
+        return if (have == count) out else out.copyOf(have)
+    }
+
     /** The black opaque pixels of one row (a FRESH array — pending rows get painted into). */
-    private fun blackRow(): ByteArray {        val row = ByteArray(pixelWidth)
+    private fun blackRow(): ByteArray {
+        val row = ByteArray(pixelWidth)
         for (i in 3 until pixelWidth step 4) row[i] = -1 // opaque
         return row
     }

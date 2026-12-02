@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * The ICO engine over hand-built fixtures: the directory variants (icon/cursor, the
@@ -148,7 +149,214 @@ class IcoEngineTest {
         assertEquals(256, engine.height)
         val buffer = ByteArray(256 * 4 * 256)
         assertEquals(EngineStatus.Done, engine.read(0, buffer, 0, 1024, 256).status)
+        assertEquals(0, pixel(buffer, 256, 0, 0)[0], "256-edge pixel (0, 0)")
+        assertEquals(128, pixel(buffer, 256, 128, 200)[0], "256-edge pixel (200, 128)")
+        assertEquals(255, pixel(buffer, 256, 255, 255)[0], "256-edge pixel (255, 255)")
         engine.close()
+    }
+
+    @Test
+    fun reverseOrderedEntriesDecodeCorrectlyAssigned() {
+        // B1: the body stores B BEFORE A (the offsets are truthful) — each frame must
+        // decode ITS OWN window, never the contiguous position.
+        val payloadA = icoBmpEntry(
+            2, 2, 8,
+            xor8(2, 2, listOf(intArrayOf(1, 1), intArrayOf(1, 1))),
+            palette = greyPalette(2),
+        )
+        val payloadB = icoBmpEntry(
+            2, 2, 8,
+            xor8(2, 2, listOf(intArrayOf(0, 0), intArrayOf(0, 0))),
+            palette = greyPalette(2),
+        )
+        val body = payloadB + payloadA // storage order: B first
+        val bytes = icoFile(
+            listOf(
+                IcoEntry(2, 2, payloadA, offset = (38 + payloadB.size).toLong()),
+                IcoEntry(2, 2, payloadB, offset = 38L),
+            ),
+            body = body,
+        )
+        val engine = icoOpen(bytes)
+        val buffer = ByteArray(2 * 4 * 2)
+        assertEquals(EngineStatus.Done, engine.read(1, buffer, 0, 8, 2).status)
+        assertEquals(0, pixel(buffer, 2, 0, 0)[0], "frame 1 = B (stored first)")
+        assertEquals(EngineStatus.Done, engine.read(0, buffer, 0, 8, 2).status)
+        assertEquals(1, pixel(buffer, 2, 0, 0)[0], "frame 0 = A (stored second) — no silent swap")
+        engine.close()
+    }
+
+    @Test
+    fun aGapBetweenEntriesLeavesEachWindowItsOwn() {
+        // B1: a 16-byte FF gap between the payloads — each entry decodes its own
+        // window; the gap bytes are never interpreted.
+        val xorA = xor8(2, 2, listOf(intArrayOf(1, 1), intArrayOf(1, 1)))
+        val xorB = xor8(2, 2, listOf(intArrayOf(0, 0), intArrayOf(0, 0)))
+        val payloadA = icoBmpEntry(2, 2, 8, xorA, palette = greyPalette(2))
+        val payloadB = icoBmpEntry(2, 2, 8, xorB, palette = greyPalette(2))
+        val gap = ByteArray(16) { 0xFF.toByte() }
+        val body = payloadA + gap + payloadB
+        val bytes = icoFile(
+            listOf(
+                IcoEntry(2, 2, payloadA, offset = 38L),
+                IcoEntry(2, 2, payloadB, offset = (38 + payloadA.size + 16).toLong()),
+            ),
+            body = body,
+        )
+        val engine = icoOpen(bytes)
+        val buffer = ByteArray(2 * 4 * 2)
+        assertEquals(EngineStatus.Done, engine.read(0, buffer, 0, 8, 2).status)
+        assertEquals(1, pixel(buffer, 2, 0, 0)[0], "entry 0 decodes its own window (white)")
+        assertEquals(EngineStatus.Done, engine.read(1, buffer, 0, 8, 2).status)
+        assertEquals(0, pixel(buffer, 2, 0, 0)[0], "entry 1 decodes its own window past the gap (black)")
+        engine.close()
+    }
+
+    @Test
+    fun anOffsetInsideTheDirectoryRefusesThatFrame() {
+        // B1: an imageOffset inside the directory is undecodable from a forward
+        // stream — the frame settles InvalidInput (documented granularity).
+        val xor = xor8(2, 2, listOf(intArrayOf(0, 0), intArrayOf(1, 1)))
+        val engine = icoOpen(
+            icoFile(listOf(IcoEntry(2, 2, icoBmpEntry(2, 2, 8, xor, palette = greyPalette(2)), offset = 8L))),
+        )
+        val buffer = ByteArray(2 * 4 * 2)
+        assertEquals(EngineStatus.InvalidArgument, engine.read(3, buffer, 0, 8, 2).status)
+        assertEquals(EngineStatus.InvalidInput, engine.read(0, buffer, 0, 8, 2).status)
+        assertEquals(0, engine.read(0, buffer, 0, 8, 2).rows)
+        engine.close()
+    }
+
+    @Test
+    fun overlappingWindowsRefuseTruthfullyAndWriteNothing() {
+        // B1 + M5: the second entry's window overlaps the first's → InvalidInput, and
+        // kodec.h delivery rules say a refusal writes NOTHING (the sentinel survives).
+        val xor = xor8(2, 2, listOf(intArrayOf(0, 0), intArrayOf(1, 1)))
+        val payload = icoBmpEntry(2, 2, 8, xor, palette = greyPalette(2))
+        val engine = icoOpen(
+            icoFile(
+                listOf(
+                    IcoEntry(2, 2, payload, offset = 38L),
+                    IcoEntry(2, 2, payload, offset = 48L), // inside entry 0's window
+                ),
+            ),
+        )
+        val first = ByteArray(2 * 4 * 2)
+        assertEquals(EngineStatus.Done, engine.read(0, first, 0, 8, 2).status)
+        val lifted = ByteArray(2 * 4 * 2) { 0x5A.toByte() }
+        val refused = engine.read(1, lifted, 0, 8, 2)
+        assertEquals(EngineStatus.InvalidInput, refused.status)
+        assertEquals(0, refused.rows)
+        assertEquals("the entry window [48, 112) overlaps an already-decoded entry", engine.refusalDetail(1))
+        // InvalidInput delivers the whole frame per kodec.h: nothing decoded → zeros.
+        assertTrue(lifted.all { it == 0.toByte() }, "the settled lift zero-fills the undecoded frame")
+        engine.close()
+    }
+
+    @Test
+    fun truncatedAndMaskAppliesThePresentRows() {
+        // M3: a mask cut mid-way applies the complete rows it holds (the predecessor's
+        // decodeIcoMask parity) and settles IncompleteInput with the DECODED count.
+        val xor = xor8(4, 2, listOf(intArrayOf(2, 2, 2, 2), intArrayOf(1, 1, 1, 1)))
+        val mask = andMask(4, 2, listOf(1 to 2)) // image row 1 pixel 2 → transparent
+        val full = icoBmpEntry(4, 2, 8, xor, mask)
+        val engine = icoOpen(icoFile(listOf(IcoEntry(4, 2, full.copyOfRange(0, full.size - 4)))))
+        val buffer = ByteArray(4 * 4 * 2)
+        val read = engine.read(0, buffer, 0, 16, 2)
+        assertEquals(EngineStatus.IncompleteInput, read.status)
+        assertEquals(2, read.rows, "all XOR rows decoded; only the mask is short")
+        assertEquals(listOf(0, 0, 0, 0), pixel(buffer, 4, 1, 2), "the present mask row applies")
+        assertEquals(listOf(1, 1, 1, 255), pixel(buffer, 4, 1, 0), "the present mask row keeps its other pixels")
+        assertEquals(listOf(2, 2, 2, 255), pixel(buffer, 4, 0, 0), "the missing mask row leaves the XOR color")
+        engine.close()
+    }
+
+    @Test
+    fun hugeDeclaredDibRefusesLimitWithoutCrashing() {
+        // M1: a declared 30000×60000 canvas (Int-overflowing allocation) refuses
+        // Limit in Long arithmetic — no NegativeArraySize/AIOOBE.
+        val header = u32le(40) + i32le(30000) + i32le(120000) + u16le(1) + u16le(8) + u32le(0) +
+            u32le(0) + i32le(0) + i32le(0) + u32le(2) + u32le(0)
+        val engine = icoOpen(icoFile(listOf(IcoEntry(30000, 60000, header + greyPalette(2) + ByteArray(8)))))
+        val refused = engine.read(0, ByteArray(16), 0, 16, 1)
+        assertEquals(EngineStatus.Limit, refused.status)
+        assertEquals(0, refused.rows)
+        assertTrue(engine.refusalDetail(0)!!.contains("exceeds the frame budget"), "the truthful budget detail")
+        engine.close()
+    }
+
+    @Test
+    fun pngRefusalIsExplicitAndWritesNothing() {
+        // M4: the PNG magic at the entry offset is RECOGNIZED (a truthful refusal,
+        // not a nonsense DIB-size message); M5: the refusal writes nothing.
+        val xor = xor8(2, 2, listOf(intArrayOf(0, 0), intArrayOf(1, 1)))
+        val engine = icoOpen(
+            icoFile(
+                listOf(
+                    IcoEntry(2, 2, icoBmpEntry(2, 2, 8, xor, palette = greyPalette(2))),
+                    IcoEntry(2, 2, icoPngEntry()),
+                ),
+            ),
+        )
+        val buffer = ByteArray(2 * 4 * 2) { 0x5A.toByte() }
+        assertEquals(EngineStatus.Unsupported, engine.read(1, buffer, 0, 8, 2).status)
+        assertTrue(
+            engine.refusalDetail(1)!!.contains("PNG decoder"),
+            "the explicit PNG-type refusal: ${engine.refusalDetail(1)}",
+        )
+        assertTrue(buffer.all { it == 0x5A.toByte() }, "a refusal writes nothing (kodec.h)")
+        engine.close()
+    }
+
+    @Test
+    fun mixedSizesAndFormatsDecodeAnyOrder() {
+        // M6b: three sizes and three formats (8-bpp palette, 24-bpp truecolour,
+        // 32-bpp alpha) in one directory — the SPI facts name the first entry, each
+        // frame decodes at its own DIB geometry.
+        val small = IcoEntry(
+            2, 2,
+            icoBmpEntry(2, 2, 8, xor8(2, 2, listOf(intArrayOf(1, 1), intArrayOf(1, 1))), palette = greyPalette(2)),
+        )
+        val wide = IcoEntry(
+            4, 2,
+            icoBmpEntry(4, 2, 24, xor24(4, 2, listOf(intArrayOf(0x0A0B0C, 0x0A0B0C, 0x0A0B0C, 0x0A0B0C), intArrayOf(0x0D0E0F, 0x0D0E0F, 0x0D0E0F, 0x0D0E0F)))),
+        )
+        val alpha = IcoEntry(
+            2, 2,
+            icoBmpEntry(2, 2, 32, xor32(2, 2, listOf(intArrayOf((0x80 shl 24) or 0x0A0B0C, (0xFF shl 24) or 0x010203), intArrayOf((0x40 shl 24) or 0x030201, (0xFF shl 24) or 0x040506)))),
+        )
+        val engine = icoOpen(icoFile(listOf(small, wide, alpha)))
+        assertEquals(3, engine.frameCount)
+        assertEquals(2, engine.width, "the SPI facts = the FIRST entry")
+        assertEquals(2, engine.height)
+        val wideBuffer = ByteArray(4 * 4 * 2)
+        assertEquals(EngineStatus.Done, engine.read(1, wideBuffer, 0, 16, 2).status)
+        assertEquals(listOf(10, 11, 12, 255), pixel(wideBuffer, 4, 0, 0), "24-bpp truecolour (R, G, B, opaque)")
+        assertEquals(listOf(13, 14, 15, 255), pixel(wideBuffer, 4, 1, 3), "24-bpp image row 1")
+        val alphaBuffer = ByteArray(2 * 4 * 2)
+        assertEquals(EngineStatus.Done, engine.read(2, alphaBuffer, 0, 8, 2).status)
+        assertEquals(listOf(12, 11, 10, 128), pixel(alphaBuffer, 2, 0, 0), "32-bpp alpha stands")
+        val smallBuffer = ByteArray(2 * 4 * 2)
+        assertEquals(EngineStatus.Done, engine.read(0, smallBuffer, 0, 8, 2).status)
+        assertEquals(1, pixel(smallBuffer, 2, 0, 0)[0], "8-bpp palette frame")
+        engine.close()
+    }
+
+    /** One 24-bpp XOR plane, bottom-up: [imageRows] lists the IMAGE rows as 0xRRGGBB. */
+    private fun xor24(width: Int, height: Int, imageRows: List<IntArray>): ByteArray {
+        val stride = (width * 3 + 3) / 4 * 4
+        val out = ByteArray(stride * height)
+        for (fileRow in 0 until height) {
+            val imageRow = height - 1 - fileRow
+            for (x in 0 until width) {
+                val rgb = imageRows[imageRow][x]
+                val o = fileRow * stride + x * 3
+                out[o] = (rgb and 0xFF).toByte() // B
+                out[o + 1] = ((rgb shr 8) and 0xFF).toByte() // G
+                out[o + 2] = ((rgb shr 16) and 0xFF).toByte() // R
+            }
+        }
+        return out
     }
 
     @Test

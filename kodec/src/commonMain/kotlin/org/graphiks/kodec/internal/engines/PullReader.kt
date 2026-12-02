@@ -47,7 +47,8 @@ internal class PullReader(private val source: RawSource, private val scratch: Bu
         return out
     }
 
-    /** The WBMP multi-byte integer (7-bit groups, lowest first, bit 7 = continuation). */    fun uintvar(): Long? {
+    /** The WBMP multi-byte integer (7-bit groups, lowest first, bit 7 = continuation). */
+    fun uintvar(): Long? {
         var value = 0L
         var shift = 0L
         while (true) {
