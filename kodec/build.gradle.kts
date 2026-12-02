@@ -107,6 +107,8 @@ tasks.register<Test>("jvmFaultTest") {
     environment("KODEC_NATIVE_LIB", native.resolve("build/native").resolve(faultLibFileName).absolutePath)
     systemProperty("kodec.test.data", rootProject.projectDir.resolve("test-data").absolutePath)
     systemProperty("kodec.corpus.dir", corpusDir.get().asFile.absolutePath)
-    include("**/KodecFaultMatrixTest*")
+    // The public fault probes (R7) exercise the same variant through the public
+    // adapter: the error-surfacing half of the matrix.
+    include("**/KodecFaultMatrixTest*", "**/PublicFaultProbesTest*")
     mustRunAfter(tasks.named("prepareNative"))
 }

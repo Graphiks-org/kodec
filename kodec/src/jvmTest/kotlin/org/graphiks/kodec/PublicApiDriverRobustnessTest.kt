@@ -124,7 +124,8 @@ class PublicApiDriverRobustnessTest {
         // 88 253 B — 8.7 kotlinx-io segments; a normal source delivers
         // 64 KiB reads (8 segments per move). Before the fix every entry
         // point failed (TRUNCATED); the public output must be byte-identical
-        // to the internal session through each of them.
+        // to the internal session through each of them. (The T5 rider: one
+        // > 64 KiB case per format — JPEG here from the capture corpus.)
         val bytes = fixtureBytes("capture-2026-11/inputs/mandrill_h1v1.jpg")
         assertTrue(bytes.size > 64 * 1024, "the fixture must cross chunk boundaries")
         val oracle = internalWhole(bytes)
@@ -171,9 +172,9 @@ class PublicApiDriverRobustnessTest {
         assertContentEquals(internalWhole(bytes), image.pixels, "brickwork")
     }
 
-    /** A deterministic noise PNG (96×96 RGBA), well over one segment. */
+    /** A deterministic noise PNG (220×220 RGBA) — beyond one segment AND beyond 64 KiB. */
     private fun noisePng(): ByteArray {
-        val side = 96
+        val side = 220
         val image = java.awt.image.BufferedImage(side, side, java.awt.image.BufferedImage.TYPE_INT_ARGB)
         var x = 0x9E3779B9.toInt()
         for (y in 0 until side) {
@@ -185,7 +186,7 @@ class PublicApiDriverRobustnessTest {
         val out = java.io.ByteArrayOutputStream()
         ImageIO.write(image, "png", out)
         val bytes = out.toByteArray()
-        assertTrue(bytes.size > 8 * 1024, "the generated PNG must cross a segment: ${bytes.size}")
+        assertTrue(bytes.size > 64 * 1024, "the generated PNG must exceed 64 KiB: ${bytes.size}")
         return bytes
     }
 
@@ -217,8 +218,8 @@ class PublicApiDriverRobustnessTest {
     @Test
     fun largeWebpIsNotSilentlyCorrupted() {
         val original = fixtureBytes("images/webp.lossy.webp")
-        val bytes = withIccPadding(original, 16 * 1024)
-        assertTrue(bytes.size > 8 * 1024, "the framed WebP must cross a segment: ${bytes.size}")
+        val bytes = withIccPadding(original, 66 * 1024)
+        assertTrue(bytes.size > 64 * 1024, "the framed WebP must exceed 64 KiB: ${bytes.size}")
         val oracle = internalWhole(bytes)
         for ((label, source) in listOf(
             "decode(bytes)" to null,

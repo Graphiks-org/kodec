@@ -1,0 +1,183 @@
+package org.graphiks.kodec
+
+import java.lang.foreign.Arena
+import java.lang.foreign.FunctionDescriptor
+import java.lang.foreign.Linker
+import java.lang.foreign.SymbolLookup
+import java.lang.foreign.ValueLayout
+import java.lang.invoke.MethodHandle
+import kotlinx.io.Buffer
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+import org.junit.Assume
+import org.graphiks.kodec.internal.jvm.KodecLibrary
+
+/**
+ * R7 (task-3 ruling, discharged here): the allocation-fault matrix's ERROR SURFACING
+ * through the PUBLIC API. The native discipline (every faulted call maps to
+ * `OutOfMemory`, coherent state, byte-identical recovery) stays with the internal
+ * `KodecFaultMatrixTest`; these probes prove the public adapter names the faults:
+ * a mid-stream native allocation failure under an armed `kdc_fault_arm(k)` surfaces as
+ * [ImageDecodingException] with [DecodeError.OUT_OF_MEMORY] — under BOTH incomplete
+ * policies. (`Incomplete.reason` is reserved for TRUNCATED/CORRUPT by design §6.5:
+ * OOM is transient — the engine is not done, the image is not truncated — so it is
+ * documented as a named exception, never a fake partial image.)
+ *
+ * Runs against the TEST-ONLY `libkodec_fault` variant (the same loading discipline as
+ * `KodecFaultMatrixTest`, whose task JVM points KODEC_NATIVE_LIB at it); elsewhere the
+ * probes skip with a label naming the missing artifact — never a silent green.
+ */
+class PublicFaultProbesTest {
+
+    private class FaultHooks private constructor(
+        private val arena: Arena,
+        private val lookup: SymbolLookup,
+    ) : AutoCloseable {
+        private fun bind(name: String, descriptor: FunctionDescriptor): MethodHandle =
+            Linker.nativeLinker().downcallHandle(
+                lookup.find(name).orElseThrow {
+                    IllegalStateException("the fault variant is missing its hook '$name'")
+                },
+                descriptor,
+            )
+
+        private val armHandle = bind("kdc_fault_arm", FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG))
+        private val disarmHandle = bind("kdc_fault_disarm", FunctionDescriptor.ofVoid())
+        private val countHandle = bind("kdc_fault_count", FunctionDescriptor.of(ValueLayout.JAVA_LONG))
+        private val resetHandle = bind("kdc_fault_reset", FunctionDescriptor.ofVoid())
+
+        fun arm(k: Long) {
+            armHandle.invokeExact(k)
+        }
+
+        fun disarm() {
+            disarmHandle.invokeExact()
+        }
+
+        fun count(): Long = countHandle.invokeExact() as Long
+
+        fun reset() {
+            resetHandle.invokeExact()
+        }
+
+        override fun close() {
+            arena.close()
+        }
+
+        companion object {
+            fun open(variantPath: String): FaultHooks {
+                val arena = Arena.ofShared()
+                val lookup = SymbolLookup.libraryLookup(Path.of(variantPath), arena)
+                return FaultHooks(arena, lookup)
+            }
+        }
+    }
+
+    /** The fault variant must be this task's session library, and its FILE must exist;
+     * otherwise skip with a label naming the missing artifact — never a silent green. */
+    private fun withVariant(block: (FaultHooks) -> Unit) {
+        val variantPath = System.getenv("KODEC_NATIVE_LIB")
+        Assume.assumeTrue(
+            "libkodec_fault variant unavailable: KODEC_NATIVE_LIB must point at the built " +
+                "variant file (variantPath=$variantPath; the public probes run in the " +
+                "jvmFaultTest task, whose library IS the variant)",
+            variantPath != null && Path.of(variantPath).fileName.toString().contains("fault") &&
+                Files.isRegularFile(Path.of(variantPath)),
+        )
+        KodecLibrary.ensureLoaded()
+        FaultHooks.open(variantPath).use { hooks -> block(hooks) }
+    }
+
+    /** Smallest Success/Success corpus image per format, non-premultiplied, non-BGRA. */
+    private fun pickImage(dataDir: String, corpusDir: String, extension: String): ByteArray {
+        val best = Files.readAllLines(Path.of(corpusDir, "decode.tsv")).drop(1)
+            .mapNotNull { line ->
+                val cells = line.split("\t")
+                if (cells.size != 12) return@mapNotNull null
+                val file = cells[1]
+                if (cells[2] != "Success" || cells[3] != "Success") return@mapNotNull null
+                if (cells[8] == "BGRA" || cells[7] != "0") return@mapNotNull null
+                if (!file.endsWith(".$extension") || cells[11] == "-") return@mapNotNull null
+                val path = Path.of(dataDir, file)
+                if (!Files.isRegularFile(path)) return@mapNotNull null
+                Pair(path, Files.size(path))
+            }
+            .minByOrNull { it.second }
+            ?: error("no Success/Success corpus image for .$extension")
+        return Files.readAllBytes(best.first)
+    }
+
+    private fun bufferOf(bytes: ByteArray): Buffer = Buffer().apply { write(bytes, 0, bytes.size) }
+
+    /** Arms the exhausted-from-k injection around [probe], disarming even on failure. */
+    private inline fun <T> FaultHooks.withArmed(k: Long, probe: () -> T): T {
+        arm(k)
+        try {
+            return probe()
+        } finally {
+            disarm()
+        }
+    }
+
+    /**
+     * One public mid-stream scenario: the headers decode unfaulted (the session is open
+     * and configured), then the window of the FIRST streaming read is measured on an
+     * unarmed twin and the same read is replayed faulted at every sampled k — the read
+     * drives the lazy pushes and the engine's staging, so the failure lands mid-stream.
+     */
+    private fun midStreamProbe(hooks: FaultHooks, bytes: ByteArray, label: String) {
+        for (policy in listOf(IncompletePolicy.FAIL, IncompletePolicy.ACCEPT_PARTIAL)) {
+            val options = DecodeOptions(incomplete = policy)
+            // The measurement twin: same drive, unarmed.
+            val measureSession = ImageDecoder.open(bufferOf(bytes), options)
+            val buffer = ImageBuffer(measureSession.outputSize(0), options.pixelFormat)
+            hooks.reset()
+            measureSession.read(buffer, 0)
+            val total = hooks.count()
+            measureSession.close()
+            assertTrue(total > 0, "$label/$policy: the public read path must allocate natively")
+            val ks = if (total <= 8) (1L..total).toList() else listOf(1L, 2L, total / 2, total)
+            for (k in ks.filter { it in 1..total }) {
+                val session = ImageDecoder.open(bufferOf(bytes), options)
+                try {
+                    session.outputSize(0)
+                    val readBuffer = ImageBuffer(session.outputSize(0), options.pixelFormat)
+                    val thrown = hooks.withArmed(k) {
+                        assertFailsWith<ImageDecodingException> { session.read(readBuffer, 0) }
+                    }
+                    assertEquals(
+                        DecodeError.OUT_OF_MEMORY,
+                        thrown.reason,
+                        "$label/$policy k=$k: the public surface must name the allocation failure",
+                    )
+                } finally {
+                    session.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun jpegMidStreamOomSurfacesOutOfMemory() = withVariant { hooks ->
+        val bytes = pickImage(
+            System.getProperty("kodec.test.data")!!,
+            System.getProperty("kodec.corpus.dir")!!,
+            "jpg",
+        )
+        midStreamProbe(hooks, bytes, "jpeg")
+    }
+
+    @Test
+    fun pngMidStreamOomSurfacesOutOfMemory() = withVariant { hooks ->
+        val bytes = pickImage(
+            System.getProperty("kodec.test.data")!!,
+            System.getProperty("kodec.corpus.dir")!!,
+            "png",
+        )
+        midStreamProbe(hooks, bytes, "png")
+    }
+}
