@@ -62,10 +62,43 @@ public class DecodeLimits(
 
 /** The options of one decode. */
 public class DecodeOptions public constructor(
-    /** The exact target size of the decoded pixels; `null`: the encoded size. */
+    /**
+     * The exact target size of the decoded pixels; `null`: the encoded size.
+     *
+     * The engine produces the target exactly, with its own native scaling
+     * and a deterministic output-space cut:
+     *  - No engine upscales: a target larger than the encoded size clamps
+     *    to it (the output is the encoded image).
+     *  - JPEG scales by the libjpeg-turbo N/8 fractions: the native scale
+     *    whose output most closely contains the target is chosen (least
+     *    excess; ties prefer the coarser scale), and the target is cut out
+     *    of the scaled output, centered (floor of half the excess per
+     *    axis). A target smaller than the 1/8 output is still exact — the
+     *    finest scale is delivered and cropped, never refused. A target
+     *    equal to the encoded size requests no scaling at all.
+     *  - WebP (static images) scales exactly when the target keeps the
+     *    encoded aspect ratio; any other target is cut out of the unscaled
+     *    output. Animated WebP never scales.
+     *  - PNG has no engine scale: the target is cut out of the unscaled
+     *    output.
+     *  - A format that refuses scaling (lossless JPEG, PNG, animated WebP)
+     *    throws [ImageDecodingException] with [DecodeError.UNSUPPORTED_FEATURE]
+     *    when the request needs a scale; a full-size target still decodes.
+     *
+     * [crop] applies within the produced target.
+     */
     public val outputSize: ImageSize? = null,
 
-    /** The region to keep, in coordinates of the target size; `null`: the whole image. */
+    /**
+     * The region to keep, in coordinates of the target size; `null`: the
+     * whole image.
+     *
+     * The target is the encoded size when [outputSize] is `null`, otherwise
+     * [outputSize] clamped to the encoded size. The rect must lie within
+     * that target; the produced image has the rect's size, its pixels being
+     * the target's pixels at that position (after the engine's scale and
+     * the sizing cut).
+     */
     public val crop: IntRect? = null,
 
     /** The pixel layout of the decoded pixels. */

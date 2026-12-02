@@ -10,7 +10,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.test.fail
-import kotlin.test.Ignore
 import org.graphiks.kodec.internal.jvm.KodecSession
 import org.graphiks.kodec.internal.jvm.Status
 
@@ -260,19 +259,19 @@ class PublicApiSmokeTest {
     }
 
     @Test
-    fun pngOutputSizeSurfacesUnsupportedFeatureTruthfullyOnRetry() {
-        // PNG does not scale: the configure refusal surfaces as
-        // UNSUPPORTED_FEATURE and a retry reports the SAME reason (the failed
-        // configure is not cached and not misreported as CORRUPT).
-        val (bytes, width) = corpusImage("png")
-        // A target SMALLER than the encoded image requests a scale, which PNG
-        // does not support (kodec.h: PNG never scales at read time).
-        val options = DecodeOptions(outputSize = ImageSize(width - 1, height = 1))
+    fun scaleRefusalSurfacesUnsupportedFeatureTruthfullyOnRetry() {
+        // T4: PNG + outputSize now cuts exactly (unscaled), so the public
+        // scale refusal vehicle is LOSSLESS JPEG — no native scale at all.
+        // The configure refusal surfaces as UNSUPPORTED_FEATURE and a retry
+        // reports the SAME reason (the failed configure is not cached and
+        // not misreported as CORRUPT).
+        val dataDir = requireNotNull(System.getProperty("kodec.test.data"))
+        val bytes = Files.readAllBytes(Path.of(dataDir, "images/jpeg.lossless.jpeg"))
         val source = Buffer().apply { write(bytes, 0, bytes.size) }
-        val session = ImageDecoder.open(source, options)
+        val session = ImageDecoder.open(source, DecodeOptions(outputSize = ImageSize(10, 10)))
         try {
             session.readFrame(0)
-            fail("PNG + outputSize must not decode")
+            fail("lossless JPEG + a scale request must not decode")
         } catch (expected: ImageDecodingException) {
             assertEquals(DecodeError.UNSUPPORTED_FEATURE, expected.reason)
         }
@@ -472,9 +471,12 @@ class PublicApiSmokeTest {
         }
     }
 
-    @Ignore("T4 Step 3 brief (re-review R5): re-arm the session after a terminal read — today the second readFrame(0) returns a Complete that writes nothing (kodec.h repeats the terminal status until the next configure)")
     @Test
     fun rereadingTheSameFrameIsSupported() {
+        // T4 resolves R5: a terminal read clears the configured frame, so
+        // the next readFrame re-configures — a successful configure re-arms
+        // the native read (kodec.h) — and the frame rewrites fresh.
+        // Design §6.2: any frame, in any order, twice.
         val (bytes, _) = corpusImage("png")
         val session = ImageDecoder.open(Buffer().apply { write(bytes, 0, bytes.size) })
         try {

@@ -113,6 +113,7 @@ internal object PublicSessionAdapter {
             val streaming = !headers.eofReached
             driver = JvmDecodeDriver(
                 session, source, options, streaming,
+                info.format, info.size, native.frameCount > 1,
                 headers.chunk, headers.scratch, headers.sniffed, headers.eofReached,
             )
             return ImageDecodeSession(info, frames, native.repetition, options, driver)
@@ -319,6 +320,9 @@ internal class JvmDecodeDriver internal constructor(
     private val options: DecodeOptions,
     /** `true` when the source was NOT drained at open (JPEG/PNG): the driver keeps the source and feeds reads lazily. `false` (WebP): the whole input and the EOF were in at open. */
     private val streaming: Boolean,
+    private val format: ImageFormat,
+    private val encoded: ImageSize,
+    private val animated: Boolean,
     private var chunk: ByteArray,
     private var scratch: Buffer,
     private var sniffed: Boolean,
@@ -382,6 +386,7 @@ internal class JvmDecodeDriver internal constructor(
                                 swapRange(buffer, before, before + n)
                                 delivered = 0
                                 decodedRows = 0
+                                configuredFrame = null
                                 return ImageDecodeSession.DriverOutcome.Complete
                             }
                             Status.Rows -> {
@@ -415,6 +420,10 @@ internal class JvmDecodeDriver internal constructor(
                     val n = read.value ?: 0
                     swapRange(buffer, before, before + n)
                     delivered = 0
+                    // Terminal: the next read of ANY frame re-configures —
+                    // a successful configure re-arms the native read (kodec.h),
+                    // so the same frame can be read twice (design §6.2).
+                    configuredFrame = null
                     return ImageDecodeSession.DriverOutcome.Complete
                 }
                 Status.IncompleteInput, Status.ErrorInInput, Status.InvalidInput ->
@@ -477,6 +486,7 @@ internal class JvmDecodeDriver internal constructor(
         val decoded = if (streaming) decodedRows else maxOf(decodedRows, rows)
         delivered = 0
         decodedRows = 0
+        configuredFrame = null
         return ImageDecodeSession.DriverOutcome.Partial(
             // Defensive clamp: never report a negative or absurd row count.
             decoded.coerceIn(0, total),
@@ -536,21 +546,161 @@ internal class JvmDecodeDriver internal constructor(
         }
     }
 
-    private fun configureFor(frame: Int) {
-        if (configuredFrame == frame) return
-        val crop = options.crop
-        val status = session.configure(
-            Output(
+    /**
+     * The native configure for [frame]: the options' exact target resolved
+     * against the encoded size, as the engine defines it (kodec.h
+     * `kdc_output`; the scale formulas mirror `choose_scale` in
+     * kodec_api.cpp — the facade's numbers ARE the engine's).
+     *
+     *  - No explicit target: the output is the encoded image; a user crop
+     *    is an encoded-space rect.
+     *  - An explicit target clamps to the encoded size first — no engine
+     *    upscales — and a user crop then selects a rect OF the (clamped)
+     *    target, applied after the sizing cut.
+     *  - JPEG: the N/8 fraction (jdiv_round_up formula, identical to
+     *    `choose_scale`) whose output most closely contains the clamped
+     *    target — least scaled-excess, ties prefer the coarser scale; the
+     *    target is cut out of the scaled output, centered (floor of half
+     *    the excess per axis). A target smaller than the 1/8 output is
+     *    still exact — the finest scale is delivered and cropped, never
+     *    refused. Identity targets (target == encoded) request no scaling
+     *    at all, so a lossless JPEG decodes at 1/1.
+     *  - WebP static: `use_scaling` is exact-proportional; it serves the
+     *    target only when `choose_scale`'s proportional fit for the target
+     *    bounds equals the target (aspect preserved). Any other target is
+     *    cut out of the unscaled output. Animated WebP never scales.
+     *  - PNG has no engine scale: the target is cut out of the encoded
+     *    output.
+     *
+     * Scaling a format that refuses it (PNG, animated WebP, lossless JPEG
+     * — surfaced when the selection requests a scale) throws the named
+     * [ImageDecodingException] of `configureFor`.
+     */
+    private fun geometry(frame: Int): Output {
+        val target = options.outputSize
+        val userCrop = options.crop
+        val premultiplied = if (options.alphaMode == AlphaMode.PREMULTIPLIED) 1 else 0
+        if (target == null) {
+            val crop = userCrop
+            if (crop != null) {
+                require(crop.left >= 0 && crop.top >= 0 && crop.right <= encoded.width && crop.bottom <= encoded.height) {
+                    "the crop ${crop.width}x${crop.height} at (${crop.left},${crop.top}) " +
+                        "exceeds the encoded image ${encoded.width}x${encoded.height}"
+                }
+            }
+            return Output(
                 frame = frame,
-                maxWidth = options.outputSize?.width ?: 0,
-                maxHeight = options.outputSize?.height ?: 0,
-                premultiplied = if (options.alphaMode == AlphaMode.PREMULTIPLIED) 1 else 0,
+                maxWidth = 0,
+                maxHeight = 0,
+                premultiplied = premultiplied,
                 cropX = crop?.left ?: 0,
                 cropY = crop?.top ?: 0,
                 cropWidth = crop?.width ?: 0,
                 cropHeight = crop?.height ?: 0,
-            ),
+            )
+        }
+        // No engine upscales: the produced target is the request clamped to
+        // the encoded size; the user crop selects within it.
+        val tw = target.width.coerceAtMost(encoded.width)
+        val th = target.height.coerceAtMost(encoded.height)
+        if (userCrop != null) {
+            require(userCrop.left >= 0 && userCrop.top >= 0 && userCrop.right <= tw && userCrop.bottom <= th) {
+                "the crop ${userCrop.width}x${userCrop.height} at (${userCrop.left},${userCrop.top}) " +
+                    "exceeds the target ${tw}x${th}"
+            }
+        }
+        // The native scale: the scaled output must CONTAIN the target for
+        // the sizing cut to reach it exactly.
+        var maxWidth = 0
+        var maxHeight = 0
+        var scaledW = encoded.width
+        var scaledH = encoded.height
+        when (format) {
+            ImageFormat.JPEG -> {
+                // The N/8 fraction whose output most closely CONTAINS the
+                // target: least scaled-excess, ties prefer the coarser
+                // scale — so a full-size target stays the unscaled identity.
+                var bestN = 8
+                var bestW = encoded.width
+                var bestH = encoded.height
+                var bestWaste = Long.MAX_VALUE
+                var n = 8
+                while (n >= 1) {
+                    val w = (encoded.width * n + 7) / 8
+                    val h = (encoded.height * n + 7) / 8
+                    if (w >= tw && h >= th) {
+                        val waste = w.toLong() * h - tw.toLong() * th
+                        if (waste < bestWaste) {
+                            bestWaste = waste
+                            bestW = w
+                            bestH = h
+                            bestN = n
+                        }
+                    }
+                    n--
+                }
+                if (bestN < 8) {
+                    scaledW = bestW
+                    scaledH = bestH
+                    // choose_scale re-derives exactly this scale from these
+                    // bounds: the largest fitting fraction's output is this
+                    // output (any larger fraction's exceeds a bound).
+                    maxWidth = scaledW
+                    maxHeight = scaledH
+                }
+            }
+            ImageFormat.WEBP -> if (!animated) {
+                val byW = tw < encoded.width
+                val byH = th < encoded.height
+                if (byW || byH) {
+                    // choose_scale's exact proportional fit, cross-multiplied.
+                    val proportional: ImageSize =
+                        if (byW && (!byH || tw.toLong() * encoded.height <= th.toLong() * encoded.width)) {
+                            ImageSize(
+                                tw,
+                                ((encoded.height * tw.toLong() + encoded.width / 2L) / encoded.width).toInt(),
+                            )
+                        } else {
+                            ImageSize(
+                                ((encoded.width * th.toLong() + encoded.height / 2L) / encoded.height).toInt(),
+                                th,
+                            )
+                        }
+                    val fit = ImageSize(
+                        proportional.width.coerceIn(1, tw),
+                        proportional.height.coerceIn(1, th),
+                    )
+                    if (fit.width == tw && fit.height == th) {
+                        scaledW = tw
+                        scaledH = th
+                        maxWidth = tw
+                        maxHeight = th
+                    }
+                }
+            }
+            else -> {} // PNG (and any scale-refusing engine): unscaled.
+        }
+        // The final rect in the scaled output: the sizing cut (centered
+        // excess), then the user crop within the target.
+        val x = (scaledW - tw) / 2 + (userCrop?.left ?: 0)
+        val y = (scaledH - th) / 2 + (userCrop?.top ?: 0)
+        val w = userCrop?.width ?: tw
+        val h = userCrop?.height ?: th
+        return Output(
+            frame = frame,
+            maxWidth = maxWidth,
+            maxHeight = maxHeight,
+            premultiplied = premultiplied,
+            cropX = x,
+            cropY = y,
+            cropWidth = w,
+            cropHeight = h,
         )
+    }
+
+    private fun configureFor(frame: Int) {
+        if (configuredFrame == frame) return
+        val status = session.configure(geometry(frame))
         if (status == Status.Success) {
             configuredFrame = frame
             delivered = 0

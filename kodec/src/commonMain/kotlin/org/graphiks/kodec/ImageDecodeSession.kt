@@ -43,12 +43,15 @@ public class ImageDecodeSession internal constructor(
 
     /**
      * The pixel size the options produce for [frame] — the size the read
-     * buffer must have.
+     * buffer must have, and the size of [readFrame]'s image.
      *
-     * Current scope: the engines resolve the request at their own scale
-     * granularity (JPEG by n/8 fit-within fractions, WebP by exact fit, PNG
-     * not at all), so this is today a fit-within bound of the encoded size;
-     * exact target sizing is not part of this version.
+     * With [DecodeOptions.outputSize] set this is the EXACT target (clamped
+     * to the encoded size; [DecodeOptions.crop] shrinks it further): the
+     * engine reaches it with its own native scale (JPEG N/8 fractions — the
+     * finest whose output contains the target; WebP static proportional
+     * exact) plus a centered output-space cut, so the reported size always
+     * equals the produced pixels. Without a target it is the encoded size
+     * (or the crop rect's size).
      */
     public fun outputSize(frame: Int = 0): ImageSize {
         checkOpen()
