@@ -119,7 +119,7 @@ internal class IcoEngine private constructor(
         // revisit a payload), so any-order reads work after the first, deepest one.
         while (pulledThrough < frame) {
             val next = pulledThrough + 1
-            val verdict = decodeEntry(next) // finishEntry advances pulledThrough
+            val verdict = decodeEntry(next) // the decode advances pulledThrough
             if (verdict != null && next == frame) {
                 // The requested entry itself failed: settle it now (one call, the
                 // inner's verdict, the DECODED-row count).

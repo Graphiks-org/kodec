@@ -491,8 +491,7 @@ class IcoEngineTest {
         assertEquals(EngineStatus.IncompleteInput, farEngine.read(0, ByteArray(16), 0, 8, 2).status)
         assertEquals("the stream ends before the entry window", farEngine.refusalDetail(0))
         farEngine.close()
-        // bytesInRes cites a 1 GiB window from a valid offset: the cached prefix
-        // bytesInRes citing a 1 GiB window from a valid offset: the engine consumes
+        // bytesInRes cites a 1 GiB window from a valid offset: the engine consumes
         // only the bytes that exist (the cache grows on reads, never to the declared
         // end — RR2) and the complete payload decodes Done.
         val giant = icoFile(

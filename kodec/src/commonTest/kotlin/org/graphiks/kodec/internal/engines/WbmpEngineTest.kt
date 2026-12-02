@@ -351,7 +351,7 @@ class WbmpEngineTest {
         assertEquals(ImageFormat.ICO, EngineSniffer.detect(byteArrayOf(0x00, 0x00, 0x02, 0x00)))
         // Non-WBMP magics.
         assertEquals(ImageFormat.BMP, EngineSniffer.detect("BM".toByteArray(Charsets.US_ASCII)), "BM routes to the BMP engine")
-        assertNull(EngineSniffer.detect("GIF89a".toByteArray(Charsets.US_ASCII)))
+        assertEquals(ImageFormat.GIF, EngineSniffer.detect("GIF89a".toByteArray(Charsets.US_ASCII)), "the GIF magic routes to the GIF engine")
         assertNull(EngineSniffer.detect(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)))
         assertNull(EngineSniffer.detect(ByteArray(0)))
     }

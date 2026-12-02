@@ -47,6 +47,8 @@ class EngineDriverAccountingTest {
             assertIs<EngineOpen.Ready>(BmpEngine.open(ChunkedSource(bytes, chunk), Buffer())).engine
         bytes[0] == 0.toByte() && bytes[1] == 0.toByte() && bytes[2] == 1.toByte() && bytes[3] == 0.toByte() ->
             assertIs<EngineOpen.Ready>(IcoEngine.open(ChunkedSource(bytes, chunk), Buffer())).engine
+        bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() ->
+            assertIs<EngineOpen.Ready>(GifEngine.open(ChunkedSource(bytes, chunk), Buffer())).engine
         else ->
             assertIs<EngineOpen.Ready>(WbmpEngine.open(ChunkedSource(bytes, chunk), Buffer())).engine
     }
@@ -175,6 +177,27 @@ class EngineDriverAccountingTest {
             val accounting = DriverAccounting(openForFormat(cutFile, chunk))
             assertEquals(EngineStatus.IncompleteInput, accounting.drive(2), "truncated FILE @$chunk")
             assertEquals(1, accounting.decodedThroughDriver(streaming = false), "whole-input truth @$chunk")
+            assertEquals(0, accounting.decodedThroughDriver(streaming = true), "the streaming lens counts deliveries @$chunk")
+        }
+        // A static GIF frame: the canvas streams Rows(k)/Done — both regimes land on
+        // the canvas height (Done rows count in the streaming lens too).
+        val staticGif = gifFile(4, 2, byteArrayOf(0, 0, 0, 10, 0, 0, 20, 0, 0, 30, 0, 0),
+            listOf(GifFrameFixture(0, 0, 4, 2, byteArrayOf(0, 1, 2, 3, 3, 2, 1, 0), minCodeSize = 2)))
+        for (chunk in listOf(Int.MAX_VALUE, 1)) {
+            val accounting = DriverAccounting(openForFormat(staticGif, chunk))
+            assertEquals(EngineStatus.Done, accounting.drive(1), "static GIF @$chunk")
+            assertEquals(2, accounting.decodedThroughDriver(streaming = true), "streaming truth @$chunk")
+            assertEquals(2, accounting.decodedThroughDriver(streaming = false), "whole-input truth @$chunk")
+            assertEquals(0, accounting.buffer[0].toInt() and 0xFF, "delivered pixel (index 0 = black) @$chunk")
+            assertEquals(10, accounting.buffer[4].toInt() and 0xFF, "delivered pixel (index 1) @$chunk")
+        }
+        // A truncated FILE: the cached frames render; the canvas settles Incomplete
+        // with the full lift (streaming 0, whole = the canvas height).
+        val cutGif = staticGif.copyOfRange(0, 47) // the trailer, the terminator and 2 LZW bytes are gone
+        for (chunk in listOf(Int.MAX_VALUE, 1)) {
+            val accounting = DriverAccounting(openForFormat(cutGif, chunk))
+            assertEquals(EngineStatus.IncompleteInput, accounting.drive(2), "truncated GIF @$chunk")
+            assertEquals(2, accounting.decodedThroughDriver(streaming = false), "whole-input truth @$chunk")
             assertEquals(0, accounting.decodedThroughDriver(streaming = true), "the streaming lens counts deliveries @$chunk")
         }
         // Any-order frames: the deepest read first, then the earlier one re-delivers.

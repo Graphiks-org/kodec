@@ -652,7 +652,7 @@ class BmpEngineTest {
         assertEquals(ImageFormat.BMP, EngineSniffer.detect("BM".toByteArray(Charsets.US_ASCII)))
         // The WBMP magic still routes to WBMP (the shared registry's precedence).
         assertEquals(ImageFormat.WBMP, EngineSniffer.detect(byteArrayOf(0x00, 0x00, 0x03, 0x02)))
-        assertNull(EngineSniffer.detect("GIF89a".toByteArray(Charsets.US_ASCII)))
+        assertEquals(ImageFormat.GIF, EngineSniffer.detect("GIF89a".toByteArray(Charsets.US_ASCII)), "the GIF magic routes to the GIF engine")
     }
 
     // ── accounting replay (the driver formula, both regimes) ────────────────

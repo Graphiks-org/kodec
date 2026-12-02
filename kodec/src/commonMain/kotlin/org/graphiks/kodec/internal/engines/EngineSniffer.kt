@@ -12,6 +12,7 @@ internal object EngineSniffer {
 
     /** The pure-Kotlin engine format for [prefix], or `null` when none matches. */
     fun detect(prefix: ByteArray): ImageFormat? = when {
+        GifEngine.matches(prefix) -> ImageFormat.GIF
         IcoEngine.matches(prefix) -> ImageFormat.ICO
         BmpEngine.matches(prefix) -> ImageFormat.BMP
         WbmpEngine.matches(prefix) -> ImageFormat.WBMP
