@@ -137,18 +137,43 @@ class PublicApiSmokeTest {
     }
 
     @Test
-    fun nonNativeFormatIsUnsupportedFormat() {
-        // A GIF: kodec does not decode it yet (the pure-Kotlin engines arrive in a later plan).
+    fun kotlinEngineFormatsRouteThroughThePublicApi() {
+        // The T7 flip: GIF/BMP/ICO/WBMP route to the pure-Kotlin engines — the
+        // probe identifies them and the open serves real frames (the old
+        // UNSUPPORTED_FORMAT refusal is gone).
         val dataDir = requireNotNull(System.getProperty("kodec.test.data"))
         val gif = Files.readAllBytes(Path.of(dataDir, "capture-2026-11/inputs/flightAnim.gif"))
-        val source = Buffer().apply { write(gif, 0, gif.size) }
-        val thrown = assertFailsWith<ImageDecodingException> { ImageDecoder.probe(source) }
-        assertEquals(DecodeError.UNSUPPORTED_FORMAT, thrown.reason)
-        // A fresh source for the open: the probe consumed the first one.
-        val openThrown = assertFailsWith<ImageDecodingException> {
-            ImageDecoder.open(Buffer().apply { write(gif, 0, gif.size) }).close()
+        val info = ImageDecoder.probe(Buffer().apply { write(gif, 0, gif.size) })
+        assertEquals(ImageFormat.GIF, info.format)
+        assertEquals(320, info.size.width)
+        assertEquals(60, info.frameCount)
+        ImageDecoder.open(Buffer().apply { write(gif, 0, gif.size) }).use { session ->
+            assertEquals(60, session.info.frameCount)
+            val image = session.readFrame(0)
+            assertEquals(ImageSize(320, 240), image.size)
         }
-        assertEquals(DecodeError.UNSUPPORTED_FORMAT, openThrown.reason)
+        val wbmp = wbmpSynthesis(8, 2)
+        val wbmpInfo = ImageDecoder.probe(Buffer().apply { write(wbmp, 0, wbmp.size) })
+        assertEquals(ImageFormat.WBMP, wbmpInfo.format)
+    }
+
+    /** A minimal 1-bpp WBMP (type 0 header + `rows` row bytes, MSB first). */
+    private fun wbmpSynthesis(width: Int, height: Int): ByteArray {
+        val out = ArrayList<Byte>()
+        fun multibyte(v: Int) {
+            var value = v
+            do {
+                val group = value and 0x7F
+                value = value ushr 7
+                out.add((group or (if (value > 0) 0x80 else 0)).toByte())
+            } while (value > 0)
+        }
+        out.add(0); out.add(0)
+        multibyte(width)
+        multibyte(height)
+        val rowBytes = (width + 7) / 8
+        repeat(rowBytes * height) { out.add(0) }
+        return out.toByteArray()
     }
 
     @Test
@@ -450,23 +475,21 @@ class PublicApiSmokeTest {
     }
 
     @Test
-    fun nonNativeMagicSplitAcrossReadsIsUnsupportedFormat() {
+    fun kotlinEngineMagicSplitAcrossReadsStillRoutes() {
         // The sniff accumulates the longest format magic (12 bytes) before
-        // the verdict: a GIF/BMP/ICO whose magic arrives 1-2-3 bytes per read
-        // is UNSUPPORTED_FORMAT exactly like a whole-file read — never the
-        // native session's UNSUPPORTED_FEATURE.
-        val fixtures = listOf(
-            "capture-2026-11/inputs/flightAnim.gif",
-            "capture-2026-11/inputs/rgb24prof.bmp",
-            "capture-2026-11/inputs/color_wheel.ico",
+        // the route decision: a GIF/BMP/ICO whose magic arrives 1-2-3 bytes
+        // per read routes to the pure-Kotlin engines exactly like a
+        // whole-file read — chunking never changes the verdict.
+        val fixtures = mapOf(
+            "capture-2026-11/inputs/flightAnim.gif" to ImageFormat.GIF,
+            "capture-2026-11/inputs/rgb24prof.bmp" to ImageFormat.BMP,
+            "capture-2026-11/inputs/color_wheel.ico" to ImageFormat.ICO,
         )
-        for (relative in fixtures) {
+        for ((relative, format) in fixtures) {
             val bytes = fixtureBytes(relative)
             for (maxChunk in listOf(1, 2, 3, 100)) {
-                val thrown = assertFailsWith<ImageDecodingException> {
-                    ImageDecoder.probe(CountingSource(bytes, maxChunk))
-                }
-                assertEquals(DecodeError.UNSUPPORTED_FORMAT, thrown.reason, "$relative@$maxChunk")
+                val info = ImageDecoder.probe(CountingSource(bytes, maxChunk))
+                assertEquals(format, info.format, "$relative@$maxChunk")
             }
         }
     }
@@ -543,7 +566,9 @@ class PublicApiSmokeTest {
         val paddedInfo = ImageDecoder.probe(padded)
         assertEquals(ImageFormat.PNG, paddedInfo.format)
         assertEquals(16384, paddedInfo.size.width)
-        assertEquals(100, padded.consumed, "the probe must not read past the first chunk")
+        // The T7 route sniff consumes the 12-byte magic prefix before the native
+        // drive replays it, so the bound moves by exactly one sniff step.
+        assertEquals(112, padded.consumed, "the probe must not read past the first chunk (plus the route sniff)")
         // The 46-byte bare header: consumed bound + the warmed wall clock
         // (an armed canvas measured 1.1-1.4 s, the unarmed probe 0-3 ms).
         val source = CountingSource(header, maxChunk = 100)

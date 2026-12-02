@@ -79,10 +79,15 @@ internal class IcoEngine private constructor(
      * declares 256×256 over a 512×384 image), and the frames are produced at the DIB's
      * geometry (`decodeEntry` builds every `Frame` from the embedded engine's
      * width/height). The header is parsed through `openEmbeddedDib` itself — the same
-     * dispatch, validation and refusal logic the decode will run — and cached. When
-     * the DIB cannot be parsed (a truncated header) or is refused, the decode fails
-     * truthfully with nothing written, so the directory declaration is a safe
-     * fallback for the caller's sizing.
+     * dispatch, validation and refusal logic the decode will run — and cached per
+     * frame: the parse happens LAZILY, on the first `frameSize` call for that frame
+     * (never for every frame at once), and it READS the source forward (the body
+     * cache grows through the entry's DIB header — a read side-effect, bounded at
+     * 124 bytes, the V5 header maximum; the pixel payload is not pulled). When the
+     * DIB cannot be parsed (a truncated header) or is refused, the decode fails
+     * truthfully with nothing written — a failed entry settles with the zero-filled
+     * lift of the declared size — so the directory declaration is a safe fallback
+     * for the caller's sizing.
      */
     override fun frameSize(frame: Int): ImageSize {
         if (frame < 0 || frame >= entries.size) return ImageSize(width, height)
@@ -99,7 +104,7 @@ internal class IcoEngine private constructor(
         // inside the directory is refused `InvalidInput` by the decode — the
         // fallback here keeps `frameSize` exception-free (the wrapped path then
         // settles the identical refusal, the lift sized by the same `declared`).
-        if (entry.imageOffset < bodyStart) return declared
+        if (startsInsideDirectory(entry)) return declared
         // G2: the DIB HEADER is all frameSize needs (124 = the V5 maximum) — the
         // pixel payload is not pulled at plan time (the D6 read profile).
         ensureBodyThrough(entry.imageOffset + 124L) // EOF caps the cache
@@ -132,6 +137,14 @@ internal class IcoEngine private constructor(
      * caps it (deeper entries then settle `IncompleteInput`).
      */
     private val bodyStart = 6L + 16L * entries.size
+
+    /**
+     * The directory-level entry guard (the single source both callers apply):
+     * an entry window pointing INSIDE the directory is refused `InvalidInput`
+     * (B1: the offsets are the truth — but not the layout's).
+     */
+    private fun startsInsideDirectory(entry: Entry): Boolean = entry.imageOffset < bodyStart
+
     private var bodyCache = ByteArray(0)
     private var bodyFilled = 0L
 
@@ -214,7 +227,7 @@ internal class IcoEngine private constructor(
     private fun decodeEntry(index: Int): Triple<EngineStatus, Int, Int>? {
         pulledThrough = index // staged or verdicted by the end of this call
         val entry = entries[index]
-        if (entry.imageOffset < bodyStart) {
+        if (startsInsideDirectory(entry)) {
             entryVerdicts[index] = EngineStatus.InvalidInput
             entryDetails[index] =
                 "the entry imageOffset (${entry.imageOffset}) lies inside the directory (ends at $bodyStart)"

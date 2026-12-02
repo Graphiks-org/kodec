@@ -19,9 +19,7 @@ import org.graphiks.kodec.internal.jvm.KodecLibrary
  *
  * Same accounting discipline, hard-gated: 4168 cases, 0 failures, 347 skipped (342 BGRA
  * rows replayed for the OPEN verdict only — their decode is the Kotlin `toPixelFormat`
- * layer, spec §2; 5 capability ids not executed at all; every non-native-format row would
- * surface `UNSUPPORTED_FORMAT` from the public sniff — the corpus carries none today, so
- * the count is asserted at zero and the branch is kept for plan 5), 2645 golden
+ * layer, spec §2; 5 capability ids not executed at all), 2645 golden
  * comparisons (2131 rows against their own golden + 514 re-comparisons against the
  * aligned sibling's), 768 Complete decodes (580 replayed as themselves + 188 resolved
  * rows whose sibling decodes completely; every delivered row is byte-compared).
@@ -103,7 +101,6 @@ class CorpusPublicTest {
         val failures = mutableListOf<String>()
         var bgraSkipped = 0
         var capabilitySkipped = 0
-        var nonNativeAsserted = 0
         var comparedGoldens = 0
         var completeDecodes = 0
         var strideResolved = 0
@@ -127,19 +124,6 @@ class CorpusPublicTest {
                     println("SKIPPED ${case.id} (spec §2 non-goal: APNG / CMYK / colour conversion)")
                     capabilitySeen.merge(case.id, 1, Int::plus)
                     capabilitySkipped++
-                }
-                isNonNative(case.file) -> {
-                    // The public sniff routes these to UNSUPPORTED_FORMAT — that IS the
-                    // expected public verdict until the pure-Kotlin engines arrive.
-                    val bytes = Files.readAllBytes(Path.of(dataDir, case.file))
-                    val thrown = assertFails(case) { ImageDecoder.probe(bufferOf(bytes)) }
-                    if (thrown?.reason != DecodeError.UNSUPPORTED_FORMAT) {
-                        failures.add("FAIL ${case.id}: expected UNSUPPORTED_FORMAT for a non-native format, got $thrown")
-                    }
-                    println("SKIPPED ${case.id} (not yet decodable: pure-Kotlin engines arrive in plan 5 — public UNSUPPORTED_FORMAT asserted)")
-                    nonNativeAsserted++
-                    openVerdictsAsserted++
-                    if (thrown != null) failedOpenProbes++
                 }
                 else -> {
                     var effective = case
@@ -169,11 +153,10 @@ class CorpusPublicTest {
             failures.take(12).forEach { println("  $it") }
         }
         val elapsed = (System.currentTimeMillis() - startedAt) / 1000.0
-        val skipped = bgraSkipped + capabilitySkipped + nonNativeAsserted
+        val skipped = bgraSkipped + capabilitySkipped
         println(
             "public corpus: ${cases.size} cases, ${failures.size} failures, $skipped skipped " +
-                "(BGRA open-only: $bgraSkipped, capability not executed: $capabilitySkipped, " +
-                "non-native UNSUPPORTED_FORMAT asserted: $nonNativeAsserted) in ${elapsed}s; " +
+                "(BGRA open-only: $bgraSkipped, capability not executed: $capabilitySkipped) in ${elapsed}s; " +
                 "goldens compared byte-for-byte: $comparedGoldens (unique goldens: $ownGoldens; " +
                 "sibling re-comparisons: $siblingGoldens); " +
                 "Complete decodes (every row byte-compared): $completeDecodes; " +
@@ -186,8 +169,10 @@ class CorpusPublicTest {
         assertEquals(4168, cases.size, "case count drifted")
         assertEquals(342, bgraSkipped, "BGRA skip count drifted")
         assertEquals(5, capabilitySkipped, "capability skip count drifted")
-        assertEquals(0, nonNativeAsserted, "non-native count drifted (plan 5 must revisit this gate)")
-        assertEquals(347, bgraSkipped + capabilitySkipped + nonNativeAsserted, "total skip count drifted")
+        // The non-native disposition is gone (the T7 flip): every format decodes
+        // through the public API — GIF/BMP/ICO/WBMP route to the pure-Kotlin
+        // engines, and the corpus carries no non-native row to disposition.
+        assertEquals(347, bgraSkipped + capabilitySkipped, "total skip count drifted")
         assertEquals(2645, comparedGoldens, "compared-golden count drifted")
         // 2131 rows against their own golden + 514 re-comparisons against the
         // aligned sibling's (the unaligned rows' own goldens are all-pad refusal
@@ -197,8 +182,8 @@ class CorpusPublicTest {
         // 580 rows replayed as themselves + 188 unaligned-stride rows whose
         // aligned sibling decodes completely (the public verdict for the class).
         assertEquals(768, completeDecodes, "Complete-decode count drifted")
-        // 3821 replayed rows + 342 BGRA rows (+ any non-native row): every case's
-        // open verdict goes through the public mapping exactly once.
+        // 3821 replayed rows + 342 BGRA rows: every case's open verdict goes
+        // through the public mapping exactly once.
         assertEquals(4163, openVerdictsAsserted, "open-verdict count drifted")
         assertEquals(1200, failedOpenProbes, "failed-open probe count drifted")
         val dashRows = cases.count { it.decode == "-" }
@@ -394,9 +379,6 @@ class CorpusPublicTest {
         }
         return null
     }
-
-    private fun isNonNative(file: String): Boolean =
-        listOf(".gif", ".bmp", ".ico", ".wbmp").any { file.lowercase().endsWith(it) }
 
     private fun bufferOf(bytes: ByteArray): Buffer = Buffer().apply { write(bytes, 0, bytes.size) }
 

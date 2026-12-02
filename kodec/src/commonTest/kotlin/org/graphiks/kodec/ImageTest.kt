@@ -61,11 +61,10 @@ class ImageTest {
 
     @Test
     fun imageFormatCapabilityTable() {
-        for (format in listOf(ImageFormat.PNG, ImageFormat.JPEG, ImageFormat.WEBP)) {
-            assertTrue(format.canDecode, "${format.name} must decode natively")
-        }
-        for (format in listOf(ImageFormat.GIF, ImageFormat.BMP, ImageFormat.ICO, ImageFormat.WBMP)) {
-            assertTrue(!format.canDecode, "${format.name} must not decode yet")
+        // Every format decodes: PNG/JPEG/WebP through the native engine, GIF/BMP/
+        // ICO/WBMP through the pure-Kotlin engines (the T7 flip).
+        for (format in ImageFormat.entries) {
+            assertTrue(format.canDecode, "${format.name} must decode")
         }
         for (format in ImageFormat.entries) {
             assertTrue(!format.canEncode, "${format.name} must not encode yet")
