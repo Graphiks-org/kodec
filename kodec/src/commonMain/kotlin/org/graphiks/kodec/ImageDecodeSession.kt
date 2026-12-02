@@ -43,15 +43,18 @@ public class ImageDecodeSession internal constructor(
 
     /**
      * The pixel size the options produce for [frame] — the size the read
-     * buffer must have, and the size of [readFrame]'s image.
+     * buffer must have, in ENCODED space: resolved before the EXIF
+     * transform, so under [OrientationPolicy.HONOR] with a swapped
+     * orientation (5-8) [readFrame]'s image is the transform of this region
+     * and its dimensions come out swapped.
      *
      * With [DecodeOptions.outputSize] set this is the EXACT target (clamped
      * to the encoded size; [DecodeOptions.crop] shrinks it further): the
      * engine reaches it with its own native scale (JPEG N/8 fractions — the
-     * finest whose output contains the target; WebP static proportional
-     * exact) plus a centered output-space cut, so the reported size always
-     * equals the produced pixels. Without a target it is the encoded size
-     * (or the crop rect's size).
+     * one whose output most closely contains the target; WebP static
+     * proportional exact) plus a centered output-space cut, so the reported
+     * size always equals the produced pixels. Without a target it is the
+     * encoded size (or the crop rect's size).
      */
     public fun outputSize(frame: Int = 0): ImageSize {
         checkOpen()
@@ -106,6 +109,7 @@ public class ImageDecodeSession internal constructor(
     public fun readFrame(frame: Int = 0): Image {
         checkOpen()
         requireFrame(frame)
+        driver.restart(frame)
         val out = driver.outputSize(frame)
         val alpha = options.alphaMode ?: info.alphaMode
         val buffer = ImageBuffer(out, options.pixelFormat, alpha, info.colorProfile)
@@ -154,6 +158,9 @@ public class ImageDecodeSession internal constructor(
 
         /** Reads the next rows of [frame] into [buffer]; never mutates the input. */
         fun readRows(buffer: ImageBuffer, frame: Int): DriverOutcome
+
+        /** Drops any partial delivery of [frame] so the next read rewrites it from row 0. */
+        fun restart(frame: Int)
 
         /** Releases the native decoder. Called exactly once. */
         fun close()

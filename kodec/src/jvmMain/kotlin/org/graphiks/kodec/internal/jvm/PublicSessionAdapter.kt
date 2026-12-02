@@ -37,6 +37,24 @@ import org.graphiks.kodec.PixelFormat
  * signals EOF: signalling it would arm the pixel canvas, which a
  * headers-only call must not do.
  */
+/**
+ * Moves exactly [count] bytes from [scratch] into [chunk] and returns how
+ * many moved (less only when the scratch drained early). kotlinx-io moves
+ * AT MOST ONE SEGMENT (8 192 bytes) per `readAtMostTo` call and silently
+ * returns — the caller MUST loop on the return value; pushing the requested
+ * count instead of the moved one pushes stale bytes and strands the rest of
+ * the stream in the scratch (T4 review B1).
+ */
+private fun drainScratch(scratch: Buffer, chunk: ByteArray, count: Int): Int {
+    var moved = 0
+    while (moved < count) {
+        val n = scratch.readAtMostTo(chunk, moved, count) // startIndex=moved, endIndex=count
+        if (n <= 0L) break
+        moved += n.toInt()
+    }
+    return moved
+}
+
 internal object PublicSessionAdapter {
 
     private const val CHUNK = 64 * 1024
@@ -164,8 +182,7 @@ internal object PublicSessionAdapter {
                     break
                 }
             }
-            val count = minOf(scratch.size, CHUNK.toLong()).toInt()
-            scratch.readAtMostTo(chunk, 0, count)
+            val count = drainScratch(scratch, chunk, minOf(scratch.size, CHUNK.toLong()).toInt())
             if (!sniffed) {
                 // The accumulated prefix — or the whole short stream —
                 // identifies the format. A native or unrecognized stream goes
@@ -341,6 +358,10 @@ internal class JvmDecodeDriver internal constructor(
     /** Complete rows the engine decoded for the configured frame (the truth `Incomplete` reports). */
     private var decodedRows = 0
 
+    /** The frame of the last settled verdict and its decoded-row truth (M2's replay memory). */
+    private var settledFrame = -1
+    private var settledRows = 0
+
     /** Whether `session.eof()` was signalled on the read path. */
     private var eofSignaled = false
 
@@ -357,12 +378,20 @@ internal class JvmDecodeDriver internal constructor(
         val total = buffer.size.height
         while (true) {
             val before = delivered
-            val read = session.read(
-                buffer.pixels,
-                offset = before * buffer.rowStride,
-                stride = buffer.rowStride,
-                maxRows = total - before,
-            )
+            // B2: once the region is drained, the frame may still be
+            // completing below the cut — the native answers KDC_NEED_INPUT
+            // (and, at the end, the verdict) while writing nothing. NEVER
+            // call the wrapper with maxRows = 0; poll with a one-row scratch.
+            val read = if (before < total) {
+                session.read(
+                    buffer.pixels,
+                    offset = before * buffer.rowStride,
+                    stride = buffer.rowStride,
+                    maxRows = total - before,
+                )
+            } else {
+                pollVerdict(buffer)
+            }
             when (read.status) {
                 Status.NeedInput -> {
                     // The engine consumed everything buffered: push the next
@@ -374,12 +403,16 @@ internal class JvmDecodeDriver internal constructor(
                     if (feed()) continue
                     if (!eofSignaled) {
                         eofSignaled = true
-                        val pre = session.read(
-                            buffer.pixels,
-                            offset = before * buffer.rowStride,
-                            stride = buffer.rowStride,
-                            maxRows = total - before,
-                        )
+                        val pre = if (before < total) {
+                            session.read(
+                                buffer.pixels,
+                                offset = before * buffer.rowStride,
+                                stride = buffer.rowStride,
+                                maxRows = total - before,
+                            )
+                        } else {
+                            pollVerdict(buffer)
+                        }
                         when (pre.status) {
                             Status.Success -> {
                                 val n = pre.value ?: 0
@@ -391,6 +424,7 @@ internal class JvmDecodeDriver internal constructor(
                             }
                             Status.Rows -> {
                                 val n = pre.value ?: 0
+                                if (n == 0) { session.eof(); continue } // nothing staged
                                 delivered += n
                                 decodedRows += n
                                 swapRange(buffer, before, delivered)
@@ -400,7 +434,7 @@ internal class JvmDecodeDriver internal constructor(
                                 // The whole-input regime settles on this very
                                 // read (the input and the EOF were already in
                                 // at open): handle it like any settled verdict.
-                                return settled(buffer, before, total, pre.status, pre.value ?: 0)
+                                return settled(frame, buffer, before, total, pre.status, pre.value ?: 0)
                             else -> session.eof()
                         }
                         continue
@@ -411,6 +445,7 @@ internal class JvmDecodeDriver internal constructor(
                 }
                 Status.Rows -> {
                     val n = read.value ?: 0
+                    if (n == 0) continue // a poll or a capped call: nothing written
                     delivered += n
                     decodedRows += n
                     swapRange(buffer, before, delivered)
@@ -427,7 +462,7 @@ internal class JvmDecodeDriver internal constructor(
                     return ImageDecodeSession.DriverOutcome.Complete
                 }
                 Status.IncompleteInput, Status.ErrorInInput, Status.InvalidInput ->
-                    return settled(buffer, before, total, read.status, read.value ?: 0)
+                    return settled(frame, buffer, before, total, read.status, read.value ?: 0)
                 Status.Unsupported -> throw ImageDecodingException(
                     DecodeError.UNSUPPORTED_FEATURE,
                     "the image uses a feature kodec does not support (for example CMYK)",
@@ -475,6 +510,7 @@ internal class JvmDecodeDriver internal constructor(
      * keeping the caller's untouched tail intact.
      */
     private fun settled(
+        frame: Int,
         buffer: ImageBuffer,
         before: Int,
         total: Int,
@@ -483,7 +519,14 @@ internal class JvmDecodeDriver internal constructor(
     ): ImageDecodeSession.DriverOutcome {
         val truncated = status == Status.IncompleteInput
         if (streaming || truncated) swapRange(buffer, before, total) else swapRange(buffer, before, before + rows)
-        val decoded = if (streaming) decodedRows else maxOf(decodedRows, rows)
+        var decoded = if (streaming) decodedRows else maxOf(decodedRows, rows)
+        // M2: the re-armed read of an already-settled truncated frame gets
+        // the repeated terminal verdict with *rows = 0 — the counter never
+        // advances. The re-read replays the SAME rows, so the report keeps
+        // the frame's settled truth.
+        if (streaming && decoded == 0 && frame == settledFrame && settledRows > 0) decoded = settledRows
+        settledFrame = frame
+        settledRows = decoded
         delivered = 0
         decodedRows = 0
         configuredFrame = null
@@ -492,6 +535,26 @@ internal class JvmDecodeDriver internal constructor(
             decoded.coerceIn(0, total),
             if (truncated) DecodeError.TRUNCATED else DecodeError.CORRUPT,
         )
+    }
+
+    /**
+     * B2: the verdict poll of a drained region — `kdc_read` writes nothing
+     * (its `take` is 0) and answers KDC_NEED_INPUT while the frame below
+     * the cut decodes, then the terminal verdict.
+     */
+    private fun pollVerdict(buffer: ImageBuffer): Statused<Int> =
+        session.read(ByteArray(buffer.rowStride), stride = buffer.rowStride, maxRows = 1)
+
+    override fun restart(frame: Int) {
+        // M1: a fresh read sequence over a frame whose delivery already
+        // started must rewrite from row 0 — re-arm (the native re-delivers
+        // after a configure) and drop the partial cursor. The settled-truth
+        // memory (M2) survives: it belongs to this frame's verdict.
+        if (configuredFrame == frame) {
+            configuredFrame = null
+            delivered = 0
+            decodedRows = 0
+        }
     }
 
     override fun close() {
@@ -512,8 +575,7 @@ internal class JvmDecodeDriver internal constructor(
             eofReached = true
             return false
         }
-        val count = read.toInt()
-        scratch.readAtMostTo(chunk, 0, count)
+        val count = drainScratch(scratch, chunk, read.toInt())
         val pushed = session.push(chunk, 0, count)
         if (pushed == Status.OutOfMemory) {
             throw ImageDecodingException(
@@ -580,9 +642,18 @@ internal class JvmDecodeDriver internal constructor(
         val target = options.outputSize
         val userCrop = options.crop
         val premultiplied = if (options.alphaMode == AlphaMode.PREMULTIPLIED) 1 else 0
+        if (target != null) {
+            // M3: a degenerate target would silently decode the whole image.
+            require(target.width > 0 && target.height > 0) {
+                "the target size must be positive: ${target.width}x${target.height}"
+            }
+        }
         if (target == null) {
             val crop = userCrop
             if (crop != null) {
+                require(crop.width > 0 && crop.height > 0) {
+                    "the crop must not be empty: ${crop.width}x${crop.height}"
+                }
                 require(crop.left >= 0 && crop.top >= 0 && crop.right <= encoded.width && crop.bottom <= encoded.height) {
                     "the crop ${crop.width}x${crop.height} at (${crop.left},${crop.top}) " +
                         "exceeds the encoded image ${encoded.width}x${encoded.height}"
@@ -604,6 +675,9 @@ internal class JvmDecodeDriver internal constructor(
         val tw = target.width.coerceAtMost(encoded.width)
         val th = target.height.coerceAtMost(encoded.height)
         if (userCrop != null) {
+            require(userCrop.width > 0 && userCrop.height > 0) {
+                "the crop must not be empty: ${userCrop.width}x${userCrop.height}"
+            }
             require(userCrop.left >= 0 && userCrop.top >= 0 && userCrop.right <= tw && userCrop.bottom <= th) {
                 "the crop ${userCrop.width}x${userCrop.height} at (${userCrop.left},${userCrop.top}) " +
                     "exceeds the target ${tw}x${th}"
@@ -700,6 +774,10 @@ internal class JvmDecodeDriver internal constructor(
 
     private fun configureFor(frame: Int) {
         if (configuredFrame == frame) return
+        if (settledFrame != frame) {
+            settledFrame = -1
+            settledRows = 0
+        }
         val status = session.configure(geometry(frame))
         if (status == Status.Success) {
             configuredFrame = frame

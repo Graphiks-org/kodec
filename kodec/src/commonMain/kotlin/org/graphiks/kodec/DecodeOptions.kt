@@ -77,15 +77,21 @@ public class DecodeOptions public constructor(
      *    finest scale is delivered and cropped, never refused. A target
      *    equal to the encoded size requests no scaling at all.
      *  - WebP (static images) scales exactly when the target keeps the
-     *    encoded aspect ratio; any other target is cut out of the unscaled
-     *    output. Animated WebP never scales.
+     *    encoded aspect ratio; any other target is cut out of the UNSCALED
+     *    output — a 1:1 crop at native resolution, the image cropped rather
+     *    than resized. Animated WebP never scales.
      *  - PNG has no engine scale: the target is cut out of the unscaled
-     *    output.
+     *    output (the same 1:1 crop).
      *  - A format that refuses scaling (lossless JPEG, PNG, animated WebP)
      *    throws [ImageDecodingException] with [DecodeError.UNSUPPORTED_FEATURE]
      *    when the request needs a scale; a full-size target still decodes.
      *
-     * [crop] applies within the produced target.
+     * The target and the crop are resolved in ENCODED space, before the
+     * EXIF transform: under [OrientationPolicy.HONOR] with a swapped
+     * orientation (5-8) the final image is the transform of that region and
+     * its dimensions come out swapped.
+     *
+     * [crop] applies within the produced target and must be non-empty.
      */
     public val outputSize: ImageSize? = null,
 

@@ -201,6 +201,29 @@ class PublicApiConventionsTest {
     }
 
     @Test
+    fun webpAspectMismatchIsAnUnscaledOneToOneCrop() {
+        // M5 pip (native-faithful ruling): an aspect-mismatching WebP target
+        // is a 1:1 crop of the encoded pixels at native resolution — the
+        // image is cropped, not resized. Compared against a manual crop of
+        // the PUBLIC full decode (no engine oracle: the semantics themselves).
+        val bytes = fixtureBytes("images/webp.lossy.webp")
+        val full = ImageDecoder.decode(bufferOf(bytes))
+        assertEquals(ImageSize(6, 2), full.size)
+        val image = ImageDecoder.decode(bufferOf(bytes), DecodeOptions(outputSize = ImageSize(3, 2)))
+        assertEquals(ImageSize(3, 2), image.size)
+        val x = (6 - 3) / 2
+        for (row in 0 until 2) {
+            for (col in 0 until 3) {
+                for (channel in 0 until 4) {
+                    val from = (row * 6 + col + x) * 4 + channel
+                    val to = (row * 3 + col) * 4 + channel
+                    assertEquals(full.pixels[from], image.pixels[to], "pixel ($col,$row) channel $channel is the native-resolution source pixel")
+                }
+            }
+        }
+    }
+
+    @Test
     fun userCropSelectsWithinTheExactTarget() {
         // 17×33 → target 8×8, crop {2,2,4,4} OF the target: the final image
         // is 4×4 — the combined rect in the 9×17 scaled output.
@@ -219,9 +242,12 @@ class PublicApiConventionsTest {
             ImageDecoder.decode(bufferOf(bytes), DecodeOptions(outputSize = ImageSize(10, 10)))
         }
         assertEquals(DecodeError.UNSUPPORTED_FEATURE, thrown.reason)
-        // A full-size target requests no scaling: the lossless decode works.
+        // A full-size target requests no scaling: the lossless decode works
+        // and is byte-identical to the default decode.
         val identity = ImageDecoder.decode(bufferOf(bytes), DecodeOptions(outputSize = ImageSize(20, 20)))
         assertEquals(ImageSize(20, 20), identity.size)
+        val plain = ImageDecoder.decode(bufferOf(bytes))
+        assertContentEquals(plain.pixels, identity.pixels, "the identity target is a true identity")
     }
 
     // ── Step 2: partial renders + HONOR ─────────────────────────────────────
@@ -294,6 +320,30 @@ class PublicApiConventionsTest {
         }
     }
 
+    @Test
+    fun honorTargetInteractionMatchesTheKDoc() {
+        // M4: the target and the crop resolve in ENCODED space, before the
+        // EXIF transform — under HONOR the image is the transform of that
+        // region (dims swapped for orientation 6).
+        val bytes = fixtureBytes("jpeg-task6/exif-be.jpg")
+        val options = DecodeOptions(
+            outputSize = ImageSize(4, 2),
+            orientation = OrientationPolicy.HONOR,
+        )
+        val session = ImageDecoder.open(bufferOf(bytes), options)
+        try {
+            assertEquals(ImageSize(4, 2), session.outputSize(0), "outputSize(frame) is encoded-space")
+            val image = session.readFrame(0)
+            assertEquals(ImageSize(2, 4), image.size, "HONOR swaps the region's dims (orient 6)")
+            val raw = ImageDecoder.decode(bufferOf(bytes), DecodeOptions(outputSize = ImageSize(4, 2)))
+            val manual = raw.oriented(raw.orientation)
+            assertEquals(ImageSize(2, 4), manual.size)
+            assertContentEquals(manual.pixels, image.pixels, "HONOR(target) == RAW(target).oriented()")
+        } finally {
+            session.close()
+        }
+    }
+
     // ── Step 3: frames ──────────────────────────────────────────────────────
 
     @Test
@@ -330,25 +380,54 @@ class PublicApiConventionsTest {
     }
 
     @Test
-    fun framesReadInAnyOrderByteIdentically() {
-        val bytes = fixtureBytes("images/webp.animated.webp")
+    fun framesReadInAnyOrderMatchTheSkiaGoldens() {
+        // M6 rework: the old fixture's two frames were pixel-identical (a
+        // stale canvas passed). `required.webp` carries SEVEN distinct
+        // frames — sub-rect fragments with disposal and requiredFrame
+        // chains — and the Skia capture holds per-frame RGBA goldens
+        // (capture-2026-11/pixels/webp-required-N.rgba). Every read order
+        // on ONE session must reproduce the golden of the frame asked for.
+        val bytes = fixtureBytes("capture-2026-11/inputs/required.webp")
+        val pixelsDir = Path.of(requireNotNull(System.getProperty("kodec.test.data")), "capture-2026-11", "pixels")
         val session = ImageDecoder.open(bufferOf(bytes))
         try {
-            val frame0 = session.readFrame(0)
-            val frame1 = session.readFrame(1)
-            // Any order, twice — the single canvas serves every rewrite.
-            assertContentEquals(frame0.pixels, session.readFrame(0).pixels, "frame 0 again")
-            assertContentEquals(frame1.pixels, session.readFrame(1).pixels, "frame 1 again")
-            // The internal session for the SAME configure is the oracle.
-            for (index in 0 until 2) {
-                val oracle = internalDecode(bytes, Output(index, 0, 0, 0, 0, 0, 6, 2))
-                val image = session.readFrame(index)
-                assertContentEquals(oracle.pixels, image.pixels, "frame $index vs internal")
+            // The frame table: index, duration, disposal, blend, bounds,
+            // requiredFrame — the capture's frame list, independently.
+            val expectedFrames = listOf<Triple<kotlin.time.Duration, IntRect, Int?>>(
+                Triple(100.milliseconds, IntRect(0, 0, 100, 100), null),
+                Triple(100.milliseconds, IntRect(0, 0, 75, 75), 0),
+                Triple(100.milliseconds, IntRect(0, 0, 50, 50), 0),
+                Triple(100.milliseconds, IntRect(0, 0, 60, 60), 0),
+                Triple(100.milliseconds, IntRect(0, 0, 100, 100), null),
+                Triple(100.milliseconds, IntRect(0, 0, 50, 50), 4),
+                Triple(100.milliseconds, IntRect(0, 0, 75, 75), 4),
+            )
+            assertEquals(7, session.frames.size)
+            assertEquals(0, session.repetitionCount, "the capture's loop count")
+            for ((index, frame) in session.frames.withIndex()) {
+                val (duration, bounds, required) = expectedFrames[index]
+                assertEquals(duration, frame.duration, "frame $index duration")
+                assertEquals(bounds, frame.bounds, "frame $index bounds")
+                assertEquals(required, frame.requiredFrame, "frame $index requiredFrame")
             }
-            assertContentEquals(frame0.pixels, internalDecode(bytes, Output(0, 0, 0, 0, 0, 0, 6, 2)).pixels, "frame 0 reference")
-            // The fixture's two frames carry the same pixels — the parity
-            // oracle above is what distinguishes a stale canvas from a
-            // correct rewrite (both frames match their own configure).
+            // Forward, reverse, and scattered orders on the same session.
+            val orders = listOf(
+                listOf(0, 1, 2, 3, 4, 5, 6),
+                listOf(6, 5, 4, 3, 2, 1, 0),
+                listOf(3, 0, 6, 1, 4, 1),
+            )
+            for (order in orders) {
+                for (index in order) {
+                    val image = session.readFrame(index)
+                    val golden = Files.readAllBytes(pixelsDir.resolve("webp-required-$index.rgba"))
+                    // The goldens are the frame COMPOSITED on the 100×100
+                    // canvas (that is what a read delivers); the bounds metas
+                    // above carry the fragment rects.
+                    assertEquals(100, image.size.width, "frame $index width")
+                    assertEquals(100, image.size.height, "frame $index height")
+                    assertContentEquals(golden, image.pixels, "frame $index in order $order must equal the Skia golden")
+                }
+            }
         } finally {
             session.close()
         }
