@@ -33,23 +33,6 @@ import org.graphiks.kodec.internal.engines.WbmpEngine
 import org.graphiks.kodec.internal.engines.maybeResampled
 
 /**
- * The JVM bridge between the public decode pipeline and the internal
- * `KodecSession`.
- *
- * **Chunking**: 64 KiB chunks read from the caller's [RawSource] through a
- * scratch [kotlinx.io.Buffer] into one reusable array, then pushed with
- * offsets. The source is NEVER closed; its I/O errors propagate unwrapped.
- *
- * **D6 open phases**: chunks are pushed and `kdc_info` polled after every
- * push. JPEG settles at SOS and PNG at the first IDAT — both before end of
- * stream, where [open] STOPS: the session stays un-EOF'd and the remaining
- * stream is pushed lazily by the reads (row streaming per D6). WebP settles
- * only at EOF (everything pushed, then eof) — its reads are whole-input.
- * probe() stops at the first READY info like a JPEG/PNG open, and never
- * signals EOF: signalling it would arm the pixel canvas, which a
- * headers-only call must not do.
- */
-/**
  * Moves exactly [count] bytes from [scratch] into [chunk] and returns how
  * many moved (less only when the scratch drained early). kotlinx-io moves
  * AT MOST ONE SEGMENT (8 192 bytes) per `readAtMostTo` call and silently
@@ -67,6 +50,25 @@ private fun drainScratch(scratch: Buffer, chunk: ByteArray, count: Int): Int {
     return moved
 }
 
+/**
+ * The JVM bridge between the public decode pipeline and the internal
+ * `KodecSession` — or, since the T7 flip, the pure-Kotlin engines: the magic
+ * sniff routes GIF/BMP/ICO/WBMP to the engine path (whole-input) and every
+ * other stream to the native session below.
+ *
+ * **Chunking**: 64 KiB chunks read from the caller's [RawSource] through a
+ * scratch [kotlinx.io.Buffer] into one reusable array, then pushed with
+ * offsets. The source is NEVER closed; its I/O errors propagate unwrapped.
+ *
+ * **D6 open phases**: chunks are pushed and `kdc_info` polled after every
+ * push. JPEG settles at SOS and PNG at the first IDAT — both before end of
+ * stream, where [open] STOPS: the session stays un-EOF'd and the remaining
+ * stream is pushed lazily by the reads (row streaming per D6). WebP settles
+ * only at EOF (everything pushed, then eof) — its reads are whole-input.
+ * probe() stops at the first READY info like a JPEG/PNG open, and never
+ * signals EOF: signalling it would arm the pixel canvas, which a
+ * headers-only call must not do.
+ */
 internal object PublicSessionAdapter {
 
     private const val CHUNK = 64 * 1024
@@ -77,6 +79,12 @@ internal object PublicSessionAdapter {
      */
     private const val SNIFF_BYTES = 12
 
+    /** The in-memory open budget for a routed image (the engine route reads whole). */
+    private const val MAX_ENGINE_OPEN_BYTES = 1L shl 30
+
+    /** The decoded-canvas budget at open, mirroring GIF/ICO's 256 MiB plane guard. */
+    private const val MAX_ENGINE_PLANE_BYTES = 256L * 1024 * 1024
+
     /** The header state after the chunk loop, including the driver's continuation state. */
     private class Headers(
         val ready: Boolean,
@@ -85,15 +93,14 @@ internal object PublicSessionAdapter {
         val eofReached: Boolean,
         val chunk: ByteArray,
         val scratch: Buffer,
-        val sniffed: Boolean,
     )
 
     internal fun probe(source: RawSource): ImageInfo {
         val head = Buffer()
         val engine = engineRoute(source, head)
         if (engine != null) {
-            val (format, bytes) = engine
-            when (val opened = openEngine(format, bytes)) {
+            val (format, engineSource) = engine
+            when (val opened = openEngine(format, engineSource)) {
                 is EngineOpen.Ready -> opened.engine.use { it ->
                     return ImageInfo(
                         format = format,
@@ -124,8 +131,8 @@ internal object PublicSessionAdapter {
         val head = Buffer()
         val engine = engineRoute(source, head)
         if (engine != null) {
-            val (format, bytes) = engine
-            return openEngineSession(format, bytes, options)
+            val (format, engineSource) = engine
+            return openEngineSession(format, engineSource, options)
         }
         val session = KodecSession.open()
         var driver: JvmDecodeDriver? = null
@@ -168,7 +175,7 @@ internal object PublicSessionAdapter {
             driver = JvmDecodeDriver(
                 session, source, options, streaming,
                 info.format, info.size, native.frameCount > 1,
-                headers.chunk, headers.scratch, headers.sniffed, headers.eofReached,
+                headers.chunk, headers.scratch, headers.eofReached,
             )
             return ImageDecodeSession(info, frames, native.repetition, options, driver)
         } finally {
@@ -192,11 +199,9 @@ internal object PublicSessionAdapter {
      */
     private fun driveToHeaders(session: KodecSession, source: RawSource, head: Buffer): Headers {
         val chunk = ByteArray(CHUNK)
-        val scratch = head
         // The head already carries the sniff prefix (consumed before the route
-        // decision); the magic rejection below is the native path's own guard for
-        // anything that reaches it unrecognized.
-        var sniffed = true
+        // decision); the native drive pushes it first and continues from the source.
+        val scratch = head
         var eof = false
         var verdict = Status.NeedInput
         var native: KdcInfo? = null
@@ -206,14 +211,6 @@ internal object PublicSessionAdapter {
             // or end of stream, so the format verdict never depends on how
             // the source chunks: a stream that hands out 1 byte per read is
             // identified exactly like a whole-file one.
-            if (!sniffed && scratch.size < SNIFF_BYTES) {
-                if (source.readAtMostTo(scratch, CHUNK.toLong()) <= 0L) {
-                    eof = true
-                    if (scratch.size == 0L) break // the stream ended empty
-                } else {
-                    continue // keep accumulating; nothing moves before the verdict
-                }
-            }
             if (scratch.size == 0L) {
                 // Refill for the next push.
                 if (source.readAtMostTo(scratch, CHUNK.toLong()) <= 0L) {
@@ -252,7 +249,6 @@ internal object PublicSessionAdapter {
             eofReached = eof,
             chunk = chunk,
             scratch = scratch,
-            sniffed = sniffed,
         )
     }
 
@@ -265,7 +261,7 @@ internal object PublicSessionAdapter {
      * for the native formats, leaving the sniffed prefix in [head] for the
      * native drive to replay.
      */
-    private fun engineRoute(source: RawSource, head: Buffer): Pair<ImageFormat, ByteArray>? {
+    private fun engineRoute(source: RawSource, head: Buffer): Pair<ImageFormat, Buffer>? {
         while (head.size < SNIFF_BYTES) {
             if (source.readAtMostTo(head, SNIFF_BYTES - head.size) <= 0L) break
         }
@@ -278,27 +274,28 @@ internal object PublicSessionAdapter {
             prefix.size >= 2 && prefix[0] == 0.toByte() && prefix[1] == 0.toByte() -> ImageFormat.WBMP
             else -> return null
         }
-        // The whole stream, into one array.
+        // The whole stream, into the head buffer (n9: bounded BEFORE the copy the
+        // engines make of it — never a raw OOM from a lying container).
         while (true) {
-            if (head.size - SNIFF_BYTES > Int.MAX_VALUE.toLong() - 64L) {
+            if (head.size > MAX_ENGINE_OPEN_BYTES) {
                 throw ImageDecodingException(DecodeError.LIMIT_EXCEEDED, "the image exceeds the in-memory open budget", null)
             }
             if (source.readAtMostTo(head, CHUNK.toLong()) <= 0L) break
         }
-        return format to head.readByteArray()
+        if (head.size > MAX_ENGINE_OPEN_BYTES) {
+            throw ImageDecodingException(DecodeError.LIMIT_EXCEEDED, "the image exceeds the in-memory open budget", null)
+        }
+        return format to head
     }
 
     /** Opens the pure-Kotlin engine for [bytes], mapping a refusal truthfully. */
-    private fun openEngine(format: ImageFormat, bytes: ByteArray): EngineOpen = when (format) {
-        ImageFormat.GIF -> GifEngine.open(bytes.asSource(), Buffer())
-        ImageFormat.BMP -> BmpEngine.open(bytes.asSource(), Buffer())
-        ImageFormat.ICO -> IcoEngine.open(bytes.asSource(), Buffer())
-        ImageFormat.WBMP -> WbmpEngine.open(bytes.asSource(), Buffer())
+    private fun openEngine(format: ImageFormat, source: RawSource): EngineOpen = when (format) {
+        ImageFormat.GIF -> GifEngine.open(source, Buffer())
+        ImageFormat.BMP -> BmpEngine.open(source, Buffer())
+        ImageFormat.ICO -> IcoEngine.open(source, Buffer())
+        ImageFormat.WBMP -> WbmpEngine.open(source, Buffer())
         else -> throw IllegalStateException("the engine route matched an unknown format: $format")
     }
-
-    /** The whole open budget of the image, as one buffered source. */
-    private fun ByteArray.asSource(): Buffer = Buffer().apply { write(this@asSource, 0, this@asSource.size) }
 
     /** The engine refusal of an open, as a named public exception (the T3 mapping). */
     private fun engineOpenFailure(status: EngineStatus, detail: String): ImageDecodingException {
@@ -314,8 +311,8 @@ internal object PublicSessionAdapter {
     }
 
     /** The pure-Kotlin engine session: info/frames from the engine, the driver over the resampled view. */
-    private fun openEngineSession(format: ImageFormat, bytes: ByteArray, options: DecodeOptions): ImageDecodeSession {
-        val opened = openEngine(format, bytes)
+    private fun openEngineSession(format: ImageFormat, source: RawSource, options: DecodeOptions): ImageDecodeSession {
+        val opened = openEngine(format, source)
         val engine = when (opened) {
             is EngineOpen.Ready -> opened.engine
             is EngineOpen.Refused -> throw engineOpenFailure(opened.status, opened.detail)
@@ -327,6 +324,18 @@ internal object PublicSessionAdapter {
                     DecodeError.LIMIT_EXCEEDED,
                     "the encoded size ${engine.width}x${engine.height} exceeds the configured limits " +
                         "${options.limits.maxWidth}x${options.limits.maxHeight}",
+                    null,
+                )
+            }
+            // The open-time canvas budget, uniform across the engines (m6: BMP/WBMP
+            // had only the per-axis 65 536 envelope — a huge declared canvas opened
+            // and died at the caller's allocation; GIF/ICO refuse at open).
+            val planeBytes = engine.width.toLong() * engine.height * 4L
+            if (planeBytes > MAX_ENGINE_PLANE_BYTES) {
+                throw ImageDecodingException(
+                    DecodeError.LIMIT_EXCEEDED,
+                    "the decoded canvas ${engine.width}x${engine.height} exceeds the open budget " +
+                        "(MAX_ENGINE_PLANE_BYTES = ${MAX_ENGINE_PLANE_BYTES / (1L shl 20)} MiB)",
                     null,
                 )
             }
@@ -342,7 +351,7 @@ internal object PublicSessionAdapter {
                 val size = engine.frameSize(index)
                 FrameInfo(
                     index = index,
-                    duration = kotlin.time.Duration.ZERO,
+                    duration = 0.milliseconds,
                     bounds = IntRect(0, 0, size.width, size.height),
                     disposal = Disposal.NONE,
                     blend = Blend.SOURCE,
@@ -464,7 +473,6 @@ internal class JvmDecodeDriver internal constructor(
     private val animated: Boolean,
     private var chunk: ByteArray,
     private var scratch: Buffer,
-    private var sniffed: Boolean,
     private var eofReached: Boolean,
 ) : ImageDecodeSession.SessionDriver {
 
@@ -859,7 +867,7 @@ internal class JvmDecodeDriver internal constructor(
      *    target, applied after the sizing cut.
      *  - JPEG: the N/8 fraction (jdiv_round_up formula, identical to
      *    `choose_scale`) whose output most closely contains the clamped
-     *    target — least scaled-excess, ties prefer the coarser scale; the
+     *    target — least scaled-excess, ties prefer the FINER scale (larger N decimates less); the
      *    target is cut out of the scaled output, centered (floor of half
      *    the excess per axis). A target smaller than the 1/8 output is
      *    still exact — the finest scale is delivered and cropped, never

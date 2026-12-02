@@ -283,8 +283,10 @@ internal class ResampledEngine internal constructor(
     override val width: Int = producedSize(0).width
     override val height: Int = producedSize(0).height
 
-    /**
-     * The produced size of [frame] (design §6.5 `outputSize(frame)`): the scale
+    /** The truncated settle delivers only its fully-derived rows (the prefix rule, B1). */
+    override val zeroFillsTailOnSettle: Boolean = false
+
+    /** The per-frame produced size (design §6.5 `outputSize(frame)`): the scale
      * selection and the cut run PER FRAME — the engines with per-frame geometries
      * (ICO's per-entry DIBs) produce at their own size, engines with one canvas
      * (GIF) produce at the canvas for every frame.

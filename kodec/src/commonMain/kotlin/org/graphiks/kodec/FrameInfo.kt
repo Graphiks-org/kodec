@@ -32,7 +32,13 @@ public class FrameInfo internal constructor(
     /** The position of the frame in the animation, starting at 0. */
     public val index: Int,
 
-    /** How long the frame is displayed, in [kotlin.time.Duration] units. */
+    /**
+     * How long the frame is displayed, in [kotlin.time.Duration] units.
+     *
+     * Engine-routed formats (GIF/BMP/ICO/WBMP) report `0` here today: the
+     * timing/disposal/blend axis is not on the engine SPI yet — a documented
+     * v0.1 gap (the README carries the same note).
+     */
     public val duration: kotlin.time.Duration,
 
     /** The frame's rectangle on the animation canvas, in encoded coordinates. */

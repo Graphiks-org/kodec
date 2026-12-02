@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed-point resampler for the pure-Kotlin formats: exact target sizes and regions under the public contract (the N/8 selection mirror, the separable integer box filter with one truncating rounding, premultiplied alpha-coverage averaging, scale → centered cut → user-crop composition)
 - Experimental raw YUV planes for JPEG (`readRawPlanes`, `@ExperimentalKodecApi`): the whole-image 8-bit Y/U/V planes with the codec's strides instead of RGBA rows, null for non-JPEG, the no-mixing rule enforced deterministically
 - Public capture-oracle replay for the Kotlin-engine routes: the frozen capture's GIF frames (byte/SHA goldens), BMP rows byte-exact, WBMP synthesized round trips, with the documented deltas and pending rulings labelled in place (PNG-in-ICO entries, GIF repetition Skia parity, one predecessor sha-only row)
+- Known limitation of the engine-routed formats: per-frame animation metadata (`FrameInfo.duration`/`disposal`/`blend`) is not exposed yet — `duration` is `0`, `disposal` is `NONE`, `blend` is `SOURCE`; the values are parsed engine-side and the axis is a small SPI addition queued after this plan
 
 ### Removed
 - The template's app starter

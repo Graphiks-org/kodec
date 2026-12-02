@@ -33,6 +33,23 @@ internal interface ImageEngine : AutoCloseable {
         get() = 1
 
     /**
+     * The animation repetition count (design §6.5): the ADDITIONAL plays after
+     * the first play-through, −1 for endless; 0 when the format carries no
+     * repetition concept (single-frame engines).
+     */
+    val repetitionCount: Int
+        get() = 0
+
+    /**
+     * Whether a settled failure lifts the whole frame into the caller's buffer
+     * (the decoded rows at their positions, the never-decoded ones zero-filled).
+     * Engines answering `false` write only their decoded/staged rows; the driver
+     * limits its post-delivery work (the BGRA swap) to the written rows.
+     */
+    val zeroFillsTailOnSettle: Boolean
+        get() = true
+
+    /**
      * The declared geometry of [frame] — the size its pixels are produced at
      * (design §6.5 `outputSize(frame)`). The SPI default: the engine's canvas
      * (the single-canvas engines, design §6.2); engines with per-frame

@@ -10,8 +10,7 @@ package org.graphiks.kodec
  * `@ExperimentalStdlibApi` (which is also not self-marked): every declaration
  * opts in individually, so a non-experimental wrapper may re-export an
  * experimental declaration without spreading the requirement. That is the
- * chosen convention; revisit at the T7 documentation pass if propagation is
- * wanted.
+ * chosen convention (revisited at the documentation pass — kept).
  */
 @RequiresOptIn(level = RequiresOptIn.Level.ERROR)
 @Retention(AnnotationRetention.BINARY)

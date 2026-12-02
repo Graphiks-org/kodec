@@ -27,14 +27,19 @@ public object ImageDecoder {
      * never closed by kodec; it is only consumed up to what the headers
      * required — on a 64 KiB chunking granularity, so a small stream may be
      * drained completely while a large one keeps the bytes past the headers
-     * readable.
+     * readable. The pure-Kotlin formats (GIF/BMP/ICO/WBMP) are the exception:
+     * their engines are whole-input (GIF's frame table and NETSCAPE loop are
+     * only known at the trailer), so a probe of those consumes the complete
+     * source — a disclosed deviation from the header-only profile, pending a
+     * routing ruling (BMP/ICO/WBMP could stream their headers lazily).
      */
     public fun probe(source: RawSource): ImageInfo = platformProbe(source)
 
     /**
      * Opens a decode session. Reads what the format demands (the headers and,
-     * for the whole-session reads, the complete stream). The [source] is
-     * never closed by kodec.
+     * for the whole-session reads, the complete stream; the pure-Kotlin
+     * formats GIF/BMP/ICO/WBMP are whole-input and read everything here).
+     * The [source] is never closed by kodec.
      */
     public fun open(source: RawSource, options: DecodeOptions = DecodeOptions()): ImageDecodeSession =
         platformOpen(source, options)

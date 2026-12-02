@@ -76,7 +76,7 @@ internal class GifEngine private constructor(
     override val height: Int,
     private val globalPalette: IntArray?,
     private val frames: List<FrameTable>,
-    internal val repetitionCount: Int,
+    override val repetitionCount: Int,
 ) : ImageEngine {
 
     /** One parsed image: geometry, palette, GCE facts and the LZW data extent. */

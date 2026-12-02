@@ -152,9 +152,13 @@ Encoding (`canEncode`) is `false` for every format. The routing is by
 magic sniff at [ImageDecoder.open]/[probe]; the pure-Kotlin formats
 consume the complete source at open (they are whole-input engines) and
 serve rows through the same `SessionDriver` surface the native session
-uses. GIF frame **timing metadata** is not exposed yet (`FrameInfo.duration`
-is `0` for engine-routed formats); animation repetition counts come from
-the NETSCAPE block (loop `N` → `N` additional plays, current-Skia parity).
+uses. GIF per-frame animation **metadata** is not exposed yet on engine-routed
+formats — `FrameInfo.duration` is `0`, `disposal` is `NONE`, `blend` is
+`SOURCE` (the engine parses the real values; the timing/disposal/blend axis
+is not on the engine SPI yet — a documented v0.1 gap, so an animation player
+built on kodec today plays every GIF at zero delay); animation repetition
+counts come from the NETSCAPE block (loop `N` → `N` additional plays,
+current-Skia parity).
 
 ## 📐 The resampler (pure-Kotlin formats, public contract)
 
@@ -185,7 +189,7 @@ fixed-point box resampler — the same public contract as the native path:
 
 `ImageDecodeSession.readRawPlanes(frame = 0): YuvPlanes?` — opt-in with
 `@OptIn(ExperimentalKodecApi::class)` — returns the JPEG's raw 8-bit Y/U/V
-planes INSTEAD of the RGBA rows, or `null` for non-JPEG images (PNG/WebP).
+planes INSTEAD of the RGBA rows, or `null` for every non-JPEG image.
 The planes cover the whole encoded image: `DecodeOptions.outputSize`, `crop`
 and `pixelFormat` do not apply. Each plane is `rows` lines of `stride` bytes;
 the meaningful bytes of a line are its width prefix (the `stride − width`

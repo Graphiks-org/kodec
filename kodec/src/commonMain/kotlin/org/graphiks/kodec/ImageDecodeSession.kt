@@ -163,9 +163,9 @@ public class ImageDecodeSession internal constructor(
      * same frame are allowed and re-decode byte-identically. An [outputSize]
      * call is not a read and keeps the frame eligible.
      *
-     * Returns `null` when the session is not a JPEG — PNG and WebP carry no
-     * raw YUV planes (GIF/BMP/ICO/WBMP do not open through this pipeline at
-     * all). A JPEG that has no raw planes — grayscale, CMYK, an exotic
+     * Returns `null` when the session is not a JPEG — no other format carries
+     * raw YUV planes (GIF/BMP/ICO/WBMP route to the pure-Kotlin engines and
+     * answer null here too). A JPEG that has no raw planes — grayscale, CMYK, an exotic
      * sampling, or possibly a lossless JPEG (the corpus fixture refuses; the
      * native check is not an explicit rule) — throws
      * [ImageDecodingException] with [DecodeError.UNSUPPORTED_FEATURE]; a

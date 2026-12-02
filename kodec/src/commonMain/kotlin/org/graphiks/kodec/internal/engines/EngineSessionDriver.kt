@@ -29,10 +29,17 @@ import org.graphiks.kodec.PixelFormat
  *
  * Partial frames (`IncompletePolicy.ACCEPT_PARTIAL`): a truncated or corrupt
  * frame settles `Partial(decodedRows, TRUNCATED/CORRUPT)` with the rows the
- * engine reports as decoded truth. Unlike the native path, the Kotlin engines
- * do NOT zero-fill the undelivered tail of the caller's buffer — only the rows
- * the engine actually derived are written (the tail keeps the caller's bytes),
- * except ICO's per-entry lift, which zero-fills its own remainder.
+ * engine reports as decoded truth. The tail bytes beyond the reported decoded
+ * rows are NOT part of the contract: engines that zero-fill their lift write
+ * them as transparent zeros; WBMP and the resampled wrapper leave the caller's
+ * bytes in place. The BGRA channel swap covers the written rows only.
+ *
+ * **Re-delivery** (design §6.2 « y compris en arrière ou deux fois », the
+ * native driver's M1/M2 semantics mirrored): every terminal outcome disarms the
+ * frame; the next `readRows` of that frame re-arms it (`engine.restart` — the
+ * engines re-deliver byte-identically and re-settle truthfully after a
+ * restart, T4-B5, so a failed frame's decoded count comes back without a
+ * separate memory). `restart(frame)` re-arms directly.
  */
 @OptIn(ExperimentalKodecApi::class)
 internal class EngineSessionDriver(
@@ -43,16 +50,26 @@ internal class EngineSessionDriver(
     private var delivered = 0
     private var configuredFrame = -1
 
-    override fun outputSize(frame: Int): ImageSize {
-        configuredFrame = frame
-        delivered = 0
-        return engine.frameSize(frame)
-    }
+    /** The current frame is re-armed and mid-delivery (B1: disarmed by every terminal). */
+    private var armed = false
+
+    override fun outputSize(frame: Int): ImageSize = engine.frameSize(frame)
 
     override fun readRows(buffer: ImageBuffer, frame: Int): ImageDecodeSession.DriverOutcome {
         if (frame != configuredFrame) {
             configuredFrame = frame
             delivered = 0
+            armed = false
+        }
+        if (!armed) {
+            // B1: a terminal verdict latched the engine (Done/IncompleteInput
+            // repeat with rows = 0 until restart) — re-arm so every read of the
+            // frame re-delivers byte-identically, and a failed frame re-settles
+            // with its truthful decoded count (the engines re-settle after a
+            // restart, T4-B5).
+            engine.restart(frame)
+            delivered = 0
+            armed = true
         }
         val total = buffer.size.height
         val stride = buffer.rowStride
@@ -75,14 +92,17 @@ internal class EngineSessionDriver(
                 EngineStatus.Done -> {
                     swapRange(buffer, before, before + written)
                     delivered += written
+                    armed = false // B1: the next read of this frame re-arms and re-delivers
                     return ImageDecodeSession.DriverOutcome.Complete
                 }
                 EngineStatus.IncompleteInput -> {
-                    swapRange(buffer, before, total)
+                    swapRange(buffer, before, swapBound(buffer, before, written))
+                    armed = false // the re-read re-settles with the truthful decoded count
                     return ImageDecodeSession.DriverOutcome.Partial(written.coerceIn(0, total), DecodeError.TRUNCATED)
                 }
                 EngineStatus.InvalidInput -> {
-                    swapRange(buffer, before, total)
+                    swapRange(buffer, before, swapBound(buffer, before, written))
+                    armed = false
                     return ImageDecodeSession.DriverOutcome.Partial(written.coerceIn(0, total), DecodeError.CORRUPT)
                 }
                 EngineStatus.Unsupported -> throw ImageDecodingException(
@@ -107,10 +127,11 @@ internal class EngineSessionDriver(
     }
 
     override fun restart(frame: Int) {
+        engine.restart(frame)
         if (frame == configuredFrame) {
             delivered = 0
+            armed = true // the restart re-armed the engine: the next read delivers from row 0
         }
-        engine.restart(frame)
     }
 
     /**
@@ -124,6 +145,16 @@ internal class EngineSessionDriver(
     override fun close() {
         engine.close()
     }
+
+    /**
+     * The swap bound for a settled frame: engines that zero-fill their whole
+     * lift wrote every remaining row (swap to `total`); WBMP and the resampled
+     * wrapper leave the tail untouched (swap only the rows this call wrote —
+     * reported as the decoded count for a lift, the staged rows for the
+     * wrapper's prefix rule).
+     */
+    private fun swapBound(buffer: ImageBuffer, before: Int, reportedRows: Int): Int =
+        if (engine.zeroFillsTailOnSettle) buffer.size.height else (before + reportedRows).coerceAtMost(buffer.size.height)
 
     /** The BGRA channel swap over the delivered range (R↔B, an involution). */
     private fun swapRange(buffer: ImageBuffer, fromRow: Int, untilRow: Int) {

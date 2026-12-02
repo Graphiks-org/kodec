@@ -160,13 +160,14 @@ class PublicKotlinEngineRoutingTest {
             if (!id.startsWith("bmp-")) continue
             val input = capture("inputs/" + inputs.getValue(id))
             if (id == "bmp-32bpp-topdown-320x240") {
-                // PREDECESSOR GOLDEN · unverifiable: the sha-only row (its pixels
-                // exceed the capture's 256 KiB file budget) disagrees with a plain
-                // opaque-alpha decode (our sha 0324f6db…, the byte-inspectable
-                // 32bpp BI_RGB rule the T3 engine tests pin). The other three BMP
-                // rows — the ones WITH byte goldens — match byte-for-byte, which
-                // localizes the delta to this row's frozen record, not the decode.
-                println("EXCLUDED $id (predecessor golden: sha-only row disagrees with the plain decode; RGB rule pinned by BmpEngineTest)")
+                // PREDECESSOR GOLDEN · excluded: the sha-only row (its pixels exceed
+                // the capture's 256 KiB budget) disagrees with a plain opaque-alpha
+                // decode (our sha 0324f6db… — kodec's documented rule: 32-bpp BI_RGB
+                // ignores the 4th byte, OPAQUE; the predecessor treated it as
+                // alpha-bearing UNPREMUL — a queued parity ruling, the T2 fourth-mask
+                // family). The other three BMP rows — the ones WITH byte goldens —
+                // match byte-for-byte, localizing the delta to this frozen record.
+                println("EXCLUDED $id (predecessor golden: sha-only row, alpha-policy divergence — kodec OPAQUE vs predecessor UNPREMUL; ruling queued)")
                 continue
             }
             replayFrame(id, cells[1].toInt(), input, cells[13], cells[14].takeIf { it != "-" }?.removePrefix("pixels/"))
@@ -214,7 +215,6 @@ class PublicKotlinEngineRoutingTest {
         // capture's ICO-BMP path) — excluded; plausibility smoke only (the image
         // decodes, has structure, is not empty).
         for (broken in listOf("ico-color_wheel", "ico-ico_nonsquare_64x48")) {
-            val row = rows.getValue(broken)
             val file = when (broken) {
                 "ico-color_wheel" -> "color_wheel.ico"
                 else -> "ico_nonsquare_64x48.ico"
@@ -233,7 +233,8 @@ class PublicKotlinEngineRoutingTest {
     @Test
     fun wbmpPublicRoundTrip() {
         // The capture has no WBMP (Skia never supported it): a synthesized
-        // round trip through the public API. WBMP polarity: bit set = black.
+        // round trip through the public API. WBMP polarity (WAP-237 §4.5.1):
+        // white = 1, black = 0, MSB first.
         val bytes = wbmpFile(8, 4, byteArrayOf(
             0b10101010.toByte(), 0b01010101.toByte(), 0b10101010.toByte(), 0b01010101.toByte(),
         ))
@@ -300,4 +301,91 @@ class PublicKotlinEngineRoutingTest {
 
     private fun capturePath(relative: String): Path =
         Path.of(requireNotNull(System.getProperty("kodec.test.data")), "capture-2026-11", relative)
+
+    // ── B1 (the final review): a settled frame re-delivers byte-identically ──
+
+    /** The settled result and the buffer snapshot of one read. */
+    private class ReadSnapshot(val settled: ReadResult, val bytes: ByteArray)
+
+    /** A B1 truncation case: the file, the cut offset, the frame, the pinned decoded count. */
+    private class Quadruple(val file: String, val cut: Int, val frame: Int, val expectedRows: Int?)
+
+    /** One public read of [frame] into a fresh 0xAA-prefilled buffer. */
+    private fun readOnce(session: ImageDecodeSession, frame: Int): ReadSnapshot {
+        val size = session.outputSize(frame)
+        ImageBuffer(size, PixelFormat.RGBA_8888, AlphaMode.OPAQUE, ColorProfile.Untagged).use { buffer ->
+            buffer.pixels.fill(0xAA.toByte())
+            var settled: ReadResult = session.read(buffer, frame)
+            while (settled is ReadResult.Rows) settled = session.read(buffer, frame)
+            return ReadSnapshot(settled, buffer.pixels.copyOf())
+        }
+    }
+
+    @Test
+    fun secondReadReDeliversByteIdentically() {
+        // B1: a settled read re-arms the engine — the second read (and a read
+        // after readFrame) delivers the same bytes with the same verdict, on
+        // every routed format (the native route's re-delivery semantics,
+        // mirrored; design §6.2 « y compris en arrière ou deux fois »).
+        val cases = listOf(
+            "inputs/randPixelsAnim2.gif" to ImageFormat.GIF,
+            "inputs/rgb24prof.bmp" to ImageFormat.BMP,
+            "inputs/color_wheel.ico" to ImageFormat.ICO,
+        )
+        for ((relative, format) in cases) {
+            val input = capture(relative)
+            ImageDecoder.open(source(input)).use { session ->
+                val reference = session.readFrame(0)
+                val first = readOnce(session, 0)
+                assertEquals(ReadResult.Complete, first.settled, "$format: the first re-read completes")
+                assertTrue(first.bytes.contentEquals(reference.pixels), "$format: the first re-read is byte-identical to readFrame(0)")
+                val second = readOnce(session, 0)
+                assertEquals(ReadResult.Complete, second.settled, "$format: the second re-read completes")
+                assertTrue(second.bytes.contentEquals(reference.pixels), "$format: the second re-read is byte-identical")
+                // And a read after readFrame (the reviewer's other shape).
+                val image = session.readFrame(0)
+                val third = readOnce(session, 0)
+                assertEquals(ReadResult.Complete, third.settled, "$format: the read after readFrame completes")
+                assertTrue(third.bytes.contentEquals(image.pixels), "$format: the read after readFrame is byte-identical")
+            }
+        }
+        // WBMP (the same driver, the truncated-capable engine).
+        val wbmp = wbmpFile(8, 4, byteArrayOf(
+            0b10101010.toByte(), 0b01010101.toByte(), 0b10101010.toByte(), 0b01010101.toByte(),
+        ))
+        ImageDecoder.open(source(wbmp)).use { session ->
+            val reference = session.readFrame(0)
+            val again = readOnce(session, 0)
+            assertEquals(ReadResult.Complete, again.settled)
+            assertTrue(again.bytes.contentEquals(reference.pixels), "WBMP: the re-read is byte-identical")
+        }
+    }
+
+    @Test
+    fun truncatedRereadKeepsTheDecodedTruth() {
+        // B1: the re-read of a failed frame replays the SAME rows with the same
+        // truthful decoded count (the native M2 rule, mirrored).
+        val cases = listOf(
+            // (file, cut, frame, the pinned decoded-row truth — the reviewer's probes)
+            Quadruple("inputs/rgb24prof.bmp", 10_000, 0, 25),
+            Quadruple("inputs/randPixelsAnim2.gif", 300, 1, 8),
+            Quadruple("inputs/color_wheel.ico", 6_000, 2, null), // the 48×48 entry is cut mid-pixel-data
+        )
+        for (case in cases) {
+            val truncated = capture(case.file).copyOfRange(0, case.cut)
+            ImageDecoder.open(source(truncated), DecodeOptions(incomplete = IncompletePolicy.ACCEPT_PARTIAL)).use { session ->
+                val first = readOnce(session, case.frame)
+                val incomplete = first.settled as? ReadResult.Incomplete
+                    ?: throw AssertionError("${case.file}: expected Incomplete, got ${first.settled}")
+                if (case.expectedRows != null) {
+                    assertEquals(case.expectedRows, incomplete.decodedRows, "${case.file}: the first decoded-row truth")
+                }
+                val second = readOnce(session, case.frame)
+                val reIncomplete = second.settled as? ReadResult.Incomplete
+                    ?: throw AssertionError("${case.file}: the re-read expected Incomplete, got ${second.settled}")
+                assertEquals(incomplete.decodedRows, reIncomplete.decodedRows, "${case.file}: the re-read keeps the decoded-row truth")
+                assertTrue(first.bytes.contentEquals(second.bytes), "${case.file}: the re-read replays the same bytes")
+            }
+        }
+    }
 }
