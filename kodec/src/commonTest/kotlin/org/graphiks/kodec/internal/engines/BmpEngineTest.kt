@@ -308,7 +308,7 @@ class BmpEngineTest {
         )
         for (x in 0 until 6) assertPixel(buffer, 2, 24, x, row1[x], "RLE4 image row 2 (absolute) pixel $x")
         for (x in 0 until 6) assertPixel(buffer, 1, 24, x, row0[x], "RLE4 image row 1 pixel $x")
-        // File row 3 is never painted: the EOB fills it opaque black (the frame remainder is black).
+        // File row 3 is never painted: the EOB fills it opaque black (the frame's unpainted tail).
         for (x in 0 until 6) assertPixel(buffer, 0, 24, x, intArrayOf(0, 0, 0, -1), "RLE4 image row 0 (EOB black fill) pixel $x")
     }
 
