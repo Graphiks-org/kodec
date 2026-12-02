@@ -93,8 +93,8 @@ decoded-row counts), EXIF orientation honoring, animated WebP frames (any
 read order, one canvas) and exact target sizing — per engine, exactly as the
 codecs behave: JPEG downscales by its native n/8 fractions and cuts the
 target out of the scaled output; WebP scales aspect-exact targets and
-center-cuts anything else at native resolution; PNG never scales and
-center-cuts. Formats: **PNG, JPEG, WebP** decode (GIF, BMP, ICO and WBMP
+center-cuts anything else at native resolution, while animated WebP never
+scales; PNG never scales and center-cuts. Formats: **PNG, JPEG, WebP** decode (GIF, BMP, ICO and WBMP
 arrive with the pure-Kotlin engines; encoding is not part of this API).
 
 ```kotlin
@@ -111,13 +111,17 @@ val info: ImageInfo = ImageDecoder.probe(source)
 
 // Row-by-row session with partial-input tolerance.
 val session = ImageDecoder.open(source, DecodeOptions(incomplete = IncompletePolicy.ACCEPT_PARTIAL))
-val buffer = ImageBuffer(session.outputSize(0))
-while (true) {
-    when (val result = session.read(buffer, 0)) {
-        is ReadResult.Rows -> {}           // more rows follow
-        ReadResult.Complete -> break       // the frame is fully delivered
-        is ReadResult.Incomplete -> break  // result.decodedRows rows rendered
+try {
+    val buffer = ImageBuffer(session.outputSize(0))
+    while (true) {
+        when (val result = session.read(buffer, 0)) {
+            is ReadResult.Rows -> {}           // more rows follow
+            ReadResult.Complete -> break       // the frame is fully delivered
+            is ReadResult.Incomplete -> break  // result.decodedRows rows rendered
+        }
     }
+} finally {
+    session.close()
 }
 ```
 
