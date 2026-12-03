@@ -484,9 +484,9 @@ kdc_status webp_stage_rows(EncoderSession* s, const uint8_t* rgba, size_t stride
 }
 
 /* The per-format teardown (B6: the libjpeg pools are destroyed on every
- * path — jpeg_destroy_compress frees the permanent pool and every armed-pool
- * allocation through libjpeg's own self_destruct; the pull buffer and the
- * composite row stay for the reads/free). */
+ * path — jpeg_destroy_compress frees every pool through libjpeg's own
+ * self_destruct; the pull buffer and the composite row stay for the
+ * reads/free). */
 void free_encoder_libs(EncoderSession* s) {
     if (s->png) {
         png_structp p = s->png;
