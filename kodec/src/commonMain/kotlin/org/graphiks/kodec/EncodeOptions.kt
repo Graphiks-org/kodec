@@ -10,6 +10,9 @@ package org.graphiks.kodec
  * Defaults (§6.5): [Png] compressionLevel 6 with the ADAPTIVE filter, [Jpeg]
  * quality 90 with S420 chroma subsampling, baseline (progressive false) and
  * [JpegAlpha.COMPOSITE_ON_BLACK]; [Webp] lossy with quality 80.
+ *
+ * Every request is projected to the native encoder's per-format int32 options
+ * vector (kodec.h's layouts): the codes live on each value's KDoc below.
  */
 public sealed interface EncodeOptions {
 
@@ -27,7 +30,8 @@ public sealed interface EncodeOptions {
          *  kodec — the public range mirrors the native session's ruled
          *  acceptance). Default 90. */
         public val quality: Int = 90,
-        /** The chroma subsampling. Default S420. */
+        /** The chroma subsampling (the declaration order IS the native
+         *  `kdc_chroma` wire order, 0..5). Default S420. */
         public val chromaSubsampling: ChromaSubsampling = ChromaSubsampling.S420,
         /** Progressive scan (libjpeg's default progressive script). Default false. */
         public val progressive: Boolean = false,
@@ -52,29 +56,31 @@ public enum class PngFilter {
     /** The library's per-row adaptive selection (all filters tried). */
     ADAPTIVE,
 
-    /** No filtering. */
+    /** No filtering (native code 0). */
     NONE,
 
-    /** The SUB filter (the byte to the left). */
+    /** The SUB filter (the byte to the left; native code 1). */
     SUB,
 
-    /** The UP filter (the byte above). */
+    /** The UP filter (the byte above; native code 2). */
     UP,
 
-    /** The AVERAGE filter. */
+    /** The AVERAGE filter (native code 3). */
     AVERAGE,
 
-    /** The PAETH predictor. */
+    /** The PAETH predictor (native code 4). */
     PAETH,
 }
 
 /** What a JPEG encode does with the pushed alpha channel (design §6.5). */
 public enum class JpegAlpha {
     /** The RGB channels are flattened over black (each channel scaled by
-     *  alpha/255 with the §6.6 #2 rounding) before the encode. */
+     *  alpha/255 with the §6.6 #2 rounding) before the encode
+     *  (native alpha policy 0). */
     COMPOSITE_ON_BLACK,
 
     /** An alpha-bearing request refuses with
-     *  [EncodeError.UNSUPPORTED_INPUT]; an opaque request encodes normally. */
+     *  [EncodeError.UNSUPPORTED_INPUT]; an opaque request encodes normally
+     *  (native alpha policy 1). */
     REFUSE,
 }

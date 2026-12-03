@@ -14,8 +14,10 @@ public enum class EncodeError {
     INVALID_OPTIONS,
 
     /** The image itself cannot be encoded as requested (for example a
-     *  JPEG encode of an alpha-bearing image under
-     *  [JpegAlpha.REFUSE]). */
+     *  JPEG encode of an alpha-bearing image under [JpegAlpha.REFUSE], the
+     *  image exceeding an encoder's dimension guard, or the native
+     *  encoder's sticky out-of-memory latch — that one is reported with an
+     *  [OutOfMemoryError] cause). */
     UNSUPPORTED_INPUT,
 }
 

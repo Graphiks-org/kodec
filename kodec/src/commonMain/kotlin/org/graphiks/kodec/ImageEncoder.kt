@@ -7,10 +7,13 @@ import kotlinx.io.RawSink
  * per-format defaults, and the encode entry points over an [Image] or an
  * [ImageBuffer].
  *
- * The pure-Kotlin validation (options ranges, the options-class pairing, the
- * format capability) runs on every platform before any encode work; the
- * encode itself is the platform hook (the JVM native session — mirroring the
- * decode pipeline's expect/actual pattern).
+ * Every request is validated in pure Kotlin first (the format capability, the
+ * options-class pairing, the option ranges), then encoded by one native
+ * encoder session per encode (the platform hook — the same expect/actual
+ * pattern as the decode pipeline). The image's pixels are pushed to the
+ * native session as-is: straight (UNPREMULTIPLIED) alpha is the assumed
+ * semantics and a [AlphaMode.PREMULTIPLIED] image should be converted by the
+ * caller first; [AlphaMode.OPAQUE] encodes without an alpha channel.
  */
 public object ImageEncoder {
 
@@ -45,9 +48,10 @@ public object ImageEncoder {
      * @throws ImageEncodingException with [EncodeError.INVALID_OPTIONS] when
      * the options are out of range or do not match [format],
      * [EncodeError.UNSUPPORTED_FORMAT] for a format without an encoder,
-     * [EncodeError.UNSUPPORTED_INPUT] when the image
-     * itself cannot be encoded as requested (for example a JPEG encode of an
-     * alpha-bearing image under [JpegAlpha.REFUSE]).
+     * [EncodeError.UNSUPPORTED_INPUT] when the image itself cannot be
+     * encoded as requested (for example a JPEG encode of an alpha-bearing
+     * image under [JpegAlpha.REFUSE], or the native encoder's sticky
+     * out-of-memory latch — reported with an [OutOfMemoryError] cause).
      */
     public fun encode(image: Image, format: ImageFormat, options: EncodeOptions = defaultOptions(format)): ByteArray =
         platformEncodeImage(image, format, options)
@@ -77,18 +81,14 @@ public object ImageEncoder {
      * The pure-Kotlin checks of an encode request (design §6.5): the format
      * must be encodable, the options class must suit the format, and every
      * value must sit in its documented range. Runs before any encode work
-     * on every platform; [validate] is the throwing form.
+     * on every platform; [validate] is the single implementation (this
+     * predicate is its non-throwing view).
      */
-    internal fun validOptions(format: ImageFormat, options: EncodeOptions): Boolean {
-        if (!format.canEncode) return false
-        if ((format == ImageFormat.PNG) != (options is EncodeOptions.Png)) return false
-        if ((format == ImageFormat.JPEG) != (options is EncodeOptions.Jpeg)) return false
-        if ((format == ImageFormat.WEBP) != (options is EncodeOptions.Webp)) return false
-        return when (options) {
-            is EncodeOptions.Png -> options.compressionLevel in 0..9
-            is EncodeOptions.Jpeg -> options.quality in 1..100
-            is EncodeOptions.Webp -> options.quality in 0..100
-        }
+    internal fun validOptions(format: ImageFormat, options: EncodeOptions): Boolean = try {
+        validate(format, options)
+        true
+    } catch (expected: ImageEncodingException) {
+        false
     }
 
     /**
