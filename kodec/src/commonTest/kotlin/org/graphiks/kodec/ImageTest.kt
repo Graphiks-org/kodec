@@ -71,7 +71,7 @@ class ImageTest {
             assertTrue(format.canEncode, "${format.name} must encode")
         }
         for (format in listOf(ImageFormat.GIF, ImageFormat.BMP, ImageFormat.ICO, ImageFormat.WBMP)) {
-            assertTrue(!format.canEncode, "${format.name} must not encode yet")
+            assertTrue(!format.canEncode, "${format.name} must not encode")
         }
     }
 

@@ -1,24 +1,37 @@
 package org.graphiks.kodec
 
+import kotlinx.io.Buffer
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
  * Task 4 — the public encoding surface (design §6.5 « Encodage », nominal):
  * the capability tables, the §6.5 defaults, the pure validation matrix
- * (every documented boundary) and the wrong-options-class pairing rule.
- * The JVM encode actuals are the T5 wiring point (this task's encode calls
- * throw UNSUPPORTED_FORMAT after running the pure validation).
+ * (every documented boundary), the wrong-options-class pairing rule with its
+ * truthful diagnostics, and the ordering pin (validation runs before the
+ * encode work, on every entry point). The JVM encode actuals are the T5
+ * wiring point (this task's encode calls throw UNSUPPORTED_FORMAT after
+ * running the pure validation).
  */
 class EncodeOptionsValidationTest {
 
     private fun png(level: Int) = EncodeOptions.Png(compressionLevel = level)
     private fun jpeg(quality: Int) = EncodeOptions.Jpeg(quality = quality)
     private fun webp(quality: Int) = EncodeOptions.Webp(quality = quality)
+
+    /** A 4×4 opaque image (the §6.5-shaped internal construction). */
+    private fun image() = Image(
+        ImageSize(4, 4),
+        PixelFormat.RGBA_8888,
+        AlphaMode.OPAQUE,
+        ColorProfile.Untagged,
+        ExifOrientation.NORMAL,
+        isComplete = true,
+    )
 
     /** The pure validation as a throwing call: asserts INVALID_OPTIONS. */
     private fun assertInvalid(body: () -> Unit) {
@@ -35,27 +48,36 @@ class EncodeOptionsValidationTest {
             assertTrue(format.canEncode, "$format must report canEncode")
         }
         for (format in listOf(ImageFormat.GIF, ImageFormat.BMP, ImageFormat.ICO, ImageFormat.WBMP)) {
-            assertFalse(ImageEncoder.canEncode(format), "$format must not encode yet")
+            assertFalse(ImageEncoder.canEncode(format), "$format must not encode")
             assertFalse(format.canEncode, "$format must report canEncode = false")
         }
     }
 
-    // ── the §6.5 defaults ───────────────────────────────────────────────────
+    // ── the §6.5 defaults (plain classes: asserted property-wise) ───────────
 
     @Test
     fun defaultOptionsMatchDesign65() {
-        assertEquals(EncodeOptions.Png(compressionLevel = 6, filter = PngFilter.ADAPTIVE),
-            ImageEncoder.defaultOptions(ImageFormat.PNG))
-        assertEquals(EncodeOptions.Jpeg(quality = 90, chromaSubsampling = ChromaSubsampling.S420,
-            progressive = false, alpha = JpegAlpha.COMPOSITE_ON_BLACK),
-            ImageEncoder.defaultOptions(ImageFormat.JPEG))
-        assertEquals(EncodeOptions.Webp(lossless = false, quality = 80),
-            ImageEncoder.defaultOptions(ImageFormat.WEBP))
-        // The non-encodable formats carry no defaults.
-        assertNull(ImageEncoder.defaultOptions(ImageFormat.GIF))
-        assertNull(ImageEncoder.defaultOptions(ImageFormat.BMP))
-        assertNull(ImageEncoder.defaultOptions(ImageFormat.ICO))
-        assertNull(ImageEncoder.defaultOptions(ImageFormat.WBMP))
+        val pngOptions = assertIs<EncodeOptions.Png>(ImageEncoder.defaultOptions(ImageFormat.PNG))
+        assertEquals(6, pngOptions.compressionLevel)
+        assertEquals(PngFilter.ADAPTIVE, pngOptions.filter)
+
+        val jpegOptions = assertIs<EncodeOptions.Jpeg>(ImageEncoder.defaultOptions(ImageFormat.JPEG))
+        assertEquals(90, jpegOptions.quality)
+        assertEquals(ChromaSubsampling.S420, jpegOptions.chromaSubsampling)
+        assertEquals(false, jpegOptions.progressive)
+        assertEquals(JpegAlpha.COMPOSITE_ON_BLACK, jpegOptions.alpha)
+
+        val webpOptions = assertIs<EncodeOptions.Webp>(ImageEncoder.defaultOptions(ImageFormat.WEBP))
+        assertEquals(false, webpOptions.lossless)
+        assertEquals(80, webpOptions.quality)
+
+        // A format without an encoder has no defaults: defaultOptions answers
+        // UNSUPPORTED_FORMAT (the same reason encode(image, GIF) reports).
+        for (format in listOf(ImageFormat.GIF, ImageFormat.BMP, ImageFormat.ICO, ImageFormat.WBMP)) {
+            val thrown = assertFailsWith<ImageEncodingException> { ImageEncoder.defaultOptions(format) }
+            assertEquals(EncodeError.UNSUPPORTED_FORMAT, thrown.reason)
+            assertTrue("has no encoder" in thrown.message!!, "the message names the capability gap")
+        }
     }
 
     // ── the pure validation: every documented boundary ──────────────────────
@@ -117,24 +139,77 @@ class EncodeOptionsValidationTest {
         assertInvalid { ImageEncoder.validate(ImageFormat.WEBP, png(6)) }
     }
 
-    // ── the encode entry points validate before the hook ────────────────────
+    @Test
+    fun pairingMessagesNameTheClassAndFormatWithoutFalseRangeLines() {
+        // Every wrong-class pairing must produce a truthful message: it names
+        // the pairing; it must NOT print a range line for a value that is not
+        // out of range (the review's false-diagnostic finding).
+        for ((format, options) in mapOf(
+            ImageFormat.PNG to jpeg(90),
+            ImageFormat.JPEG to webp(80),
+            ImageFormat.WEBP to png(6),
+        )) {
+            val thrown = assertFailsWith<ImageEncodingException> { ImageEncoder.validate(format, options) }
+            assertEquals(EncodeError.INVALID_OPTIONS, thrown.reason)
+            assertTrue(
+                "do not apply to $format" in thrown.message!!,
+                "the message names the pairing: ${thrown.message}",
+            )
+            assertFalse(
+                "out of range" in thrown.message!!,
+                "no false range line: ${thrown.message}",
+            )
+        }
+    }
+
+    @Test
+    fun nonEncodableFormatAnswersUnsupportedFormatWithOrWithoutOptions() {
+        // Capability first: a format without an encoder answers
+        // UNSUPPORTED_FORMAT whether options are defaulted or explicit — and
+        // never folds into an options-defect message.
+        for (format in listOf(ImageFormat.GIF, ImageFormat.BMP, ImageFormat.ICO, ImageFormat.WBMP)) {
+            val thrown = assertFailsWith<ImageEncodingException> { ImageEncoder.validate(format, png(6)) }
+            assertEquals(EncodeError.UNSUPPORTED_FORMAT, thrown.reason)
+            assertTrue("has no encoder" in thrown.message!!, "${thrown.message}")
+            assertFalse("out of range" in thrown.message!!, "no range line for a capability answer")
+
+            val defaulted = assertFailsWith<ImageEncodingException> { ImageEncoder.encode(image(), format) }
+            assertEquals(EncodeError.UNSUPPORTED_FORMAT, defaulted.reason)
+            assertEquals(thrown.message, defaulted.message, "one capability answer on both paths")
+        }
+    }
+
+    // ── the ordering pin: validation runs before the encode work ────────────
 
     @Test
     fun encodeSurfacesValidateBeforeThePlaceholder() {
-        // The JVM actuals run the pure validation BEFORE the encode hook: an
-        // out-of-range request surfaces INVALID_OPTIONS (not the T5
-        // placeholder's UNSUPPORTED_FORMAT).
-        val image = Image(
-            ImageSize(4, 4),
-            PixelFormat.RGBA_8888,
-            AlphaMode.OPAQUE,
-            ColorProfile.Untagged,
-            ExifOrientation.NORMAL,
-            isComplete = true,
+        // All three entry points run the pure validation BEFORE the encode
+        // hook: an out-of-range request surfaces INVALID_OPTIONS (never the
+        // hook's UNSUPPORTED_FORMAT), a valid request reaches the hook (whose
+        // one-commit answer is UNSUPPORTED_FORMAT until the T5 wiring).
+        val img = image()
+
+        // 1. the ByteArray-returning overload.
+        assertInvalid { ImageEncoder.encode(img, ImageFormat.PNG, png(-1)) }
+        val hook = assertFailsWith<ImageEncodingException> { ImageEncoder.encode(img, ImageFormat.PNG, png(6)) }
+        assertEquals(EncodeError.UNSUPPORTED_FORMAT, hook.reason)
+
+        // 2. the image → sink overload.
+        assertInvalid { ImageEncoder.encode(img, ImageFormat.JPEG, Buffer(), jpeg(101)) }
+        assertEquals(
+            EncodeError.UNSUPPORTED_FORMAT,
+            assertFailsWith<ImageEncodingException> {
+                ImageEncoder.encode(img, ImageFormat.JPEG, Buffer(), jpeg(90))
+            }.reason,
         )
-        val thrown = assertFailsWith<ImageEncodingException> {
-            ImageEncoder.encode(image, ImageFormat.PNG, png(-1))
-        }
-        assertEquals(EncodeError.INVALID_OPTIONS, thrown.reason)
+
+        // 3. the buffer → sink overload.
+        assertInvalid { ImageEncoder.encode(ImageBuffer(ImageSize(4, 4)), ImageFormat.WEBP, Buffer(), webp(-1)) }
+        assertEquals(
+            EncodeError.UNSUPPORTED_FORMAT,
+            assertFailsWith<ImageEncodingException> {
+                ImageEncoder.encode(ImageBuffer(ImageSize(4, 4)), ImageFormat.WEBP, Buffer(), webp(80))
+            }.reason,
+        )
     }
 }

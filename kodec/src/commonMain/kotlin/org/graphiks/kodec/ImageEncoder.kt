@@ -22,13 +22,20 @@ public object ImageEncoder {
      * [EncodeOptions.Png] (compressionLevel 6, [PngFilter.ADAPTIVE]),
      * [EncodeOptions.Jpeg] (quality 90, S420, baseline,
      * [JpegAlpha.COMPOSITE_ON_BLACK]) or [EncodeOptions.Webp] (lossy,
-     * quality 80). A format without an encoder returns `null`.
+     * quality 80).
+     *
+     * @throws ImageEncodingException with [EncodeError.UNSUPPORTED_FORMAT]
+     * for a format without an encoder.
      */
-    public fun defaultOptions(format: ImageFormat): EncodeOptions? = when (format) {
+    public fun defaultOptions(format: ImageFormat): EncodeOptions = when (format) {
         ImageFormat.PNG -> EncodeOptions.Png()
         ImageFormat.JPEG -> EncodeOptions.Jpeg()
         ImageFormat.WEBP -> EncodeOptions.Webp()
-        else -> null
+        else -> throw ImageEncodingException(
+            EncodeError.UNSUPPORTED_FORMAT,
+            "$format has no encoder",
+            null,
+        )
     }
 
     /**
@@ -42,44 +49,38 @@ public object ImageEncoder {
      * itself cannot be encoded as requested (for example a JPEG encode of an
      * alpha-bearing image under [JpegAlpha.REFUSE]).
      */
-    public fun encode(image: Image, format: ImageFormat, options: EncodeOptions = defaultOptionsFor(format)): ByteArray =
+    public fun encode(image: Image, format: ImageFormat, options: EncodeOptions = defaultOptions(format)): ByteArray =
         platformEncodeImage(image, format, options)
 
     /**
-     * Encodes [image] into [format], streaming the encoded bytes into [sink]
-     * (kodec never closes the caller's sink).
+     * Encodes [image] into [format], writing the encoded bytes into [sink]
+     * and flushing it (kodec never closes the caller's sink).
      *
      * @throws ImageEncodingException as per the [encode] overload above.
      */
-    public fun encode(image: Image, format: ImageFormat, sink: RawSink, options: EncodeOptions = defaultOptionsFor(format)) {
+    public fun encode(image: Image, format: ImageFormat, sink: RawSink, options: EncodeOptions = defaultOptions(format)) {
         platformEncodeImageToSink(image, format, sink, options)
     }
 
     /**
-     * Encodes the pixel buffer [buffer] into [format], streaming the encoded
-     * bytes into [sink].
+     * Encodes the pixel buffer [buffer] into [format], writing the encoded
+     * bytes into [sink] and then flushing it (kodec never closes the
+     * caller's sink).
      *
      * @throws ImageEncodingException as per the [encode] overload above.
      */
-    public fun encode(buffer: ImageBuffer, format: ImageFormat, sink: RawSink, options: EncodeOptions = defaultOptionsFor(format)) {
+    public fun encode(buffer: ImageBuffer, format: ImageFormat, sink: RawSink, options: EncodeOptions = defaultOptions(format)) {
         platformEncodeBufferToSink(buffer, format, sink, options)
     }
 
-    /** The default options for [format] (the overload defaults can't call the sibling). */
-    private fun defaultOptionsFor(format: ImageFormat): EncodeOptions =
-        defaultOptions(format) ?: throw ImageEncodingException(
-            EncodeError.UNSUPPORTED_FORMAT,
-            "$format has no encoder",
-            null,
-        )
-
     /**
-     * The pure-Kotlin validation of an encode request (design §6.5): the
-     * options class must match the format, every value must sit in its
-     * documented range. Runs before any encode work on every platform.
+     * The pure-Kotlin checks of an encode request (design §6.5): the format
+     * must be encodable, the options class must suit the format, and every
+     * value must sit in its documented range. Runs before any encode work
+     * on every platform; [validate] is the throwing form.
      */
     internal fun validOptions(format: ImageFormat, options: EncodeOptions): Boolean {
-        if (format != ImageFormat.PNG && format != ImageFormat.JPEG && format != ImageFormat.WEBP) return false
+        if (!format.canEncode) return false
         if ((format == ImageFormat.PNG) != (options is EncodeOptions.Png)) return false
         if ((format == ImageFormat.JPEG) != (options is EncodeOptions.Jpeg)) return false
         if ((format == ImageFormat.WEBP) != (options is EncodeOptions.Webp)) return false
@@ -91,22 +92,66 @@ public object ImageEncoder {
     }
 
     /**
-     * The throwing form of [validOptions]: an invalid request throws
-     * [ImageEncodingException] with [EncodeError.INVALID_OPTIONS] (§6.5:
-     * « une option hors limites lève ImageEncodingException(INVALID_OPTIONS) »).
+     * The throwing form of the checks: a format without an encoder throws
+     * [ImageEncodingException] with [EncodeError.UNSUPPORTED_FORMAT]; an
+     * out-of-range value or a wrong options class throws with
+     * [EncodeError.INVALID_OPTIONS] (§6.5: « une option hors limites lève
+     * ImageEncodingException(INVALID_OPTIONS) »).
      */
     internal fun validate(format: ImageFormat, options: EncodeOptions) {
-        if (validOptions(format, options)) return
-        val detail = when (options) {
-            is EncodeOptions.Png -> "PNG compressionLevel ${options.compressionLevel} out of range 0..9"
-            is EncodeOptions.Jpeg -> "JPEG quality ${options.quality} out of range 1..100"
-            is EncodeOptions.Webp -> "WebP quality ${options.quality} out of range 0..100"
+        // Capability first: a format without an encoder is a capability
+        // answer, not an options defect (the same reason the default-options
+        // path reports).
+        if (!format.canEncode) {
+            throw ImageEncodingException(
+                EncodeError.UNSUPPORTED_FORMAT,
+                "$format has no encoder",
+                null,
+            )
         }
-        throw ImageEncodingException(
-            EncodeError.INVALID_OPTIONS,
-            "$detail, and the options class must suit $format (§6.5)",
-            null,
-        )
+        if ((format == ImageFormat.PNG) != (options is EncodeOptions.Png) ||
+            (format == ImageFormat.JPEG) != (options is EncodeOptions.Jpeg) ||
+            (format == ImageFormat.WEBP) != (options is EncodeOptions.Webp)
+        ) {
+            throw ImageEncodingException(
+                EncodeError.INVALID_OPTIONS,
+                "options of type ${options.typeName()} do not apply to $format (the options must suit the format)",
+                null,
+            )
+        }
+        when (options) {
+            is EncodeOptions.Png ->
+                if (options.compressionLevel !in 0..9) {
+                    throw ImageEncodingException(
+                        EncodeError.INVALID_OPTIONS,
+                        "PNG compressionLevel ${options.compressionLevel} out of range 0..9",
+                        null,
+                    )
+                }
+            is EncodeOptions.Jpeg ->
+                if (options.quality !in 1..100) {
+                    throw ImageEncodingException(
+                        EncodeError.INVALID_OPTIONS,
+                        "JPEG quality ${options.quality} out of range 1..100",
+                        null,
+                    )
+                }
+            is EncodeOptions.Webp ->
+                if (options.quality !in 0..100) {
+                    throw ImageEncodingException(
+                        EncodeError.INVALID_OPTIONS,
+                        "WebP quality ${options.quality} out of range 0..100",
+                        null,
+                    )
+                }
+        }
+    }
+
+    /** The options type's name, for the pairing message (no reflection in commonMain). */
+    private fun EncodeOptions.typeName(): String = when (this) {
+        is EncodeOptions.Png -> "Png"
+        is EncodeOptions.Jpeg -> "Jpeg"
+        is EncodeOptions.Webp -> "Webp"
     }
 }
 

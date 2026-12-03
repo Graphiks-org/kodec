@@ -2,8 +2,8 @@ package org.graphiks.kodec
 
 /**
  * The per-format encoder options (design §6.5 « Encodage », nominal). Each
- * subclass carries the options of exactly one encoding format; the class
- * passed to [ImageEncoder.encode] must match the requested
+ * subtype carries the options of exactly one encoding format; the options
+ * passed to [ImageEncoder.encode] must suit the requested
  * [ImageFormat] — any other pairing is
  * [EncodeError.INVALID_OPTIONS].
  *
@@ -11,18 +11,18 @@ package org.graphiks.kodec
  * quality 90 with S420 chroma subsampling, baseline (progressive false) and
  * [JpegAlpha.COMPOSITE_ON_BLACK]; [Webp] lossy with quality 80.
  */
-public sealed class EncodeOptions {
+public sealed interface EncodeOptions {
 
     /** The PNG encoder options. */
-    public data class Png(
+    public class Png(
         /** The zlib compression level, 0 (store) .. 9 (maximum). Default 6. */
         public val compressionLevel: Int = 6,
         /** The per-row filter strategy. Default [PngFilter.ADAPTIVE]. */
         public val filter: PngFilter = PngFilter.ADAPTIVE,
-    ) : EncodeOptions()
+    ) : EncodeOptions
 
     /** The JPEG encoder options. */
-    public data class Jpeg(
+    public class Jpeg(
         /** The quality factor, 1..100 (libjpeg's scale; 0 is rejected by
          *  kodec — the public range mirrors the native session's ruled
          *  acceptance). Default 90. */
@@ -34,17 +34,17 @@ public sealed class EncodeOptions {
         /** What happens to the pushed alpha channel. Default
          *  [JpegAlpha.COMPOSITE_ON_BLACK]. */
         public val alpha: JpegAlpha = JpegAlpha.COMPOSITE_ON_BLACK,
-    ) : EncodeOptions()
+    ) : EncodeOptions
 
     /** The WebP encoder options. */
-    public data class Webp(
+    public class Webp(
         /** Lossless mode: the pixels round-trip exactly (straight alpha kept).
          *  Default false. */
         public val lossless: Boolean = false,
         /** The quality factor, 0..100 (lossy: the quality scale; lossless:
          *  no effect on the pixels). Default 80. */
         public val quality: Int = 80,
-    ) : EncodeOptions()
+    ) : EncodeOptions
 }
 
 /** The PNG per-row filter strategy (design §6.5). */
