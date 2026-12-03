@@ -351,8 +351,9 @@ void build_iccp_in_leaf(EncoderSession* s) {
  * and configures it (quality, the luma sampling factors per the kdc_chroma
  * wire value, progressive, the profile markers after start_compress), then
  * the rows are pushed — with the composite policy flattening the alpha over
- * black per row (a session-owned RGB staging row, POD realloc — freed from
- * the session, never a jump-region object). */
+ * black per row (a session-owned RGB staging row, POD realloc — kept for the
+ * session's lifetime, freed in kdc_encoder_free; never a jump-region
+ * object). */
 kdc_status jpeg_write_leaf(EncoderSession* s, const uint8_t* rgba, size_t stride, int32_t rows) {
     if (!s->jpeg_created) {
         // B1 (the decoder's own pattern, jpeg_stream.cpp:86/105): the error
@@ -362,6 +363,11 @@ kdc_status jpeg_write_leaf(EncoderSession* s, const uint8_t* rgba, size_t stride
         s->cinfo.err = jpeg_std_error(&s->jerr.base);
         s->jerr.base.error_exit = jpeg_session_failure;
         s->jerr.base.output_message = jpeg_session_quiet;
+        // R1‴: the created flag goes up BEFORE create — create can fail at its
+        // second allocation, and the abandon path must reach
+        // jpeg_destroy_compress (a no-op while mem == NULL) to free the
+        // memory-manager block.
+        s->jpeg_created = true;
         jpeg_create_compress(&s->cinfo);
         // R1: libjpeg's own allocator is kept — it never returns NULL (its
         // failures raise JERR_OUT_OF_MEMORY through the installed error
@@ -375,7 +381,6 @@ kdc_status jpeg_write_leaf(EncoderSession* s, const uint8_t* rgba, size_t stride
         s->jpeg_dest.base.term_destination = jpeg_dest_term;
         s->jpeg_dest.session = s;
         s->cinfo.dest = &s->jpeg_dest.base;
-        s->jpeg_created = true;
     }
     if (!s->header_written) {
         static const int lh[6][2] = {{1, 1}, {2, 1}, {2, 2}, {1, 2}, {4, 1}, {4, 2}};
@@ -479,9 +484,9 @@ kdc_status webp_stage_rows(EncoderSession* s, const uint8_t* rgba, size_t stride
 }
 
 /* The per-format teardown (B6: the libjpeg pools are destroyed on every
- * path — jpeg_destroy_compress frees the permanent pool; the armed
- * allocations die through free_all in its self-destruct sequence; the pull
- * buffer stays for the reads). */
+ * path — jpeg_destroy_compress frees the permanent pool and every armed-pool
+ * allocation through libjpeg's own self_destruct; the pull buffer and the
+ * composite row stay for the reads/free). */
 void free_encoder_libs(EncoderSession* s) {
     if (s->png) {
         png_structp p = s->png;
@@ -933,6 +938,7 @@ void kdc_encoder_free(kdc_encoder* encoder) {
     if (!encoder) return;
     auto* s = reinterpret_cast<EncoderSession*>(encoder);
     free_encoder_libs(s);
+    std::free(s->rgb_row); // R1′: the composite staging row (the success path keeps it)
     std::free(s->staging);
     std::free(s->out);
     delete s;

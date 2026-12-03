@@ -980,20 +980,14 @@ KODEC_FAULT_PROBE static void sweep_one_shape(const SweepShape& shape,
                 // "never a signal, never an escaped exception, never
                 // KDC_INTERNAL".
                 ++absorbed_paths;
-                std::fprintf(stderr, "SWEEP st=%d (label %s, k %zu, total %zu)\n",
-                             static_cast<int>(st), shape.label, k, total);
                 CHECK(st == KDC_FRAME_DONE || st == KDC_INFO_READY);
             }
             outcome = st;
             kdc_encoder_free(e);
         }
-        if (absorbed_paths != 0)
-            std::fprintf(stderr, "SWEEP shape %s had %d absorbed run(s)\n", shape.label, absorbed_paths);
-        if (outcome != KDC_OUT_OF_MEMORY && outcome != KDC_FRAME_DONE && outcome != KDC_INFO_READY)
-            std::fprintf(stderr, "SWEEP-OUTCOME %s k=%zu outcome=%d\n", shape.label, k, static_cast<int>(outcome));
         // Never a data-error/argument status from pure exhaustion, never a
         // signal (the process surviving this k is the proof), never an
-        // escaped exception.
+        // escaped exception, never KDC_INTERNAL.
         CHECK(outcome == KDC_OUT_OF_MEMORY || outcome == KDC_FRAME_DONE || outcome == KDC_INFO_READY);
         fault::disarm();
     }
@@ -1019,7 +1013,6 @@ KODEC_FAULT_PROBE static void encoder_session_oom_sweep(const std::vector<uint8_
     };
     for (const SweepShape& shape : shapes) sweep_one_shape(shape, pixels, stride);
 }
-
 
 int main(int argc, char** argv) {
     if (argc != 2) {

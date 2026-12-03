@@ -868,8 +868,9 @@ static long long leak_delta_for(const char* label, const LeakWork& wk) {
     for (int i = 0; i < 3; ++i) leak_run_session(wk);
     malloc_zone_statistics(malloc_default_zone(), &after);
     const long long delta = static_cast<long long>(after.size_in_use) - static_cast<long long>(before.size_in_use);
-    std::fprintf(stderr, "LEAKPROBE %s: %lld bytes over 3 healthy sessions\n", label, delta);
-    return delta;
+    const long long per_session = delta / 3;
+    std::fprintf(stderr, "LEAKPROBE %s: %lld bytes over 3 healthy sessions (%lld/session)\n", label, delta, per_session);
+    return per_session;
 }
 #endif
 
@@ -901,16 +902,12 @@ static void leak_accounting_probe() {
     webp.format = KDC_FORMAT_WEBP;
     webp.options = {0, 80};
 
-    const long long d_png = leak_delta_for("png", png);
-    const long long d_jpg = leak_delta_for("jpeg", jpg);
-    const long long d_webp = leak_delta_for("webp", webp);
-    // The allocator slack on this platform is bounded (observed well below
-    // 64 KiB across the three formats); the JPEG regression leaked 21 KiB
-    // even for a 1x1 image. The bar: no per-session growth in the buffer
-    // ranges (a residual under the allocator's own slack passes).
-    CHECK(d_png < 65536);
-    CHECK(d_jpg < 65536);
-    CHECK(d_webp < 65536);
+    // The gate is == 0 per healthy session (the PNG/WebP standard): the
+    // loose < 65536 bound would have passed the armed-allocator regression
+    // (21 696 B/session on this very shape → 65 088 < 65 536).
+    CHECK(leak_delta_for("png", png) == 0);
+    CHECK(leak_delta_for("jpeg", jpg) == 0);
+    CHECK(leak_delta_for("webp", webp) == 0);
 #endif
 }
 
