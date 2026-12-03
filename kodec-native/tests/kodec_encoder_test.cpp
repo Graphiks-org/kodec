@@ -1,6 +1,10 @@
 #include "kodec.h"
 #include "test_read_file.h"
 
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#endif
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -829,6 +833,87 @@ static void icc_webp_reaches_terminal() {
     kdc_decoder_free(d);
 }
 
+// ── R1: the leak accounting — healthy sessions free everything ──────────
+
+#if defined(__APPLE__)
+struct LeakWork {
+    std::vector<uint8_t> rgba;
+    size_t stride;
+    int w, h;
+    int32_t format;
+    std::vector<int32_t> options;
+};
+
+static void leak_run_session(const LeakWork& wk) {
+    kdc_encoder* e = kdc_encoder_new(wk.format, wk.w, wk.h, 1, nullptr, 0,
+                                     wk.options.data(), int32_t(wk.options.size()));
+    if (!e) return;
+    if (kdc_encoder_write(e, wk.rgba.data(), wk.rgba.size(), wk.stride, wk.h) != KDC_INFO_READY) {
+        kdc_encoder_free(e);
+        return;
+    }
+    if (kdc_encoder_finish(e) != KDC_FRAME_DONE) {
+        kdc_encoder_free(e);
+        return;
+    }
+    uint8_t buf[4096];
+    size_t written = 0;
+    while (kdc_encoder_read(e, buf, sizeof buf, &written) == KDC_INFO_READY) {}
+    kdc_encoder_free(e);
+}
+
+static long long leak_delta_for(const char* label, const LeakWork& wk) {
+    malloc_statistics_t before{}, after{};
+    malloc_zone_statistics(malloc_default_zone(), &before);
+    for (int i = 0; i < 3; ++i) leak_run_session(wk);
+    malloc_zone_statistics(malloc_default_zone(), &after);
+    const long long delta = static_cast<long long>(after.size_in_use) - static_cast<long long>(before.size_in_use);
+    std::fprintf(stderr, "LEAKPROBE %s: %lld bytes over 3 healthy sessions\n", label, delta);
+    return delta;
+}
+#endif
+
+static void leak_accounting_probe() {
+#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
+    // The sanitizer's own quarantine/redzone allocations dominate the zone
+    // statistics — the leak accounting is a PLAIN-build check (CI audits the
+    // non-sanitizer build, the same rule as the leak-check step).
+    std::fprintf(stderr, "LEAKPROBE skipped (sanitizer build)\n");
+#elif defined(__APPLE__)
+    // R1's bar: ~0 bytes after kdc_encoder_free on the healthy path for every
+    // format (the armed-allocator regression leaked 21 KiB (1x1) to 9.3 MB
+    // (progressive 2000x1500) per JPEG session). The allocator slack on this
+    // platform is bounded; the failed-encode paths are the sweep's concern.
+    LeakWork png;
+    png.rgba.assign(size_t(64) * 4 * 64, 0);
+    png.stride = 64 * 4; png.w = 64; png.h = 64;
+    png.format = KDC_FORMAT_PNG;
+    png.options = {6, 5};
+    for (size_t i = 0; i < png.rgba.size(); i += 4) png.rgba[i + 3] = 255;
+
+    LeakWork jpg;
+    jpg.rgba = png.rgba; jpg.stride = png.stride; jpg.w = 64; jpg.h = 64;
+    jpg.format = KDC_FORMAT_JPEG;
+    jpg.options = {90, 2, 0, 0};
+
+    LeakWork webp;
+    webp.rgba = png.rgba; webp.stride = png.stride; webp.w = 64; webp.h = 64;
+    webp.format = KDC_FORMAT_WEBP;
+    webp.options = {0, 80};
+
+    const long long d_png = leak_delta_for("png", png);
+    const long long d_jpg = leak_delta_for("jpeg", jpg);
+    const long long d_webp = leak_delta_for("webp", webp);
+    // The allocator slack on this platform is bounded (observed well below
+    // 64 KiB across the three formats); the JPEG regression leaked 21 KiB
+    // even for a 1x1 image. The bar: no per-session growth in the buffer
+    // ranges (a residual under the allocator's own slack passes).
+    CHECK(d_png < 65536);
+    CHECK(d_jpg < 65536);
+    CHECK(d_webp < 65536);
+#endif
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: kodec_encoder_test <test-data>\n");
@@ -1141,6 +1226,12 @@ int main(int argc, char** argv) {
     jpeg_options_profiles_and_round_trip();
     std::fprintf(stderr, "stage: webp\n"); std::fflush(stderr);
     webp_options_profiles_and_round_trip();
+    std::fprintf(stderr, "stage: has-alpha-zero\n"); std::fflush(stderr);
+    has_alpha_zero_jpeg_and_webp();
+    std::fprintf(stderr, "stage: icc-webp-terminal\n"); std::fflush(stderr);
+    icc_webp_reaches_terminal();
+    std::fprintf(stderr, "stage: leak-accounting\n"); std::fflush(stderr);
+    leak_accounting_probe();
     std::fprintf(stderr, "stage: done\n"); std::fflush(stderr);
 
     if (failures) {

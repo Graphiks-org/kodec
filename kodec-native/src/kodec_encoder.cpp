@@ -152,7 +152,6 @@ struct EncoderSession {
     jpeg_compress_struct cinfo = {};
     JpegErrorLocal jerr = {};
     bool jpeg_created = false;
-    std::vector<void*> jpeg_pool;      // the armed allocations (freed at destroy)
     struct JpegDest {
         jpeg_destination_mgr base;
         EncoderSession* session = nullptr;
@@ -168,40 +167,6 @@ struct EncoderSession {
 /* The JPEG destination manager over the session's pull buffer: libjpeg
  * appends compressed bytes as it produces them; growth failures latch OOM
  * and longjmp into the entry leaf (the armed allocator policy). */
-/* The armed libjpeg allocator: installed over the default jmem manager after
- * create, it never returns NULL (R2's bar applied to libjpeg) — an allocation
- * failure latches OOM and longjmps into the armed entry leaf, so libjpeg's
- * internal NULL-intolerant paths (and the downstream HUFF codes a truncated
- * optimize pass can raise) are never reached. The allocations are tracked for
- * free_all at destroy. */
-void* jpeg_alloc_armed(j_common_ptr cinfo, int, size_t size) {
-    auto* s = static_cast<EncoderSession*>(cinfo->client_data);
-    void* ptr = std::malloc(size);
-    if (!ptr) {
-        s->oom = true;
-        s->leaf_status = Status::OutOfMemory;
-        longjmp(s->jerr.jump, 1);
-    }
-    try {
-        s->jpeg_pool.push_back(ptr);
-    } catch (...) {
-        std::free(ptr);
-        s->oom = true;
-        s->leaf_status = Status::OutOfMemory;
-        longjmp(s->jerr.jump, 1);
-    }
-    return ptr;
-}
-void* jpeg_alloc_large_armed(j_common_ptr cinfo, int, size_t size) {
-    return jpeg_alloc_armed(cinfo, 0, size);
-}
-void jpeg_free_pool_armed(j_common_ptr cinfo, int) {
-    auto* s = static_cast<EncoderSession*>(cinfo->client_data);
-    for (void* p : s->jpeg_pool) std::free(p);
-    s->jpeg_pool.clear();
-}
-void jpeg_self_destruct(j_common_ptr) {}
-
 void jpeg_dest_init(j_compress_ptr c) {
     auto* d = reinterpret_cast<EncoderSession::JpegDest*>(c->dest);
     EncoderSession* s = d->session;
@@ -398,14 +363,13 @@ kdc_status jpeg_write_leaf(EncoderSession* s, const uint8_t* rgba, size_t stride
         s->jerr.base.error_exit = jpeg_session_failure;
         s->jerr.base.output_message = jpeg_session_quiet;
         jpeg_create_compress(&s->cinfo);
-        // The armed allocator takes over (B1's err is already installed; the
-        // leaf is armed): libjpeg allocations never return NULL — failures
-        // longjmp into this leaf as KDC_OUT_OF_MEMORY.
-        s->cinfo.mem->alloc_small = jpeg_alloc_armed;
-        s->cinfo.mem->alloc_large = jpeg_alloc_large_armed;
-        s->cinfo.mem->free_pool = jpeg_free_pool_armed;
-        s->cinfo.mem->self_destruct = jpeg_self_destruct;
-        s->cinfo.client_data = s; // the armed allocator reads the session
+        // R1: libjpeg's own allocator is kept — it never returns NULL (its
+        // failures raise JERR_OUT_OF_MEMORY through the installed error
+        // manager, which longjmps into this leaf), and jpeg_destroy_compress
+        // (free_encoder_libs) frees every pool through the REAL
+        // self_destruct. No armed override: the pool buffers bypass the
+        // method pointers (jmemmgr's static allocators) and an override's
+        // self_destruct would strand them.
         s->jpeg_dest.base.init_destination = jpeg_dest_init;
         s->jpeg_dest.base.empty_output_buffer = jpeg_dest_empty;
         s->jpeg_dest.base.term_destination = jpeg_dest_term;
