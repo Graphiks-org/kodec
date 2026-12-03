@@ -152,6 +152,7 @@ struct EncoderSession {
     jpeg_compress_struct cinfo = {};
     JpegErrorLocal jerr = {};
     bool jpeg_created = false;
+    std::vector<void*> jpeg_pool;      // the armed allocations (freed at destroy)
     struct JpegDest {
         jpeg_destination_mgr base;
         EncoderSession* session = nullptr;
@@ -167,6 +168,40 @@ struct EncoderSession {
 /* The JPEG destination manager over the session's pull buffer: libjpeg
  * appends compressed bytes as it produces them; growth failures latch OOM
  * and longjmp into the entry leaf (the armed allocator policy). */
+/* The armed libjpeg allocator: installed over the default jmem manager after
+ * create, it never returns NULL (R2's bar applied to libjpeg) — an allocation
+ * failure latches OOM and longjmps into the armed entry leaf, so libjpeg's
+ * internal NULL-intolerant paths (and the downstream HUFF codes a truncated
+ * optimize pass can raise) are never reached. The allocations are tracked for
+ * free_all at destroy. */
+void* jpeg_alloc_armed(j_common_ptr cinfo, int, size_t size) {
+    auto* s = static_cast<EncoderSession*>(cinfo->client_data);
+    void* ptr = std::malloc(size);
+    if (!ptr) {
+        s->oom = true;
+        s->leaf_status = Status::OutOfMemory;
+        longjmp(s->jerr.jump, 1);
+    }
+    try {
+        s->jpeg_pool.push_back(ptr);
+    } catch (...) {
+        std::free(ptr);
+        s->oom = true;
+        s->leaf_status = Status::OutOfMemory;
+        longjmp(s->jerr.jump, 1);
+    }
+    return ptr;
+}
+void* jpeg_alloc_large_armed(j_common_ptr cinfo, int, size_t size) {
+    return jpeg_alloc_armed(cinfo, 0, size);
+}
+void jpeg_free_pool_armed(j_common_ptr cinfo, int) {
+    auto* s = static_cast<EncoderSession*>(cinfo->client_data);
+    for (void* p : s->jpeg_pool) std::free(p);
+    s->jpeg_pool.clear();
+}
+void jpeg_self_destruct(j_common_ptr) {}
+
 void jpeg_dest_init(j_compress_ptr c) {
     auto* d = reinterpret_cast<EncoderSession::JpegDest*>(c->dest);
     EncoderSession* s = d->session;
@@ -209,7 +244,6 @@ void jpeg_dest_term(j_compress_ptr c) {
     EncoderSession* s = d->session;
     s->out_size = s->out_capacity - d->base.free_in_buffer;
 }
-
 
 void jpeg_session_quiet(j_common_ptr) {}
 void jpeg_session_failure(j_common_ptr c) {
@@ -356,11 +390,22 @@ void build_iccp_in_leaf(EncoderSession* s) {
  * the session, never a jump-region object). */
 kdc_status jpeg_write_leaf(EncoderSession* s, const uint8_t* rgba, size_t stride, int32_t rows) {
     if (!s->jpeg_created) {
+        // B1 (the decoder's own pattern, jpeg_stream.cpp:86/105): the error
+        // manager is installed BEFORE create — jpeg_CreateCompress allocates
+        // twice and reports through cinfo.err, which must not be NULL.
         std::memset(&s->cinfo, 0, sizeof s->cinfo);
-        jpeg_create_compress(&s->cinfo);
         s->cinfo.err = jpeg_std_error(&s->jerr.base);
         s->jerr.base.error_exit = jpeg_session_failure;
         s->jerr.base.output_message = jpeg_session_quiet;
+        jpeg_create_compress(&s->cinfo);
+        // The armed allocator takes over (B1's err is already installed; the
+        // leaf is armed): libjpeg allocations never return NULL — failures
+        // longjmp into this leaf as KDC_OUT_OF_MEMORY.
+        s->cinfo.mem->alloc_small = jpeg_alloc_armed;
+        s->cinfo.mem->alloc_large = jpeg_alloc_large_armed;
+        s->cinfo.mem->free_pool = jpeg_free_pool_armed;
+        s->cinfo.mem->self_destruct = jpeg_self_destruct;
+        s->cinfo.client_data = s; // the armed allocator reads the session
         s->jpeg_dest.base.init_destination = jpeg_dest_init;
         s->jpeg_dest.base.empty_output_buffer = jpeg_dest_empty;
         s->jpeg_dest.base.term_destination = jpeg_dest_term;
@@ -372,13 +417,21 @@ kdc_status jpeg_write_leaf(EncoderSession* s, const uint8_t* rgba, size_t stride
         static const int lh[6][2] = {{1, 1}, {2, 1}, {2, 2}, {1, 2}, {4, 1}, {4, 2}};
         s->cinfo.image_width = static_cast<unsigned>(s->width);
         s->cinfo.image_height = static_cast<unsigned>(s->height);
-        s->cinfo.input_components = s->has_alpha && s->alpha_policy == 0 ? 3 : 3;
-        s->cinfo.in_color_space = JCS_EXT_RGB;
+        // B2: the pushed rows are always RGBA-shaped. The composite policy
+        // flattens into a packed-RGB staging row (3 components); the
+        // non-composite path feeds the RGBA rows through JCS_EXT_RGBX, whose
+        // converter reads 4 bytes per pixel and ignores the fourth (the
+        // header's "0 encodes RGB and ignores the fourth byte").
+        s->cinfo.input_components = (s->has_alpha && s->alpha_policy == 0) ? 3 : 4;
+        s->cinfo.in_color_space = (s->has_alpha && s->alpha_policy == 0) ? JCS_EXT_RGB : JCS_EXT_RGBX;
         jpeg_set_defaults(&s->cinfo);
         s->cinfo.comp_info[0].h_samp_factor = lh[s->subsampling][0];
         s->cinfo.comp_info[0].v_samp_factor = lh[s->subsampling][1];
         jpeg_set_quality(&s->cinfo, s->quality, TRUE);
-        s->cinfo.optimize_coding = TRUE;
+        // Huffman table optimization is NOT offered in v0.1 (the option is not
+        // in the documented layout; its two-pass machinery raises
+        // JERR_HUFF_MISSING_CODE under allocation exhaustion — unreachable
+        // without the optimize pass).
         if (s->progressive) jpeg_simple_progression(&s->cinfo);
         jpeg_start_compress(&s->cinfo, TRUE);
         // The ICC profile as APP2 markers ("ICC_PROFILE\0" chunking), after
@@ -445,8 +498,9 @@ kdc_status webp_stage_rows(EncoderSession* s, const uint8_t* rgba, size_t stride
         while (capacity < need) capacity *= 2;
         auto* next = static_cast<uint8_t*>(std::realloc(s->staging, capacity));
         if (!next) {
-            s->oom = true;
-            s->leaf_status = Status::OutOfMemory;
+            // M5: sticky per the session convention (the row was not accepted;
+            // the session is failed and every later call repeats the OOM).
+            s->refused = Status::OutOfMemory;
             return KDC_OUT_OF_MEMORY;
         }
         s->staging = next;
@@ -460,14 +514,22 @@ kdc_status webp_stage_rows(EncoderSession* s, const uint8_t* rgba, size_t stride
     return KDC_INFO_READY;
 }
 
-/* Frees the libpng structures (the pull buffer stays for the reads). */
-void free_png(EncoderSession* s) {
-    if (!s->png) return;
-    png_structp p = s->png;
-    png_infop i = s->info;
-    s->png = nullptr;
-    s->info = nullptr;
-    png_destroy_write_struct(&p, i ? &i : nullptr);
+/* The per-format teardown (B6: the libjpeg pools are destroyed on every
+ * path — jpeg_destroy_compress frees the permanent pool; the armed
+ * allocations die through free_all in its self-destruct sequence; the pull
+ * buffer stays for the reads). */
+void free_encoder_libs(EncoderSession* s) {
+    if (s->png) {
+        png_structp p = s->png;
+        png_infop i = s->info;
+        s->png = nullptr;
+        s->info = nullptr;
+        png_destroy_write_struct(&p, i ? &i : nullptr);
+    }
+    if (s->jpeg_created) {
+        jpeg_destroy_compress(&s->cinfo);
+        s->jpeg_created = false;
+    }
 }
 
 /* The encoder refusal -> the C status: the options-vector refusal is the
@@ -620,10 +682,15 @@ kdc_status kdc_encoder_write(kdc_encoder* encoder, const uint8_t* rgba, size_t s
         // The JPEG leaf: the libjpeg errors longjmp through jerr.jump.
         if (setjmp(s->jerr.jump)) {
             s->leaf_armed = false;
-            const Status st = jpeg_leaf_status(s->jerr);
+            // B5: the session's own latches (the destination manager, the
+            // composite row) classify FIRST; libjpeg's msg_code is the
+            // fallback for libjpeg-internal failures.
+            const Status st = (s->oom || s->leaf_status == Status::OutOfMemory)
+                ? Status::OutOfMemory
+                : jpeg_leaf_status(s->jerr);
             std::free(s->rgb_row);
             s->rgb_row = nullptr;
-            free_png(s);
+            free_encoder_libs(s);
             s->finished = true;
             s->refused = st; // the sticky verdict repeats on the later calls
             return map_encode_refusal(st);
@@ -639,11 +706,9 @@ kdc_status kdc_encoder_write(kdc_encoder* encoder, const uint8_t* rgba, size_t s
     if (s->format == KDC_FORMAT_WEBP) {
         // The WebP body is return-code based (libwebp never longjmps): the
         // staging copies report KDC_OUT_OF_MEMORY directly (nothing to unwind).
-        s->leaf_armed = true;
         s->oom = false;
         s->leaf_status = Status::InternalError;
         const kdc_status status = webp_stage_rows(s, rgba, stride, rows);
-        s->leaf_armed = false;
         return status;
     }
     if (setjmp(png_jmpbuf(s->png))) {
@@ -652,7 +717,7 @@ kdc_status kdc_encoder_write(kdc_encoder* encoder, const uint8_t* rgba, size_t s
         s->staging = nullptr;
         s->staging_size = 0;
         const Status st = s->leaf_status == Status::OutOfMemory ? Status::OutOfMemory : Status::InternalError;
-        free_png(s);
+        free_encoder_libs(s);
         s->finished = true;
         s->refused = st; // the sticky verdict repeats on the later calls
         return map_encode_refusal(st);
@@ -735,10 +800,11 @@ kdc_status kdc_encoder_finish(kdc_encoder* encoder) {
         // buffer here).
         if (setjmp(s->jerr.jump)) {
             s->leaf_armed = false;
-            const Status st = jpeg_leaf_status(s->jerr);
+
+            const Status st = s->oom ? Status::OutOfMemory : jpeg_leaf_status(s->jerr);
             std::free(s->rgb_row);
             s->rgb_row = nullptr;
-            free_png(s);
+            free_encoder_libs(s);
             s->finished = true;
             s->refused = st;
             return map_encode_refusal(st);
@@ -748,7 +814,7 @@ kdc_status kdc_encoder_finish(kdc_encoder* encoder) {
         s->leaf_status = Status::InternalError;
         jpeg_finish_compress(&s->cinfo);
         s->leaf_armed = false;
-        free_png(s);
+        free_encoder_libs(s);
         s->finished = true;
         return KDC_FRAME_DONE;
     }
@@ -756,18 +822,27 @@ kdc_status kdc_encoder_finish(kdc_encoder* encoder) {
         // The whole-frame encode: import the staged RGBA, encode through the
         // session's writer (the pull buffer), assemble the ICC chunk when an
         // ICC intent was requested (WebP has no sRGB chunk). Failures are
-        // return codes: OOM codes classify OutOfMemory truthfully.
-        s->leaf_armed = true;
+        // return codes: OOM codes classify OutOfMemory truthfully. B4: the
+        // session becomes terminal on EVERY completion path.
         s->oom = false;
         s->leaf_status = Status::InternalError;
         WebPPicture picture{};
-        if (!WebPPictureInit(&picture)) return KDC_INVALID_ARGUMENT;
+        if (!WebPPictureInit(&picture)) {
+            s->refused = Status::InternalError;
+
+            return KDC_INTERNAL;
+        }
         picture.width = s->width;
         picture.height = s->height;
         picture.use_argb = s->lossless != 0;
-        if (!WebPPictureImportRGBA(&picture, s->staging, s->width * 4)) {
+        // B3: has_alpha 0 imports without an alpha plane (WebPPictureImportRGBX
+        // — no ALPH chunk, the filler byte never becomes alpha); has_alpha 1
+        // imports the straight alpha as-is (no premultiplication).
+        const bool imported = s->has_alpha
+            ? WebPPictureImportRGBA(&picture, s->staging, s->width * 4)
+            : WebPPictureImportRGBX(&picture, s->staging, s->width * 4);
+        if (!imported) {
             WebPPictureFree(&picture);
-            s->leaf_armed = false;
             s->refused = Status::OutOfMemory;
             return KDC_OUT_OF_MEMORY;
         }
@@ -799,6 +874,7 @@ kdc_status kdc_encoder_finish(kdc_encoder* encoder) {
             WebPPictureFree(&picture);
             s->leaf_armed = false;
             s->refused = Status::InternalError;
+
             return KDC_INTERNAL;
         }
         config.lossless = s->lossless != 0;
@@ -807,8 +883,12 @@ kdc_status kdc_encoder_finish(kdc_encoder* encoder) {
             const bool oom = s->oom || picture.error_code == VP8_ENC_ERROR_OUT_OF_MEMORY ||
                              picture.error_code == VP8_ENC_ERROR_BITSTREAM_OUT_OF_MEMORY;
             WebPPictureFree(&picture);
-            s->leaf_armed = false;
+            std::free(s->staging);
+            s->staging = nullptr;
+            s->staging_size = 0;
+            s->finished = true;
             s->refused = oom ? Status::OutOfMemory : Status::InternalError;
+
             return map_encode_refusal(s->refused);
         }
         WebPPictureFree(&picture);
@@ -819,45 +899,48 @@ kdc_status kdc_encoder_finish(kdc_encoder* encoder) {
             WebPData icc{s->profile.data(), s->profile.size()};
             WebPMux* mux = WebPMuxNew();
             if (!mux) {
-                s->leaf_armed = false;
                 s->refused = Status::OutOfMemory;
+                s->finished = true;
                 return KDC_OUT_OF_MEMORY;
             }
             kdc_status status = KDC_INTERNAL;
             WebPData assembled{};
-            if (WebPMuxSetImage(mux, &encoded, 0) == WEBP_MUX_OK &&
-                WebPMuxSetChunk(mux, "ICCP", &icc, 0) == WEBP_MUX_OK &&
-                WebPMuxAssemble(mux, &assembled) == WEBP_MUX_OK) {
-                // Replace the pull buffer with the assembled stream.
+            const WebPMuxError set_image = WebPMuxSetImage(mux, &encoded, 0);
+            const WebPMuxError set_chunk = set_image == WEBP_MUX_OK ? WebPMuxSetChunk(mux, "ICCP", &icc, 0) : WEBP_MUX_OK;
+            const WebPMuxError assembled_ok = set_chunk == WEBP_MUX_OK ? WebPMuxAssemble(mux, &assembled) : WEBP_MUX_OK;
+            if (set_image == WEBP_MUX_OK && set_chunk == WEBP_MUX_OK && assembled_ok == WEBP_MUX_OK) {
+                // B4: terminal on the mux success path too — the pull buffer
+                // takes ownership of libwebp's allocation (no copy).
                 std::free(s->out);
-                s->out = static_cast<uint8_t*>(std::malloc(assembled.size));
-                if (s->out) {
-                    std::memcpy(s->out, assembled.bytes, assembled.size);
-                    s->out_size = assembled.size;
-                    s->out_capacity = assembled.size;
-                    s->out_pulled = 0;
-                    status = KDC_FRAME_DONE;
-                } else {
-                    status = KDC_OUT_OF_MEMORY;
-                    s->refused = Status::OutOfMemory;
-                }
+                s->out = const_cast<uint8_t*>(assembled.bytes);
+                s->out_size = assembled.size;
+                s->out_capacity = assembled.size;
+                s->out_pulled = 0;
+                assembled.bytes = nullptr; // owned by the session now
+                assembled.size = 0;
+                status = KDC_FRAME_DONE;
+            } else if (set_image == WEBP_MUX_MEMORY_ERROR || set_chunk == WEBP_MUX_MEMORY_ERROR ||
+                       assembled_ok == WEBP_MUX_MEMORY_ERROR) {
+                status = KDC_OUT_OF_MEMORY;
+                s->refused = Status::OutOfMemory;
             } else {
+                // The mux assembles the validated encode; its failures under
+                // this session are exhaustion-shaped (v0.1: mapped to OOM —
+                // the sweep's webp-icc shapes prove it).
                 status = KDC_OUT_OF_MEMORY;
                 s->refused = Status::OutOfMemory;
             }
             WebPDataClear(&assembled);
             WebPMuxDelete(mux);
-            s->leaf_armed = false;
             std::free(s->staging);
             s->staging = nullptr;
             s->staging_size = 0;
-            if (status != KDC_FRAME_DONE) s->finished = true;
+            s->finished = true; // B4: terminal on every completion path
             return status;
         }
         std::free(s->staging);
         s->staging = nullptr;
         s->staging_size = 0;
-        s->leaf_armed = false;
         s->finished = true; // the stream is complete and drained below
         return KDC_FRAME_DONE;
     }
@@ -867,7 +950,7 @@ kdc_status kdc_encoder_finish(kdc_encoder* encoder) {
         s->staging = nullptr;
         s->staging_size = 0;
         const Status st = s->leaf_status == Status::OutOfMemory ? Status::OutOfMemory : Status::InternalError;
-        free_png(s);
+        free_encoder_libs(s);
         s->finished = true;
         s->refused = st;
         return map_encode_refusal(st);
@@ -877,7 +960,7 @@ kdc_status kdc_encoder_finish(kdc_encoder* encoder) {
     s->leaf_status = Status::InternalError;
     png_write_end(s->png, s->info);
     s->leaf_armed = false;
-    free_png(s);
+    free_encoder_libs(s);
     s->finished = true;
     return KDC_FRAME_DONE;
 }
@@ -885,7 +968,7 @@ kdc_status kdc_encoder_finish(kdc_encoder* encoder) {
 void kdc_encoder_free(kdc_encoder* encoder) {
     if (!encoder) return;
     auto* s = reinterpret_cast<EncoderSession*>(encoder);
-    free_png(s);
+    free_encoder_libs(s);
     std::free(s->staging);
     std::free(s->out);
     delete s;

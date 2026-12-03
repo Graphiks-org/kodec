@@ -175,7 +175,9 @@ static void rgb_path_and_iccp_payload() {
     kdc_status last = KDC_NEED_INPUT;
     const std::vector<uint8_t> encoded = drain(rgb, 4096, &last);
     CHECK(last == KDC_FRAME_DONE);
-    // The IHDR colour type is 2 (RGB): byte 25 is the IHDR colour-type field.
+    // The IHDR colour type is 2 (RGB): byte 25 is the IHDR colour-type field
+    // (guarded: indexed only past a real encode).
+    CHECK(encoded.size() > 25);
     CHECK(encoded[25] == 2);
     kdc_encoder_free(rgb);
 
@@ -217,6 +219,7 @@ static void rgb_path_and_iccp_payload() {
     CHECK(ps == KDC_INFO_READY);
     profile.resize(written);
     CHECK(profile == icc);
+    kdc_decoder_free(d);
     kdc_encoder_free(icc_e);
 }
 
@@ -293,10 +296,6 @@ static void jpeg_options_profiles_and_round_trip() {
             if (delta > max_delta) max_delta = delta;
         }
     CHECK(max_delta <= 24);
-    { std::FILE* f = std::fopen("/tmp/dbg.jpg", "wb"); std::fwrite(jpeg_bytes.data(), 1, jpeg_bytes.size(), f); std::fclose(f); }
-    { std::FILE* f = std::fopen("/tmp/dbg_src.rgba", "wb"); std::fwrite(rgba.data(), 1, rgba.size(), f); std::fclose(f); }
-    { std::FILE* f = std::fopen("/tmp/dbg_back.rgba", "wb"); std::fwrite(back.data(), 1, back.size(), f); std::fclose(f); }
-    std::fprintf(stderr, "DBG max_delta=%d jpeg=%zu\n", max_delta, jpeg_bytes.size());
     kdc_decoder_free(d);
 
     // Determinism: the same encode twice → the same bytes.
@@ -369,7 +368,8 @@ static void jpeg_options_profiles_and_round_trip() {
 
     // The alpha policies: composite flattens over black; REFUSE is sticky.
     {
-        // A flat RGBA: R=200 G=100 B=50 A=128 → the composite is (101, 51, 26).
+        // A flat RGBA: R=200 G=100 B=50 A=128 → the composite (§6.6 #2
+        // rounding (c*a+127)/255) is (100, 50, 25).
         std::vector<uint8_t> flat(stride * size_t(h));
         for (size_t i = 0; i < flat.size(); i += 4) {
             flat[i + 0] = 200;
@@ -412,8 +412,9 @@ static void jpeg_options_profiles_and_round_trip() {
         kdc_decoder_free(cd);
     }
     {
-        // REFUSE: an alpha-bearing request latches UNSUPPORTED at the first write
-        // (and repeats); a has_alpha = 0 request with the same policy encodes.
+        // REFUSE: an alpha-bearing request latches UNSUPPORTED at new (the
+        // sticky refusal; write and finish repeat it); a has_alpha = 0 request
+        // with the same policy encodes.
         const auto refuse = jpeg_options(90, 2, 0, 1);
         kdc_encoder* re = kdc_encoder_new(KDC_FORMAT_JPEG, w, h, 1, nullptr, 0, refuse.data(), 4);
         CHECK(re != nullptr);
@@ -537,10 +538,7 @@ static void webp_options_profiles_and_round_trip() {
             size_t probe_written = 0;
             CHECK(kdc_encoder_read(e, probe, sizeof probe, &probe_written) == KDC_NEED_INPUT);
         }
-        const kdc_status fin = kdc_encoder_finish(e);
-        std::fprintf(stderr, "DBG webp finish=%d\n", int(fin));
-        CHECK(fin == KDC_FRAME_DONE);
-        std::fprintf(stderr, "DBG webp finish done\n");
+        CHECK(kdc_encoder_finish(e) == KDC_FRAME_DONE);
         kdc_status last = KDC_NEED_INPUT;
         std::vector<uint8_t> webp_bytes;
         uint8_t buf[4096];
@@ -579,10 +577,7 @@ static void webp_options_profiles_and_round_trip() {
         kdc_encoder* e = kdc_encoder_new(KDC_FORMAT_WEBP, w, h, 1, icc, sizeof icc, options.data(), 2);
         CHECK(e != nullptr);
         CHECK(kdc_encoder_write(e, rgba.data(), rgba.size(), stride, h) == KDC_INFO_READY);
-        const kdc_status fin = kdc_encoder_finish(e);
-        std::fprintf(stderr, "DBG webp finish=%d\n", int(fin));
-        CHECK(fin == KDC_FRAME_DONE);
-        std::fprintf(stderr, "DBG webp finish done\n");
+        CHECK(kdc_encoder_finish(e) == KDC_FRAME_DONE);
         kdc_status last = KDC_NEED_INPUT;
         std::vector<uint8_t> webp_bytes;
         uint8_t buf[4096];
@@ -676,6 +671,162 @@ static void webp_options_profiles_and_round_trip() {
         CHECK(kdc_encoder_read(nb, probe, sizeof probe, &probe_written) == KDC_NEED_INPUT);
         kdc_encoder_free(nb);
     }
+}
+
+static std::vector<int32_t> webp_none(int32_t lossless, int32_t quality) {
+    return {lossless, quality};
+}
+
+static void has_alpha_zero_jpeg_and_webp() {
+    // B2/B3: has_alpha = 0 means "the pushed rows' fourth byte is ignored" —
+    // the RGB columns are exact for every filler byte, no alpha plane is
+    // encoded (JPEG: no such concept; WebP: no ALPH chunk, lossless alpha 255).
+    const int w = 16, h = 16;
+    const size_t stride = size_t(w) * 4;
+    std::vector<uint8_t> rgba(stride * size_t(h));
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+        const size_t o = size_t(y) * stride + size_t(x) * 4;
+        rgba[o + 0] = uint8_t((x * 16) & 0xFF);
+        rgba[o + 1] = uint8_t((y * 16) & 0xFF);
+        rgba[o + 2] = uint8_t(0x40);
+        rgba[o + 3] = uint8_t((x + y) % 2 ? 0 : 255); // the filler varies
+    }
+    const auto jpeg_options = [](int32_t quality, int32_t sub, int32_t prog, int32_t alpha_policy) {
+        return std::vector<int32_t>{quality, sub, prog, alpha_policy};
+    };
+
+    // B2: the JPEG has_alpha = 0 twin matches the opaque truth (the filler byte
+    // ignored, never shifted into a channel).
+    std::vector<uint8_t> jpeg_opaque, jpeg_zero;
+    for (const int has_alpha : {1, 0}) {
+        const auto options = jpeg_options(100, 0, 0, 0);
+        kdc_encoder* e = kdc_encoder_new(KDC_FORMAT_JPEG, w, h, has_alpha, nullptr, 0, options.data(), 4);
+        CHECK(e != nullptr);
+        CHECK(kdc_encoder_write(e, rgba.data(), rgba.size(), stride, h) == KDC_INFO_READY);
+        CHECK(kdc_encoder_finish(e) == KDC_FRAME_DONE);
+        kdc_status last = KDC_NEED_INPUT;
+        std::vector<uint8_t> bytes;
+        uint8_t buf[4096];
+        size_t written = 0;
+        while ((last = kdc_encoder_read(e, buf, sizeof buf, &written)) == KDC_INFO_READY)
+            bytes.insert(bytes.end(), buf, buf + written);
+        (has_alpha ? jpeg_opaque : jpeg_zero) = bytes;
+        kdc_encoder_free(e);
+    }
+    kdc_decoder* jd = kdc_decoder_new();
+    CHECK(jd != nullptr);
+    CHECK(kdc_decoder_push(jd, jpeg_zero.data(), jpeg_zero.size()) == KDC_NEED_INPUT);
+    kdc_decoder_eof(jd);
+    kdc_info jinfo{};
+    CHECK(kdc_decoder_info(jd, &jinfo) == KDC_INFO_READY);
+    CHECK(jinfo.width == w && jinfo.height == h);
+    const kdc_output jwhole{};
+    CHECK(kdc_decoder_configure(jd, &jwhole) == KDC_INFO_READY);
+    std::vector<uint8_t> jback(stride * size_t(h));
+    int32_t rows = 0;
+    CHECK(kdc_decoder_read(jd, jback.data(), jback.size(), stride, h, &rows) == KDC_FRAME_DONE);
+    // The pixel truth: q100/S444 is near-exact — the RGB columns must match the
+    // source within the lossy noise (the B2 corruption produced deltas > 200).
+    int max_delta = 0;
+    for (int i = 0; i < w * h; ++i) {
+        const int expected[3] = {(i % w) * 16, (i / w) * 16, 0x40};
+        for (int c = 0; c < 3; ++c) {
+            const int d = std::abs((int(jback[size_t(i) * 4 + size_t(c)]) & 0xFF) - expected[c]);
+            if (d > max_delta) max_delta = d;
+        }
+    }
+    CHECK(max_delta <= 8);
+    kdc_decoder_free(jd);
+
+    // B3: the WebP has_alpha = 0 lossless encode has no ALPH chunk and decodes
+    // to the exact RGB with alpha 255.
+    const uint8_t icc[16] = {0, 0, 0, 16, 't', 'e', 's', 't', '-', 'i', 'c', 'c', 0, 0, 0, 0};
+    (void)icc;
+    kdc_encoder* we = kdc_encoder_new(KDC_FORMAT_WEBP, w, h, 0, nullptr, 0, webp_none(1, 80).data(), 2);
+    CHECK(we != nullptr);
+    CHECK(kdc_encoder_write(we, rgba.data(), rgba.size(), stride, h) == KDC_INFO_READY);
+    CHECK(kdc_encoder_finish(we) == KDC_FRAME_DONE);
+    kdc_status wl = KDC_NEED_INPUT;
+    std::vector<uint8_t> wbytes;
+    uint8_t wbuf[4096];
+    size_t wwritten = 0;
+    while ((wl = kdc_encoder_read(we, wbuf, sizeof wbuf, &wwritten)) == KDC_INFO_READY)
+        wbytes.insert(wbytes.end(), wbuf, wbuf + wwritten);
+    bool alph = false;
+    for (size_t i = 0; i + 4 < wbytes.size(); ++i)
+        if (std::memcmp(wbytes.data() + i, "ALPH", 4) == 0) alph = true;
+    CHECK(!alph);
+    kdc_encoder_free(we);
+    kdc_decoder* wd = kdc_decoder_new();
+    CHECK(wd != nullptr);
+    CHECK(kdc_decoder_push(wd, wbytes.data(), wbytes.size()) == KDC_NEED_INPUT);
+    kdc_decoder_eof(wd);
+    kdc_info winfo{};
+    CHECK(kdc_decoder_info(wd, &winfo) == KDC_INFO_READY);
+    std::vector<uint8_t> wback(stride * size_t(h));
+    const kdc_output wwhole{};
+    int32_t wrows = 0;
+    CHECK(kdc_decoder_configure(wd, &wwhole) == KDC_INFO_READY);
+    CHECK(kdc_decoder_read(wd, wback.data(), wback.size(), stride, h, &wrows) == KDC_FRAME_DONE);
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+        const size_t o = size_t(y) * stride + size_t(x) * 4;
+        CHECK((wback[o + 0] & 0xFF) == uint8_t((x * 16) & 0xFF));
+        CHECK((wback[o + 1] & 0xFF) == uint8_t((y * 16) & 0xFF));
+        CHECK((wback[o + 3] & 0xFF) == 255); // no alpha plane: opaque
+    }
+    kdc_decoder_free(wd);
+}
+
+/* B4: an ICC WebP session reaches a truthful terminal verdict — the pull
+ * drains to KDC_FRAME_DONE, a repeat finish answers KDC_FRAME_DONE, a write
+ * after finish is KDC_INVALID_ARGUMENT, and the pulled bytes decode through
+ * kodec with the embedded profile intact. */
+static void icc_webp_reaches_terminal() {
+    const int w = 16, h = 16;
+    const size_t stride = size_t(w) * 4;
+    std::vector<uint8_t> rgba(stride * size_t(h), 0);
+    for (int i = 0; i < w * h; ++i) rgba[size_t(i) * 4 + 3] = 255;
+    std::vector<uint8_t> icc(5000);
+    for (size_t i = 0; i < icc.size(); ++i) icc[i] = uint8_t((i * 31 + 7) & 0xFF);
+    const int32_t options[2] = {1, 80}; // lossless: the pixel truth is exact
+    kdc_encoder* e = kdc_encoder_new(KDC_FORMAT_WEBP, w, h, 1, icc.data(), icc.size(), options, 2);
+    CHECK(e != nullptr);
+    CHECK(kdc_encoder_write(e, rgba.data(), rgba.size(), stride, h) == KDC_INFO_READY);
+    CHECK(kdc_encoder_finish(e) == KDC_FRAME_DONE);
+    // The pull drains to the terminal FRAME_DONE (B4: never NEED_INPUT after).
+    std::vector<uint8_t> webp;
+    uint8_t buf[4096];
+    size_t written = 0;
+    kdc_status last = KDC_NEED_INPUT;
+    while ((last = kdc_encoder_read(e, buf, sizeof buf, &written)) == KDC_INFO_READY)
+        webp.insert(webp.end(), buf, buf + written);
+    CHECK(last == KDC_FRAME_DONE);
+    CHECK(kdc_encoder_read(e, buf, sizeof buf, &written) == KDC_FRAME_DONE);
+    // A repeat finish answers FRAME_DONE (never a false OOM).
+    CHECK(kdc_encoder_finish(e) == KDC_FRAME_DONE);
+    // A write after finish is KDC_INVALID_ARGUMENT.
+    CHECK(kdc_encoder_write(e, rgba.data(), rgba.size(), stride, 1) == KDC_INVALID_ARGUMENT);
+    kdc_encoder_free(e);
+    // The bytes decode through kodec: dims + the ICC payload identical.
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    CHECK(kdc_decoder_push(d, webp.data(), webp.size()) == KDC_NEED_INPUT);
+    kdc_decoder_eof(d);
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.width == w && info.height == h);
+    const kdc_output whole{};
+    CHECK(kdc_decoder_configure(d, &whole) == KDC_INFO_READY);
+    std::vector<uint8_t> back(stride * size_t(h));
+    int32_t back_rows = 0;
+    CHECK(kdc_decoder_read(d, back.data(), back.size(), stride, h, &back_rows) == KDC_FRAME_DONE);
+    CHECK(back == rgba);
+    std::vector<uint8_t> profile(64 * 1024);
+    size_t pwritten = 0;
+    CHECK(kdc_decoder_profile(d, profile.data(), profile.size(), &pwritten) == KDC_INFO_READY);
+    profile.resize(pwritten);
+    CHECK(profile == icc);
+    kdc_decoder_free(d);
 }
 
 int main(int argc, char** argv) {

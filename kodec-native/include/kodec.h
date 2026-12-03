@@ -233,9 +233,8 @@ KODEC_API kdc_status kdc_decoder_read_planes(kdc_decoder* decoder, uint8_t* y, s
  *
  * kdc_encoder_new(format, width, height, has_alpha, profile, profile_size,
  *                 options, option_count)
- * - format: a kdc_format value. PNG (KDC_FORMAT_PNG) is implemented; JPEG and
- *   WebP answer KDC_UNSUPPORTED until their encoders land; any other value is
- *   KDC_INVALID_ARGUMENT.
+ * - format: a kdc_format value. PNG, JPEG and WebP are implemented; any other
+ *   value is KDC_INVALID_ARGUMENT.
  * - width/height: positive pixel dimensions; non-positive is
  *   KDC_INVALID_ARGUMENT, dimensions (or their RGBA staging) beyond the
  *   session's guards are KDC_LIMIT.
@@ -268,35 +267,43 @@ KODEC_API kdc_status kdc_decoder_read_planes(kdc_decoder* decoder, uint8_t* y, s
  *     The JPEG and WebP layouts:
  *     JPEG (option_count == 4): [quality, chroma_subsampling, progressive,
  *                                 alpha_policy]
- *       quality:            1..100 (libjpeg's quality scale; 0 is rejected —
- *                           it produces degenerate streams).
+ *       quality:            1..100 — kodec's wire choice (libjpeg itself
+ *                           clamps 0 to 1; kodec rejects 0 so the range is
+ *                           explicit and the public surface mirrors it).
  *       chroma_subsampling: a kdc_chroma value (0 444, 1 422, 2 420, 3 440,
  *                           4 411, 5 410) — the luma h/v sampling factors are
  *                           1x1/2x1/2x2/1x2/4x1/4x2 respectively, chroma 1x1.
  *       progressive:        0 baseline, 1 progressive (libjpeg's default
  *                           progressive scan script).
  *       alpha_policy:       0 composite the pushed rows' alpha over black
- *                           (RGB is premultiplied by alpha/255 before the
- *                           encode), 1 refuse an alpha-bearing request (the
- *                           session latches KDC_UNSUPPORTED; a has_alpha = 0
- *                           request encodes normally). The PUBLIC layer
- *                           validates the option against its own enum; the
- *                           engine flattens or refuses per this value.
+ *                           (each channel is scaled by alpha/255 with the
+ *                           §6.6 #2 rounding (c*a+127)/255 before the encode),
+ *                           1 refuse an alpha-bearing request (the session
+ *                           latches KDC_UNSUPPORTED; a has_alpha = 0 request
+ *                           encodes normally). The PUBLIC layer validates the
+ *                           option against its own enum; the engine flattens
+ *                           or refuses per this value.
  *     WebP (option_count == 2): [lossless, quality]
  *       lossless:           0 lossy, 1 lossless (exact pixels, alpha kept).
- *       quality:            0..100 (the WebP quality factor; lossless ignores
- *                           it).
+ *       quality:            0..100 (the WebP quality factor; in lossless mode
+ *                           it has no effect on the pixels — libwebp keeps it
+ *                           as an effort knob — and is retained for the
+ *                           lossy path). The encode method is kodec's: 3 for
+ *                           lossy, 0 for lossless.
  *     JPEG and WebP profiles: JPEG embeds an ICC profile as APP2 markers
  *     ("ICC_PROFILE\0" chunking, kodec writes the bytes as-is); an sRGB
  *     intent is the plain JFIF stream (no profile blob). WebP embeds an ICC
  *     profile as the container's ICCP chunk (bytes as-is); WebP has no sRGB
  *     chunk, so an sRGB intent encodes like untagged. Untagged writes no
  *     profile for either format. WebP keeps the pushed alpha as-is (straight
- *     alpha — no premultiplication) when has_alpha is 1. WebP's encoded
- *     bytes become pullable at finish (the whole-frame encode completes
- *     there); JPEG streams progressively like PNG. JPEG dimensions are
- *     bounded by libjpeg's 65500 guard (KDC_LIMIT), WebP's by
- *     WEBP_MAX_DIMENSION.
+ *     alpha — no premultiplication) when has_alpha is 1; with has_alpha 0 the
+ *     pushed rows' fourth byte is ignored and no alpha plane is encoded.
+ *     Pull timing per format: PNG and WebP bytes are pullable per the
+ *     paragraphs above — PNG streams as rows are pushed, WebP's whole-frame
+ *     encode completes at finish (nothing is pullable before it). JPEG's
+ *     compressed bytes are also committed at finish (the destination flush);
+ *     reads before finish answer KDC_NEED_INPUT. JPEG dimensions are bounded
+ *     by libjpeg's 65500 guard (KDC_LIMIT), WebP's by WEBP_MAX_DIMENSION.
  *
  * kdc_encoder_write(encoder, rgba, size, stride, rows): pushes [rows] whole
  * rows of RGBA pixels. Row r starts at rgba + r*stride and needs width*4
