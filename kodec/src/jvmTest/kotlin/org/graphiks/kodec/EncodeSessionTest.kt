@@ -348,17 +348,23 @@ class EncodeSessionTest {
             val rows = ByteArray(rowsPerBlock * stride)
             var pushed = 0
             var row = 0
+            var baseline = -1L
             while (row < height) {
                 val count = minOf(rowsPerBlock, height - row) * stride
                 assertEquals(Status.InfoReady, session.writeRows(rows, 0, count, stride, count / stride))
                 row += count / stride
                 pushed++
                 if (pushed == 1) {
-                    // The first push sizes the staging: the footprint is now final.
+                    // The first push sizes the staging: the footprint is now final, and
+                    // the baseline is captured HERE (inside the first-push branch — the
+                    // T5 fix-round rider; a capture after the loop could mask a
+                    // steady-state allocation).
                     assertTrue(session.arenaAllocatedBytes() < 512 * 1024, "the block bound: ${session.arenaAllocatedBytes()}")
+                    baseline = session.arenaAllocatedBytes()
+                } else {
+                    assertEquals(baseline, session.arenaAllocatedBytes(), "push #$pushed must not allocate")
                 }
             }
-            val afterFirstPush = session.arenaAllocatedBytes()
             assertEquals(Status.FrameDone, session.finish())
             // Drain through a large-capacity read (the M1 guard: bounded asks loop).
             val drained = ByteArray(64 * 1024 * 1024 / 4)
@@ -368,7 +374,7 @@ class EncodeSessionTest {
                 total += requireNotNull(pulled.value)
                 if (pulled.status != Status.InfoReady) break
             }
-            assertEquals(afterFirstPush, session.arenaAllocatedBytes(), "no allocation after the first push (O(block) proof)")
+            assertEquals(baseline, session.arenaAllocatedBytes(), "no allocation after the first push (the O(block) proof)")
             assertTrue(total > 0, "the stream drained")
             assertTrue(total < 4 * width * height, "the encoded stream is smaller than the pixels")
         } finally {
