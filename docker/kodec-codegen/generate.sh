@@ -64,20 +64,25 @@ args=(
     # (kodec.h's fixed-width types resolve from the bundle itself).
     -A -ffreestanding
 )
-# The whole libkodec C ABI: kodec.h is frozen, so this list tracks it exactly.
+# The whole libkodec C ABI: this list tracks kodec.h exactly (the decoder
+# functions of the original contract, plus the encoder session added by the
+# encoding plan's additive header amendment).
 for function in \
     kdc_decoder_new kdc_decoder_free \
     kdc_decoder_push kdc_decoder_eof \
     kdc_decoder_info kdc_decoder_profile kdc_decoder_frame kdc_decoder_planes \
     kdc_decoder_configure kdc_decoder_output_size \
-    kdc_decoder_read kdc_decoder_read_planes
+    kdc_decoder_read kdc_decoder_read_planes \
+    kdc_encoder_new kdc_encoder_free \
+    kdc_encoder_write kdc_encoder_read kdc_encoder_finish
 do
     args+=(--include-function "$function")
 done
 
-# The handle type is an opaque typedef; the four record structs ship both their
+# The handle types are opaque typedefs; the four record structs ship both their
 # layout and their typedef spelling (kodec.h defines no kdc_size struct).
 args+=(--include-typedef kdc_decoder)
+args+=(--include-typedef kdc_encoder)
 for struct in kdc_info kdc_frame kdc_output kdc_planes; do
     args+=("--include-struct" "$struct" "--include-typedef" "$struct")
 done

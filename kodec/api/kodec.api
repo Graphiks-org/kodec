@@ -339,6 +339,11 @@ public final class org/graphiks/kodec/internal/jvm/generated/Kodec_hKt {
 	public static final fun kdc_decoder_push (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;J)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final fun kdc_decoder_read (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;JJILjava/lang/foreign/MemorySegment;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final fun kdc_decoder_read_planes (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;JLjava/lang/foreign/MemorySegment;JLjava/lang/foreign/MemorySegment;J)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final fun kdc_encoder_finish (Ljava/lang/foreign/MemorySegment;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final fun kdc_encoder_free (Ljava/lang/foreign/MemorySegment;)V
+	public static final fun kdc_encoder_new (IIIILjava/lang/foreign/MemorySegment;JLjava/lang/foreign/MemorySegment;I)Ljava/lang/foreign/MemorySegment;
+	public static final fun kdc_encoder_read (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;JLjava/lang/foreign/MemorySegment;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final fun kdc_encoder_write (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;JJI)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 }
 
 public final class org/graphiks/kodec/internal/jvm/generated/kdc_blend : java/lang/Enum {
@@ -579,6 +584,7 @@ public final class org/graphiks/kodec/internal/jvm/generated/kdc_status : java/l
 	public static final field KDC_INFO_READY Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final field KDC_INTERNAL Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final field KDC_INVALID_ARGUMENT Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final field KDC_INVALID_OPTIONS Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final field KDC_LIMIT Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final field KDC_NEED_INPUT Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final field KDC_OUT_OF_MEMORY Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
