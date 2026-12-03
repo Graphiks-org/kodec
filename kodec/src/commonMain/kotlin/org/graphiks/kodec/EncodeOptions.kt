@@ -53,7 +53,9 @@ public sealed interface EncodeOptions {
 
 /** The PNG per-row filter strategy (design §6.5). */
 public enum class PngFilter {
-    /** The library's per-row adaptive selection (all filters tried). */
+    /** The library's default heuristic (native code 6 — byte-identical to
+     *  code 5, the explicit per-row all-filters selection, for 8-bit RGB/A
+     *  today). */
     ADAPTIVE,
 
     /** No filtering (native code 0). */

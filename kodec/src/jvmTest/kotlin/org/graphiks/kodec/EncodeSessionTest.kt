@@ -9,10 +9,12 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.io.Buffer
+import org.graphiks.kodec.internal.jvm.KodecEncoder
 import org.graphiks.kodec.internal.jvm.KodecEncoderSession
 import org.graphiks.kodec.internal.jvm.KodecLibrary
 import org.graphiks.kodec.internal.jvm.Status
 import org.graphiks.kodec.internal.jvm.generated.kdc_status
+import kotlin.test.assertIs
 import org.graphiks.kodec.internal.jvm.statusOf
 
 /**
@@ -20,8 +22,11 @@ import org.graphiks.kodec.internal.jvm.statusOf
  * corpus samples re-encode pixel-identical when the format is lossless),
  * determinism, the §6.6 #12 profile pass-through, the JPEG alpha policies,
  * the BGRA staging swap, the sink discipline, and the session lifetime
- * (double-close safe, dead after close). The OOM/sticky-latch mapping and
- * the pinned `KDC_INVALID_OPTIONS` status mapping close the adapter contract.
+ * (double-close safe, dead after close). The status mapping is pinned by the
+ * exhaustive failure() table test (the native fault sweep — kodec-native's
+ * libkodec_fault — stays the injection authority for the live latch; its
+ * export list carries no encoder symbols yet, a recorded carry-forward),
+ * and the session's native footprint is pinned O(block), not O(image).
  */
 class EncodeSessionTest {
 
@@ -280,7 +285,7 @@ class EncodeSessionTest {
         assertFailsWith<IllegalStateException> { session.finish() }
     }
 
-    // ── the status-mapping pin (the T3-carried test) ────────────────────────
+    // ── the status-mapping pins ─────────────────────────────────────────────
 
     @Test
     fun invalidOptionsMapsToStatusInvalidOptions() {
@@ -289,5 +294,216 @@ class EncodeSessionTest {
         // the facade rejects before the session, so this is a pin, not a
         // live path).
         assertEquals(Status.InvalidOptions, statusOf(kdc_status.KDC_INVALID_OPTIONS))
+    }
+
+    @Test
+    fun failureMapsEveryStatusToItsSurface() {
+        // The exhaustive mapping table: the three mapped reasons plus the
+        // please-report catch-all. The live OOM/limits latch is injected by
+        // the native fault sweep (kodec-native); JVM-side injection is not
+        // reachable (the fault variant exports no encoder symbols — the
+        // recorded carry-forward), so the mapping function is the pin.
+        for (status in Status.entries) {
+            val thrown = assertFailsWith<RuntimeException> { KodecEncoder.failure(status, "probe") }
+            when (status) {
+                Status.InvalidOptions -> {
+                    assertIs<ImageEncodingException>(thrown)
+                    assertEquals(EncodeError.INVALID_OPTIONS, thrown.reason)
+                }
+                Status.Unsupported, Status.Limit -> {
+                    assertIs<ImageEncodingException>(thrown)
+                    assertEquals(EncodeError.UNSUPPORTED_INPUT, thrown.reason)
+                }
+                Status.OutOfMemory -> {
+                    assertIs<ImageEncodingException>(thrown)
+                    assertEquals(EncodeError.UNSUPPORTED_INPUT, thrown.reason)
+                    assertTrue(thrown.cause is OutOfMemoryError, "the OOM cause is inspectable: ${thrown.cause}")
+                }
+                else -> {
+                    assertEquals(KodecException::class, thrown::class, "the exact catch-all type for $status")
+                    assertTrue("please report" in thrown.message!!, "the catch-all names itself: ${thrown.message}")
+                }
+            }
+        }
+    }
+
+    // ── the bounded native footprint (B1's structural proof) ────────────────
+
+    @Test
+    fun arenaFootprintIsBoundedByTheBlockNotTheImage() {
+        // A 2000×2000 opaque image (15.6 MB of pixels → 63 pushes of ≤ 256 KiB):
+        // the arena's total allocations stay O(block) — the first push sizes the
+        // staging, every later push reuses it (zero allocations in steady state),
+        // so the native copy is bounded while the encode runs, not a second
+        // O(image) copy.
+        val width = 2000
+        val height = 2000
+        val stride = width * 4
+        val session = KodecEncoderSession.open(
+            ImageFormat.PNG, width, height, hasAlpha = false,
+            profile = ColorProfile.Untagged, options = EncodeOptions.Png(),
+        )
+        try {
+            val rowsPerBlock = maxOf(1, KodecEncoderSession.WRITE_BLOCK_BYTES / stride)
+            val rows = ByteArray(rowsPerBlock * stride)
+            var pushed = 0
+            var row = 0
+            while (row < height) {
+                val count = minOf(rowsPerBlock, height - row) * stride
+                assertEquals(Status.InfoReady, session.writeRows(rows, 0, count, stride, count / stride))
+                row += count / stride
+                pushed++
+                if (pushed == 1) {
+                    // The first push sizes the staging: the footprint is now final.
+                    assertTrue(session.arenaAllocatedBytes() < 512 * 1024, "the block bound: ${session.arenaAllocatedBytes()}")
+                }
+            }
+            val afterFirstPush = session.arenaAllocatedBytes()
+            assertEquals(Status.FrameDone, session.finish())
+            // Drain through a large-capacity read (the M1 guard: bounded asks loop).
+            val drained = ByteArray(64 * 1024 * 1024 / 4)
+            var total = 0L
+            while (true) {
+                val pulled = session.read(drained, 0, drained.size)
+                total += requireNotNull(pulled.value)
+                if (pulled.status != Status.InfoReady) break
+            }
+            assertEquals(afterFirstPush, session.arenaAllocatedBytes(), "no allocation after the first push (O(block) proof)")
+            assertTrue(total > 0, "the stream drained")
+            assertTrue(total < 4 * width * height, "the encoded stream is smaller than the pixels")
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun largeCapacityReadPullsExactlyTheStream() {
+        // The reviewer's overrun probe shape: a 400 000-byte capacity against the
+        // 65 536-byte staging must produce EXACTLY the facade's stream — the read
+        // loops in staging-bounded asks, never more per native call.
+        val width = 300
+        val height = 300
+        val stride = width * 4
+        val pixels = ByteArray(stride * height) { (it % 251).toByte() }
+        val image = Image(
+            ImageSize(width, height), PixelFormat.RGBA_8888, AlphaMode.OPAQUE,
+            ColorProfile.Untagged, ExifOrientation.NORMAL, true, pixels,
+        )
+        val facadeBytes = ImageEncoder.encode(image, ImageFormat.PNG)
+
+        val session = KodecEncoderSession.open(
+            ImageFormat.PNG, width, height, hasAlpha = false,
+            profile = ColorProfile.Untagged, options = EncodeOptions.Png(),
+        )
+        try {
+            val rowsPerBlock = maxOf(1, KodecEncoderSession.WRITE_BLOCK_BYTES / stride)
+            var row = 0
+            while (row < height) {
+                val rows = minOf(rowsPerBlock, height - row)
+                assertEquals(Status.InfoReady, session.writeRows(pixels, row * stride, rows * stride, stride, rows))
+                row += rows
+            }
+            assertEquals(Status.FrameDone, session.finish())
+            val dst = ByteArray(400_000)
+            val pulled = session.read(dst, 0, dst.size)
+            assertEquals(Status.FrameDone, pulled.status, "one large pull drains the whole stream")
+            val written = requireNotNull(pulled.value)
+            assertEquals(facadeBytes.size, written, "exactly the facade's byte count")
+            assertTrue(facadeBytes.contentEquals(dst.copyOf(written)), "exactly the facade's bytes")
+        } finally {
+            session.close()
+        }
+    }
+
+    // ── the projection pins (M4) ────────────────────────────────────────────
+
+    @Test
+    fun optionsProjectionPinnedPerFormat() {
+        // PNG: the level as-is, the filter's explicit codes (ADAPTIVE is 6,
+        // the library's default heuristic — not 5, the explicit all-filters).
+        assertTrue(
+            KodecEncoderSession.projectOptions(ImageFormat.PNG, EncodeOptions.Png(compressionLevel = 0, filter = PngFilter.NONE))
+                .contentEquals(intArrayOf(0, 0)),
+        )
+        assertTrue(
+            KodecEncoderSession.projectOptions(ImageFormat.PNG, EncodeOptions.Png(filter = PngFilter.SUB))
+                .contentEquals(intArrayOf(6, 1)),
+        )
+        assertTrue(
+            KodecEncoderSession.projectOptions(ImageFormat.PNG, EncodeOptions.Png(filter = PngFilter.UP))
+                .contentEquals(intArrayOf(6, 2)),
+        )
+        assertTrue(
+            KodecEncoderSession.projectOptions(ImageFormat.PNG, EncodeOptions.Png(filter = PngFilter.AVERAGE))
+                .contentEquals(intArrayOf(6, 3)),
+        )
+        assertTrue(
+            KodecEncoderSession.projectOptions(ImageFormat.PNG, EncodeOptions.Png(filter = PngFilter.PAETH))
+                .contentEquals(intArrayOf(6, 4)),
+        )
+        assertTrue(
+            KodecEncoderSession.projectOptions(ImageFormat.PNG, EncodeOptions.Png(filter = PngFilter.ADAPTIVE))
+                .contentEquals(intArrayOf(6, 6)),
+        )
+
+        // JPEG: the chroma codes are the explicit mapping (a reordered enum
+        // must not silently flip 422/440), progressive and the alpha policy.
+        for ((sub, code) in listOf(
+            ChromaSubsampling.S444 to 0, ChromaSubsampling.S422 to 1, ChromaSubsampling.S420 to 2,
+            ChromaSubsampling.S440 to 3, ChromaSubsampling.S411 to 4, ChromaSubsampling.S410 to 5,
+        )) {
+            assertTrue(
+                KodecEncoderSession.projectOptions(
+                    ImageFormat.JPEG,
+                    EncodeOptions.Jpeg(quality = 50, chromaSubsampling = sub, progressive = true, alpha = JpegAlpha.REFUSE),
+                ).contentEquals(intArrayOf(50, code, 1, 1)),
+                "$sub must project to $code",
+            )
+        }
+        assertTrue(
+            KodecEncoderSession.projectOptions(
+                ImageFormat.JPEG, EncodeOptions.Jpeg(quality = 90, alpha = JpegAlpha.COMPOSITE_ON_BLACK),
+            ).contentEquals(intArrayOf(90, 2, 0, 0)),
+        )
+
+        // WebP: the lossless flag and the quality.
+        assertTrue(
+            KodecEncoderSession.projectOptions(ImageFormat.WEBP, EncodeOptions.Webp(lossless = true, quality = 0))
+                .contentEquals(intArrayOf(1, 0)),
+        )
+        assertTrue(
+            KodecEncoderSession.projectOptions(ImageFormat.WEBP, EncodeOptions.Webp(lossless = false, quality = 80))
+                .contentEquals(intArrayOf(0, 80)),
+        )
+    }
+
+    // ── the empty-profile refusal (M5) ──────────────────────────────────────
+
+    @Test
+    fun emptyIccProfileIsRefusedNotReinterpreted() {
+        val mire = alphaMire()
+        val empty = Image(
+            mire.size, mire.pixelFormat, mire.alphaMode, ColorProfile.Icc(ByteArray(0)), mire.orientation, mire.isComplete, mire.pixels,
+        )
+        val thrown = assertFailsWith<ImageEncodingException> { ImageEncoder.encode(empty, ImageFormat.PNG) }
+        assertEquals(EncodeError.UNSUPPORTED_INPUT, thrown.reason)
+        assertTrue("no bytes" in thrown.message!!, "the message names the empty profile: ${thrown.message}")
+        assertEquals(
+            EncodeError.UNSUPPORTED_INPUT,
+            assertFailsWith<ImageEncodingException> { ImageEncoder.encode(empty, ImageFormat.JPEG, Buffer()) }.reason,
+        )
+    }
+
+    // ── the ordering observable: invalid options never open a session ───────
+
+    @Test
+    fun invalidOptionsNeverCreateANativeSession() {
+        val mire = alphaMire()
+        val before = KodecEncoderSession.sessionsOpened.get()
+        assertFailsWith<ImageEncodingException> { ImageEncoder.encode(mire, ImageFormat.PNG, EncodeOptions.Png(compressionLevel = -1)) }
+        assertFailsWith<ImageEncodingException> { ImageEncoder.encode(mire, ImageFormat.JPEG, Buffer(), EncodeOptions.Jpeg(quality = 101)) }
+        assertEquals(before, KodecEncoderSession.sessionsOpened.get(), "no native session for an invalid request")
+        ImageEncoder.encode(mire, ImageFormat.PNG)
+        assertEquals(before + 1, KodecEncoderSession.sessionsOpened.get(), "a valid request opens exactly one session")
     }
 }

@@ -181,45 +181,58 @@ class EncodeOptionsValidationTest {
     // ── the ordering pin: validation runs before the encode work ────────────
 
     /** The PNG file magic (the first bytes of any real PNG encode). */
-    private val pngMagic = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+    private fun isPngMagic(bytes: ByteArray) = bytes.size >= 4 &&
+        bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+        bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+
+    /** A wrong-CLASS pairing is the facade-distinguishing refusal: the pure
+     *  validation answers INVALID_OPTIONS naming the pairing, while a request
+     *  that had reached the native session would surface as a plain
+     *  KodecException (please report). So the pairing assertions prove the
+     *  facade validated — no native contact. (The out-of-range sibling is
+     *  pinned session-side by the sessionsOpened counter test.) */
+    private fun assertFacadeValidated(body: () -> Unit) {
+        val thrown = assertFailsWith<ImageEncodingException> { body() }
+        assertEquals(EncodeError.INVALID_OPTIONS, thrown.reason)
+        assertTrue("do not apply to" in thrown.message!!, "the facade's pairing message: ${thrown.message}")
+    }
 
     @Test
     fun encodeSurfacesValidateBeforeTheNativeSession() {
         // All three entry points run the pure validation BEFORE any native
-        // session work: an out-of-range request surfaces INVALID_OPTIONS (a
-        // session is never opened), a valid request produces real encoded
-        // bytes, deterministic across two runs.
+        // session work: an invalid request surfaces the facade's own refusal
+        // (a wrong-class pairing cannot come from the native), a valid request
+        // produces real encoded bytes, deterministic across two runs.
         val img = image()
 
-        // 1. the ByteArray-returning overload: out-of-range never encodes.
-        assertInvalid { ImageEncoder.encode(img, ImageFormat.PNG, png(-1)) }
+        // 1. the ByteArray-returning overload.
+        assertFacadeValidated { ImageEncoder.encode(img, ImageFormat.PNG, EncodeOptions.Jpeg(quality = 90)) }
         val first = ImageEncoder.encode(img, ImageFormat.PNG, png(6))
-        assertTrue(pngMagic.decodeToString() == first.decodeToString().take(4) || first.size >= 4, "real bytes")
-        assertEquals(0x89.toByte(), first[0])
-        assertEquals(0x50, first[1].toInt())
-        assertEquals(0x4E, first[2].toInt())
-        assertEquals(0x47, first[3].toInt())
+        assertTrue(isPngMagic(first), "real bytes: ${first.toList().take(4)}")
         val second = ImageEncoder.encode(img, ImageFormat.PNG, png(6))
         assertTrue(first.contentEquals(second), "the PNG encode is deterministic")
 
-        // 2. the image → sink overload: INVALID_OPTIONS first, then real JPEG bytes.
-        assertInvalid { ImageEncoder.encode(img, ImageFormat.JPEG, Buffer(), jpeg(101)) }
-        val jpegSink = Buffer()
-        ImageEncoder.encode(img, ImageFormat.JPEG, jpegSink, jpeg(90))
-        val jpegBytes = ByteArray(1024)
-        val jpegRead = jpegSink.readAtMostTo(jpegBytes)
-        assertTrue(jpegRead >= 2, "bytes reached the sink")
-        assertEquals(0xFF.toByte(), jpegBytes[0])
-        assertEquals(0xD8.toByte(), jpegBytes[1], "a real JPEG stream (SOI)")
+        // 2. the image → sink overload.
+        assertFacadeValidated { ImageEncoder.encode(img, ImageFormat.JPEG, Buffer(), webp(80)) }
+        val jpegSinkA = Buffer()
+        ImageEncoder.encode(img, ImageFormat.JPEG, jpegSinkA, jpeg(90))
+        val jpegSinkB = Buffer()
+        ImageEncoder.encode(img, ImageFormat.JPEG, jpegSinkB, jpeg(90))
+        val jpegA = ByteArray(1024).also { jpegSinkA.readAtMostTo(it) }
+        val jpegB = ByteArray(1024).also { jpegSinkB.readAtMostTo(it) }
+        assertTrue(jpegA[0] == 0xFF.toByte() && jpegA[1] == 0xD8.toByte(), "a real JPEG stream (SOI)")
+        assertTrue(jpegA.contentEquals(jpegB), "the JPEG sink encode is deterministic")
 
-        // 3. the buffer → sink overload: INVALID_OPTIONS first, then real WebP bytes.
-        assertInvalid { ImageEncoder.encode(ImageBuffer(ImageSize(4, 4)), ImageFormat.WEBP, Buffer(), webp(-1)) }
-        val webpSink = Buffer()
-        ImageEncoder.encode(ImageBuffer(ImageSize(4, 4)), ImageFormat.WEBP, webpSink, webp(80))
-        val webpBytes = ByteArray(1024)
-        val webpRead = webpSink.readAtMostTo(webpBytes)
-        assertTrue(webpRead >= 12, "bytes reached the sink")
-        assertEquals("RIFF", String(webpBytes, 0, 4))
-        assertEquals("WEBP", String(webpBytes, 8, 4))
+        // 3. the buffer → sink overload.
+        assertFacadeValidated { ImageEncoder.encode(ImageBuffer(ImageSize(4, 4)), ImageFormat.WEBP, Buffer(), png(6)) }
+        val webpSinkA = Buffer()
+        ImageEncoder.encode(ImageBuffer(ImageSize(4, 4)), ImageFormat.WEBP, webpSinkA, webp(80))
+        val webpSinkB = Buffer()
+        ImageEncoder.encode(ImageBuffer(ImageSize(4, 4)), ImageFormat.WEBP, webpSinkB, webp(80))
+        val webpA = ByteArray(1024).also { webpSinkA.readAtMostTo(it) }
+        val webpB = ByteArray(1024).also { webpSinkB.readAtMostTo(it) }
+        assertEquals("RIFF", String(webpA, 0, 4))
+        assertEquals("WEBP", String(webpA, 8, 4))
+        assertTrue(webpA.contentEquals(webpB), "the WebP sink encode is deterministic")
     }
 }

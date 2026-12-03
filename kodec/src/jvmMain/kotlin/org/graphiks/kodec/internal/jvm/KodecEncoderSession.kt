@@ -7,6 +7,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.io.Buffer
 import kotlinx.io.RawSink
 import org.graphiks.kodec.AlphaMode
+import org.graphiks.kodec.ChromaSubsampling
 import org.graphiks.kodec.ColorProfile
 import org.graphiks.kodec.EncodeError
 import org.graphiks.kodec.EncodeOptions
@@ -65,11 +66,27 @@ internal class KodecEncoderSession private constructor(
     /** Free-once guard, safe under concurrent [close] callers (the decoder session's guard). */
     private val closed = AtomicBoolean(false)
 
+    /** The sum of every arena allocation this session made (the bounded-footprint probe). */
+    private var allocatedBytes: Long = 0L
+
     /** One shared pull staging segment: a read never allocates (bounded pull discipline). */
-    private val readStaging: MemorySegment = arena.allocate(READ_CHUNK_BYTES.toLong())
+    private val readStaging: MemorySegment = arena.allocate(READ_CHUNK_BYTES.toLong()).also {
+        allocatedBytes += READ_CHUNK_BYTES
+    }
 
     /** The `size_t* written` out-parameter of `kdc_encoder_read`. */
-    private val writtenPtr: MemorySegment = arena.allocate(ValueLayout.JAVA_LONG)
+    private val writtenPtr: MemorySegment = arena.allocate(ValueLayout.JAVA_LONG).also {
+        allocatedBytes += ValueLayout.JAVA_LONG.byteSize()
+    }
+
+    /** One reusable push staging segment, lazily sized to the largest block so far:
+     *  the native footprint of the whole encode is O(block), never O(image). */
+    private var writeStaging: MemorySegment? = null
+
+    private var writeStagingSize: Long = 0L
+
+    /** The total arena bytes this session has allocated (the structural bound assertion). */
+    internal fun arenaAllocatedBytes(): Long = allocatedBytes
 
     private fun checkOpen() {
         check(!closed.get()) { "kodec encoder session is closed" }
@@ -96,29 +113,54 @@ internal class KodecEncoderSession private constructor(
             "byteCount ($byteCount) is short of the declared rows × stride geometry"
         }
         checkBounds(rgba, offset, byteCount)
-        val segment = arena.allocate(byteCount.toLong())
+        // The reused staging: the first push sizes it (the driver's first block is the
+        // largest — later blocks are the same size or the remainder), a bigger block
+        // grows it (the old segment stays in the confined arena until close — rare by
+        // construction). Steady state: no allocation, one JVM copy into the same segment.
+        val staging = writeStaging
+        val segment = if (staging != null && byteCount.toLong() <= writeStagingSize) {
+            staging
+        } else {
+            arena.allocate(byteCount.toLong()).also {
+                allocatedBytes += byteCount
+                writeStaging = it
+                writeStagingSize = byteCount.toLong()
+            }
+        }
         MemorySegment.copy(rgba, offset, segment, ValueLayout.JAVA_BYTE, 0, byteCount)
         return statusOf(kdc_encoder_write(encoder, segment, byteCount.toLong(), stride.toLong(), rows))
     }
 
     /**
-     * Pulls at most `capacity` encoded bytes into `dst[offset…]` through the shared staging
-     * segment; the value is the byte count (0 only for a NEED_INPUT/FRAME_DONE verdict).
-     * Copy-back is exactly `written` bytes — nothing beyond what native delivered.
+     * Pulls up to `capacity` encoded bytes into `dst[offset…]`; the value is the total byte
+     * count pulled (0 only for a NEED_INPUT/FRAME_DONE verdict). Any capacity is safe: the
+     * native is asked at most [READ_CHUNK_BYTES] per call (the staging segment's exact size
+     * — it can never be over-read), and the caller's buffer fills through repeated bounded
+     * pulls until it is full or the stream answers NEED_INPUT (nothing buffered) or
+     * FRAME_DONE (finished and drained). A READY ask always makes progress (the native
+     * guarantees ≥ 1 byte), so the loop terminates.
      */
     fun read(dst: ByteArray, offset: Int = 0, capacity: Int = dst.size - offset): Statused<Int> {
         checkOpen()
         checkBounds(dst, offset, capacity)
         require(capacity > 0) { "capacity ($capacity) must be > 0" }
-        val raw = kdc_encoder_read(encoder, readStaging, capacity.toLong(), writtenPtr)
-        val written = writtenPtr.get(ValueLayout.JAVA_LONG, 0L)
-        require(written in 0L..capacity.toLong()) {
-            "kdc_encoder_read wrote $written bytes into a $capacity-byte window (contract violation)"
+        var total = 0
+        while (total < capacity) {
+            val ask = minOf(capacity - total, READ_CHUNK_BYTES)
+            val raw = statusOf(kdc_encoder_read(encoder, readStaging, ask.toLong(), writtenPtr))
+            val written = writtenPtr.get(ValueLayout.JAVA_LONG, 0L)
+            require(written in 0L..ask.toLong()) {
+                "kdc_encoder_read wrote $written bytes into a $ask-byte window (contract violation)"
+            }
+            if (raw == Status.InfoReady && written > 0L) {
+                MemorySegment.copy(readStaging, ValueLayout.JAVA_BYTE, 0L, dst, offset + total, written.toInt())
+                total += written.toInt()
+            } else {
+                // NEED_INPUT (nothing buffered) or FRAME_DONE (drained): the pull verdict.
+                return Statused(raw, total)
+            }
         }
-        if (written > 0L) {
-            MemorySegment.copy(readStaging, ValueLayout.JAVA_BYTE, 0L, dst, offset, written.toInt())
-        }
-        return Statused(statusOf(raw), written.toInt())
+        return Statused(Status.InfoReady, total)
     }
 
     /** Completes the stream; `KDC_FRAME_DONE` means complete (the buffered bytes stay pullable). */
@@ -141,6 +183,10 @@ internal class KodecEncoderSession private constructor(
     }
 
     internal companion object {
+        /** The sessions opened since process start — the ordering tests' "no session was
+         *  created" observable (an invalid request must leave this counter untouched). */
+        internal val sessionsOpened = java.util.concurrent.atomic.AtomicInteger(0)
+
         /** The drain/chunk staging size (64 KiB — one JVM-side copy per chunk). */
         const val READ_CHUNK_BYTES: Int = 64 * 1024
 
@@ -207,8 +253,13 @@ internal class KodecEncoderSession private constructor(
                     optionsSegment,
                     projected.size,
                 )
+                sessionsOpened.incrementAndGet()
                 if (encoder.address() == 0L) {
-                    throw IllegalStateException("kdc_encoder_new returned NULL: encoder allocation failed")
+                    throw IllegalStateException(
+                        "kdc_encoder_new returned NULL for $format ${width}x${height} " +
+                            "has_alpha=${if (hasAlpha) 1 else 0} profile=$profileSize bytes: " +
+                            "the session allocation failed (the arena is closed, nothing leaks)",
+                    )
                 }
                 return KodecEncoderSession(arena, encoder)
             } catch (t: Throwable) {
@@ -235,14 +286,14 @@ internal class KodecEncoderSession private constructor(
                 )
                 ImageFormat.JPEG -> intArrayOf(
                     (options as EncodeOptions.Jpeg).quality,
-                    options.chromaSubsampling.ordinal,
+                    options.chromaSubsampling.nativeCode(),
                     if (options.progressive) 1 else 0,
                     options.alpha.nativeCode(),
                 )
-                else -> intArrayOf(
-                    (options as EncodeOptions.Webp).let { if (it.lossless) 1 else 0 },
-                    (options as EncodeOptions.Webp).quality,
-                )
+                else -> {
+                    val webp = options as EncodeOptions.Webp
+                    intArrayOf(if (webp.lossless) 1 else 0, webp.quality)
+                }
             }
         }
 
@@ -253,6 +304,17 @@ internal class KodecEncoderSession private constructor(
             PngFilter.UP -> 2
             PngFilter.AVERAGE -> 3
             PngFilter.PAETH -> 4
+        }
+
+        /** The declaration order happens to be the wire order today; the explicit
+         *  mapping keeps a reordered source enum from silently flipping 422/440. */
+        private fun ChromaSubsampling.nativeCode(): Int = when (this) {
+            ChromaSubsampling.S444 -> 0
+            ChromaSubsampling.S422 -> 1
+            ChromaSubsampling.S420 -> 2
+            ChromaSubsampling.S440 -> 3
+            ChromaSubsampling.S411 -> 4
+            ChromaSubsampling.S410 -> 5
         }
 
         private fun JpegAlpha.nativeCode(): Int = when (this) {
@@ -363,6 +425,16 @@ internal object KodecEncoder {
         options: EncodeOptions,
         emit: (bytes: ByteArray, count: Int) -> Unit,
     ) {
+        // An empty Icc profile is a caller bug (hand construction only — a decode never
+        // yields one): passing it would silently become the sRGB wire convention. Pinned:
+        // refuse, never reinterpret (see the task report).
+        if (profile is ColorProfile.Icc && profile.bytes().isEmpty()) {
+            throw ImageEncodingException(
+                EncodeError.UNSUPPORTED_INPUT,
+                "the ICC profile carries no bytes (an empty profile cannot be embedded)",
+                null,
+            )
+        }
         val stride = width * pixelFormat.bytesPerPixel
         val session = KodecEncoderSession.open(
             format, width, height,
@@ -390,14 +462,18 @@ internal object KodecEncoder {
             if (finished != Status.FrameDone) {
                 failure(finished, "while finishing the stream")
             }
-            // Drain: successive pulls concatenate the exact encoded stream; NEED_INPUT
-            // after a successful finish is a contract violation (post-finish reads answer
-            // READY or FRAME_DONE only).
+            // Drain: successive pulls concatenate the exact encoded stream. A read may
+            // answer FRAME_DONE with the final bytes in hand (the stream drained inside
+            // the read loop) — emit whatever arrived, then honor the verdict.
+            // NEED_INPUT after a successful finish is a contract violation (post-finish
+            // reads answer READY or FRAME_DONE only).
             val chunk = ByteArray(KodecEncoderSession.READ_CHUNK_BYTES)
             while (true) {
                 val pulled = session.read(chunk)
+                val count = requireNotNull(pulled.value)
+                if (count > 0) emit(chunk, count)
                 when (pulled.status) {
-                    Status.InfoReady -> emit(chunk, requireNotNull(pulled.value))
+                    Status.InfoReady -> continue
                     Status.FrameDone -> return
                     Status.NeedInput -> throw KodecException(
                         "kodec encoder contract violation (please report): NEED_INPUT after a successful finish",
