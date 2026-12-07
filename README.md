@@ -203,8 +203,7 @@ the byte-level divergence and the hard gate that enforces it are documented in
 
 ## 📦 Publication
 
-kodec publishes as one JVM artifact — `org.graphiks.kodec:kodec` (v0.1:
-`0.1.0-SNAPSHOT`) — whose jar **embeds the five `libkodec` binaries** (design
+kodec publishes as one JVM artifact — `org.graphiks.kodec:kodec` (`1.0.0-SNAPSHOT` during incubation) — whose jar **embeds the five `libkodec` binaries** (design
 §6.10: darwin-aarch64, darwin-x86-64, linux-aarch64, linux-x86-64,
 win32-x86-64) plus their `manifest.json` (per-platform toolchain, flags,
 SHA-256). At first use kodec resolves the running platform, verifies the
@@ -221,7 +220,7 @@ repositories {
     mavenCentral()
 }
 dependencies {
-    implementation("org.graphiks.kodec:kodec:0.1.0-SNAPSHOT")
+    implementation("org.graphiks.kodec:kodec:1.0.0-SNAPSHOT")
 }
 ```
 

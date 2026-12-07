@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
  * The publication POM shape, pinned (design §6.10 + the kffi-harfbuzz carriage
  * pattern): the generated Maven POM carries kodec's MIT plus the four bundled
  * libraries' licence entries, the coordinates are `org.graphiks.kodec:kodec` at
- * `0.1.0-SNAPSHOT`, the notices ride inside the jar (`META-INF/NOTICE.md` +
+ * `1.0.0-SNAPSHOT`, the notices ride inside the jar (`META-INF/NOTICE.md` +
  * `META-INF/licenses/`) and as classified licence files on the publication —
  * no predecessor-trace name appears in any shipped text, the IJG
  * acknowledgement is present (a licence condition of executable-only
@@ -73,7 +73,7 @@ class PomPublicationTest {
         val document = pomDocument()
         assertEquals("kodec", document.getElementsByTagName("artifactId").item(0).textContent)
         assertEquals("org.graphiks.kodec", document.getElementsByTagName("groupId").item(0).textContent)
-        assertEquals("0.1.0-SNAPSHOT", document.getElementsByTagName("version").item(0).textContent)
+        assertEquals("1.0.0-SNAPSHOT", document.getElementsByTagName("version").item(0).textContent)
     }
 
     @Test
