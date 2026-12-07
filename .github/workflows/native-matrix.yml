@@ -64,6 +64,16 @@ jobs:
         shell: bash
 
     steps:
+      # Windows checkouts must keep the repo's own LF bytes: the lock pins
+      # SHA-256 hashes of configuration files (and the fetched dependency
+      # trees are verified the same way), so CRLF conversion would fail the
+      # gate. Set before the checkout that could convert anything.
+      - name: Disable line-ending conversion (Windows)
+        if: matrix.msvc
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
       - name: Checkout code (with test-data and the corpus tools)
         uses: actions/checkout@v4
 

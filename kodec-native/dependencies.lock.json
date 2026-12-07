@@ -13,8 +13,8 @@
   },
   "config_sha256": {
     "config/pnglibconf.h": "8b580f90504170bcfe1c9f61054d97d78739e3b77f89e7319eef84af91c373c6",
-    "cmake/Dependencies.cmake": "1dc4c76e409a0c7f00fcc6de9b45fdd7b6e02dc5bea6416386df9121fe813853",
-    "CMakeLists.txt": "3669b53e3b0691798adaef9e8097b8ce352cbf3dea4c50b90977f75ef552bcd2",
+    "cmake/Dependencies.cmake": "d60515593ed0e8cccd66c5c0eb100f4043ed4d780ecdb179888608244f29a5bb",
+    "CMakeLists.txt": "db4dbdde17440f3a22adb380645643598ad2f68712027bc008eade4d6253ddd9",
     "cmake/SourceManifest.cmake": "e546915bafdf3bc05c35b47e10999c3594ba5027939b1c2e77dc750df193bc04",
     "config/exported_symbols.txt": "06d77672c549e8876365659ab527b66876507531e1f5d5997b773394b3bc5886",
     "config/exported_symbols.map": "1084ba9b14f20605680b2583141106738d7fa8133080a7405b92e4d9c76e3c5b"
