@@ -191,9 +191,14 @@ tasks.named<Test>("jvmTest") {
     dependsOn(buildNative, corpusTsv, tasks.named("jvmFaultTest"))
     // The generated FFM bindings are restricted native access: the test JVM must allow them.
     jvmArgs("--enable-native-access=ALL-UNNAMED")
-    // KodecLibrary resolves the library through this override (the embedded-resource
-    // path is the publishing task's — plan 5). Tests skip when the file is absent.
-    environment("KODEC_NATIVE_LIB", libkodecFile.absolutePath)
+    // KodecLibrary resolves the library through this override — set ONLY when the
+    // built library exists (the dev/deep-track case). On a fresh checkout the
+    // committed §6.10 binaries serve every test through the embedded path instead;
+    // setting the override unconditionally made every session test fail on the
+    // loader's not-a-file refusal (the CI red-on-branch-push defect).
+    if (libkodecFile.exists()) {
+        environment("KODEC_NATIVE_LIB", libkodecFile.absolutePath)
+    }
     systemProperty("kodec.test.data", rootProject.projectDir.resolve("test-data").absolutePath)
     systemProperty("kodec.corpus.dir", corpusDir.get().asFile.absolutePath)
     // The POM-shape test reads the generated publication POM (wired below the

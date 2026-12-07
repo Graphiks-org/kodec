@@ -269,6 +269,14 @@ internal object KodecLibrary {
      * manifest: a non-object root, no platforms array, a non-object entry, a
      * missing/mis-typed field, a sha256 that is not 64 lower-case hex, duplicate
      * rows, zero entries. Every refusal names what and where.
+     *
+     * The parser's grammar is STRICT JSON for numbers and the escape set; it is
+     * deliberately LENIENT in three ways that all fail closed (an unusable table
+     * can only make a load refuse, never make an unverifiable binary load):
+     * raw control characters inside strings are accepted, non-JSON whitespace
+     * forms are treated as whitespace, and duplicate object keys parse with the
+     * later key winning. Nesting is depth-unbounded (the manifest nests two
+     * levels).
      */
     internal fun parseManifest(text: String): List<ManifestEntry> {
         val root = try {

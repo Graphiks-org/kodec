@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Encoding goldens and the D7 hard gate: the v0.1 encoded outputs pinned by SHA-256 once, and the gate proves kodec's outputs carry no predecessor trace — the byte-level divergence from the capture's real predecessor streams (the "Skia" iCCP name and the skcms-serialized sRGB blob vs kodec's own profile name and native sRGB signalling) is documented in the goldens README, and the real predecessor streams run as negative fixtures
 - Known limitation of the engine-routed formats: per-frame animation metadata (`FrameInfo.duration`/`disposal`/`blend`) is not exposed yet — `duration` is `0`, `disposal` is `NONE`, `blend` is `SOURCE`; the values are parsed engine-side and the axis is a small SPI addition queued after this plan
 
+- Five-platform publication: the `libkodec` binaries (darwin-aarch64, darwin-x86-64, linux-aarch64, linux-x86-64, win32-x86-64 — MSVC builds the vendored recipes) are tracked in git with a machine-checkable provenance manifest (toolchain, flags, SHA-256, the CI run), the JVM loader resolves the running platform from the jar (SHA-256 verified against the manifest and a sidecar, materialized into a content-addressed cache, `KODEC_NATIVE_LIB` overrides for development), the publication POM carries kodec's MIT plus the four bundled libraries' licences and `META-INF/NOTICE.md` + `META-INF/licenses/` ride inside the jar (with the IJG acknowledgement), Dokka is wired, and the whole publication is proven end-to-end by a virgin consumer project resolving the artifact from Maven Local and decoding/encoding without any local build
+
 ### Removed
 - The template's app starter
 

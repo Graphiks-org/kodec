@@ -120,6 +120,11 @@ jobs:
       # macOS `leaks` covers what ASan cannot here (leak detection): each
       # native test binary must exit with no leaked allocation. The
       # non-sanitizer build from `check` above is the one audited.
+      # KNOWN LIMITATION (publication plan, T5): on the macos-26 runner the
+      # `leaks` invocation reports vacuously (no leaks found regardless of the
+      # binary under audit) — the gate's bite is under review and its
+      # replacement is tracked for a future native plan. The step stays for the
+      # older-runner semantics and the binary inventory it exercises.
       - name: Leak check (leaks -atExit, per native test binary)
         if: steps.test-strategy.outputs.strategy == 'deep'
         run: |

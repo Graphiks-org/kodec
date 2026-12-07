@@ -25,7 +25,7 @@ import kotlin.test.assertTrue
  * - `BROKEN PREDECESSOR GOLDENS`: ico-color_wheel-0 and ico-ico_nonsquare_64x48-0
  *   (R=G=0 everywhere — the pre-extraction capture's ICO-BMP path) are excluded;
  *   plausibility smoke only.
- * - `RULING PENDING · repetitionCount Skia parity`: colorTables carries
+ * - `RULED · repetitionCount Skia parity`: colorTables carries
  *   NETSCAPE loop 5; the capture (pre-2022 wuffs) recorded 4, the engine reports
  *   5 (current-Skia parity — the pinned delta).
  * - `DOCUMENTED DELTA · alphabetAnim f12`: the out-of-palette index renders
@@ -134,7 +134,7 @@ class PublicKotlinEngineRoutingTest {
 
     @Test
     fun gifRepetitionCountIsSkiaParityPendingRuling() {
-        // RULING PENDING · repetitionCount Skia parity: NETSCAPE loop 5 → the
+        // RULED · repetitionCount Skia parity: NETSCAPE loop 5 → the
         // engine reports 5 (current-Skia parity); the frozen capture (pre-2022
         // wuffs) recorded 4. Reversible: a ruling for capture parity flips the
         // mapping (loop − 1) without rework.

@@ -200,6 +200,38 @@ the byte-level divergence and the hard gate that enforces it are documented in
 
 ---
 
+## 📦 Publication
+
+kodec publishes as one JVM artifact — `org.graphiks.kodec:kodec` (v0.1:
+`0.1.0-SNAPSHOT`) — whose jar **embeds the five `libkodec` binaries** (design
+§6.10: darwin-aarch64, darwin-x86-64, linux-aarch64, linux-x86-64,
+win32-x86-64) plus their `manifest.json` (per-platform toolchain, flags,
+SHA-256). At first use kodec resolves the running platform, verifies the
+binary's SHA-256 against the manifest **and** a sidecar, materializes it into a
+content-addressed cache (`<tmpdir>/kodec-native/<sha256>/`), and loads it — no
+local build needed. The `KODEC_NATIVE_LIB` environment variable overrides this
+with a locally built library (the developer/CI path).
+
+Supported platforms: macOS (arm64, x64), Linux (arm64, x64), Windows (x64).
+Platform notes: the Windows DLL builds against the dynamic CRT — the
+[VC++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+is a runtime prerequisite; the Linux binaries need glibc ≥ 2.34 (Ubuntu 22.04+,
+Debian 12, RHEL 9); if a host loads both an override library and the embedded
+one, two copies of the same symbols coexist in the process (the first-loaded
+serves the bindings — harmless for identical builds, worth knowing when
+debugging).
+
+The jar carries the licence obligations with it: `META-INF/NOTICE.md` (with
+the acknowledgement this software is based in part on the work of the
+Independent JPEG Group) and `META-INF/licenses/` with the full licence texts
+of the four bundled libraries; the Maven publication carries the same files as
+classified artifacts, and the POM lists kodec's MIT plus each library's
+licence. Encoded-byte determinism is per platform (§6.6 #10): decoded pixels
+must be identical across platforms, encoded bytes may differ — the encoding
+goldens are therefore platform-scoped.
+
+---
+
 ## 🧩 Formats and routing
 
 | Format | Decode | Encode | Engine | Notes |
@@ -209,7 +241,7 @@ the byte-level divergence and the hard gate that enforces it are documented in
 | WebP | ✅ | ✅ | native (libwebp) | animated frames on one canvas |
 | GIF | ✅ | — | pure Kotlin | whole-file-at-open (D6: the frame table and the NETSCAPE loop are only known at the trailer); every frame composites onto one canvas, readable in any order |
 | BMP | ✅ | — | pure Kotlin | |
-| ICO | ✅ | — | pure Kotlin | entries decode in image order (no best-entry policy); an entry whose payload is an embedded **PNG** image refuses `UNSUPPORTED_FEATURE` (kodec has no Kotlin PNG decoder — a documented, reversible gap) |
+| ICO | ✅ | — | pure Kotlin | entries decode in image order (no best-entry policy); an entry whose payload is an embedded **PNG** image refuses `UNSUPPORTED_FEATURE` (kodec has no Kotlin PNG decoder — a documented gap, deferred to plan 8) |
 | WBMP | ✅ | — | pure Kotlin | WAP-237 polarity: bit set = white, bit clear = black, MSB first |
 
 Encoding: **PNG, JPEG and WebP** are encodable (`canEncode` is `true`,
