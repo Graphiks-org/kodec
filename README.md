@@ -129,10 +129,14 @@ try {
 ```
 
 The API is JVM-only in v0.1 and pure Kotlin (`commonMain`, no JVM imports);
-the native adapter is `internal`. Decoding requires a JVM that allows
+the native adapter is `internal`. Native access requires a JVM that allows
 restricted native access (`--enable-native-access=ALL-UNNAMED`, wired by the
-Gradle test tasks) and a built `libkodec` — the `KODEC_NATIVE_LIB`
-environment variable is the developer/CI override. CI replays the frozen
+Gradle test tasks). The jar embeds the five `libkodec` binaries (§6.10) and
+loads the right one automatically: SHA-256-verified against the embedded
+manifest, materialized into a content-addressed cache
+(`<tmpdir>/kodec-native/<sha256>/`), then loaded — no local build needed. The
+`KODEC_NATIVE_LIB` environment variable remains the developer/CI override
+(it wins when set). CI replays the frozen
 corpus through this public path: **4168 cases, 0 failures, 347 labelled
 skips**, 2645 golden comparisons byte-for-byte.
 
