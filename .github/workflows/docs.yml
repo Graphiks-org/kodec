@@ -53,6 +53,11 @@ jobs:
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
+        # The site's first deploy: enable Pages on the repo through the API (the
+        # workflow carries pages: write + id-token: write) instead of failing on a
+        # repo whose Pages was never turned on in the settings UI.
+        with:
+          enablement: true
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3

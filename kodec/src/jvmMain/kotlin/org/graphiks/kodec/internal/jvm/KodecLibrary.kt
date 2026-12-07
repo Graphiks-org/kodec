@@ -77,6 +77,13 @@ internal object KodecLibrary {
                         "kodec has no native library for os.arch='$osArch' on $os. $supported.",
                     )
                 }
+                if (os == "windows" && arch != "x64") {
+                    // The shipped set is windows/x64 only (design §6.10): a Windows
+                    // ARM64 build exists nowhere to embed.
+                    throw IllegalStateException(
+                        "kodec has no native library for windows/$arch. $supported.",
+                    )
+                }
                 val fileName = when (os) {
                     "macos" -> "libkodec.dylib"
                     "linux" -> "libkodec.so"
@@ -221,7 +228,7 @@ internal object KodecLibrary {
 
     /** Reads an embedded resource; a miss names the full path and the resource root, so a
      *  renamed or moved root is loud at the exact missing path. */
-    private fun readResource(name: String): String {
+    internal fun readResource(name: String): String {
         val stream = KodecLibrary::class.java.getResourceAsStream(name)
             ?: throw IllegalStateException(
                 "The embedded native resource '$name' is not on the classpath (the resource " +
@@ -266,7 +273,10 @@ internal object KodecLibrary {
      * copy is deleted and re-extracted exactly once; a still-broken cache refuses
      * actionably (the pinned semantic: refuse-and-retry-once — the resource itself is
      * manifest-verified above, so a persistent mismatch means a broken jar, not a stale
-     * cache).
+     * cache). The unwritable-directory refusal is reachable: `java.io.tmpdir` pointing at
+     * a read-only or hardened-sandbox location fails `createDirectories` on both attempts
+     * and surfaces the actionable message (name the cache path; the override remains the
+     * escape hatch).
      */
     internal fun materializeVerified(bytes: ByteArray, sha256: String): Path {
         val cache = cacheRoot.resolve(sha256).resolve(platform.fileName)

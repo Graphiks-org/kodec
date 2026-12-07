@@ -136,7 +136,7 @@ class EmbeddedLoadingTest {
     private val devIsCommitted = KodecLibrary.isAvailable()
 
     @Test
-    fun theEmbeddedChainLoadsAndServesADecodeWithoutTheOverride() {
+    fun theEmbeddedChainMaterializesAndLoadsTheCommittedBinary() {
         if (!devIsCommitted) return // the dev platform is not one of the committed ones
         // The corpus suites may already have loaded through the env override (jvmTest
         // wires it) — clear the remembered load so THIS test exercises the embedded chain.
@@ -146,7 +146,9 @@ class EmbeddedLoadingTest {
             loaded.startsWith(Paths.get(System.getProperty("java.io.tmpdir"), "kodec-native").toString()),
             "the embedded load comes from the content-addressed cache: $loaded",
         )
-        // The real bytes served through the real loaded library: a decode smoke.
+        // A decode smoke: NOTE — if another suite loaded the override library first, the
+        // FFM symbol handles bind to THAT copy and serve this decode; the assertion above
+        // (the cache path System.load-ed) is the embedded claim this test owns.
         val png = java.nio.file.Files.readAllBytes(
             Paths.get(System.getProperty("kodec.test.data"), "images/png.palette.png"),
         )
@@ -193,9 +195,17 @@ class EmbeddedLoadingTest {
     @Test
     fun theMaterializedFileCarriesTheExecutableBitOnPosix() {
         if (!devIsCommitted) return // the dev platform is not one of the committed ones
-        val loaded = KodecLibrary.ensureLoadedEmbedded()
+        // Assert OUR materialization output (not whichever path loaded first): the
+        // manifest's entry is the dev platform's own committed binary.
+        val manifest = KodecLibrary.parseManifest(manifestText())
+        val resource = "/org/graphiks/kodec/native/${platform.os}/${platform.arch}/${platform.fileName}"
+        val bytes = KodecLibrary::class.java.getResourceAsStream(resource)!!.readBytes()
+        val loaded = KodecLibrary.materializeVerified(
+            bytes,
+            requireNotNull(manifest[resource]) { "the manifest lacks the dev platform entry" },
+        )
         try {
-            val permissions = Files.getPosixFilePermissions(Paths.get(loaded))
+            val permissions = Files.getPosixFilePermissions(loaded)
             assertTrue(
                 PosixFilePermission.OWNER_EXECUTE in permissions,
                 "the materialized library is executable: $permissions",

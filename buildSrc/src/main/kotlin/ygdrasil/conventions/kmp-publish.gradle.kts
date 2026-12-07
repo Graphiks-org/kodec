@@ -7,7 +7,7 @@ plugins {
 group = "org.graphiks.kodec"
 version = (project.findProperty("releaseVersion") as? String)
     ?.takeIf { it.isNotBlank() }
-    ?: "1.0.0-SNAPSHOT"
+    ?: "0.1.0-SNAPSHOT"
 
 val isPublishing = project.findProperty("signingInMemoryKey")?.toString()?.isNotBlank() == true
     || project.findProperty("signing.keyId")?.toString()?.isNotBlank() == true
