@@ -31,8 +31,9 @@ val buildNative = tasks.register<Exec>("buildNative") {
     commandLine("python3", "tools/prepare_native.py", "--build")
     // Offline build of the already-fetched dependency sources (prepare_native never
     // fetches). Skipped when the sources are not prepared yet — a fresh checkout —
-    // so `:kodec:jvmTest` degrades to skipped native coverage instead of failing;
-    // CI wiring for the fetch belongs to the publishing task (plan 5).
+    // where `:kodec:jvmTest` serves the session tests through the committed §6.10
+    // embedded binaries (the loader's default path) instead of failing; CI wiring
+    // for the fetch belongs to the publishing task (plan 5).
     onlyIf { native.resolve("build/deps").isDirectory }
 }
 val nativeTest = tasks.register<Exec>("nativeTest") {
@@ -191,13 +192,19 @@ tasks.named<Test>("jvmTest") {
     dependsOn(buildNative, corpusTsv, tasks.named("jvmFaultTest"))
     // The generated FFM bindings are restricted native access: the test JVM must allow them.
     jvmArgs("--enable-native-access=ALL-UNNAMED")
-    // KodecLibrary resolves the library through this override — set ONLY when the
-    // built library exists (the dev/deep-track case). On a fresh checkout the
-    // committed §6.10 binaries serve every test through the embedded path instead;
-    // setting the override unconditionally made every session test fail on the
-    // loader's not-a-file refusal (the CI red-on-branch-push defect).
-    if (libkodecFile.exists()) {
-        environment("KODEC_NATIVE_LIB", libkodecFile.absolutePath)
+    // KodecLibrary resolves the library through this override — resolved at
+    // EXECUTION time (doFirst): on the deep track buildNative has run by then, so
+    // the suite tests the freshly built library; on a fresh checkout (no build)
+    // the committed §6.10 binaries serve every test through the embedded path.
+    // A configuration-time check here silently switched the merge gate's main JVM
+    // suite to the committed binary (the final-review B1).
+    doFirst {
+        if (libkodecFile.exists()) {
+            environment("KODEC_NATIVE_LIB", libkodecFile.absolutePath)
+            logger.lifecycle("kodec jvmTest: KODEC_NATIVE_LIB = ${libkodecFile.absolutePath} (the fresh build under test)")
+        } else {
+            logger.lifecycle("kodec jvmTest: no built library — the committed §6.10 embedded binaries serve the suite")
+        }
     }
     systemProperty("kodec.test.data", rootProject.projectDir.resolve("test-data").absolutePath)
     systemProperty("kodec.corpus.dir", corpusDir.get().asFile.absolutePath)

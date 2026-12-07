@@ -50,7 +50,8 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global --add safe.directory "$GITHUB_WORKSPACE/kodec-native"
 
-      # Step 3: Run Fast-Track tests (JVM only)
+      # Step 3: Run Fast-Track tests (JVM only). No native build on this track:
+      # the session tests serve through the committed §6.10 embedded binaries.
       # Runs when neither the PR base nor the current branch is 'master'
       - name: Run JVM Fast-Track Tests
         if: steps.test-strategy.outputs.strategy == 'fast-track'
@@ -58,7 +59,8 @@ jobs:
 
       # Step 4: Run Deep tests (kodec `check`, which includes the native build
       # and tests, the JVM binding suite (corpus replay + fault matrix), and
-      # the ABI dump check)
+      # the ABI dump check). The build runs FIRST: jvmTest resolves the library
+      # at execution time and tests the FRESH build through KODEC_NATIVE_LIB.
       # Runs only for pushes to or pull requests targeting 'master'
       - name: Run Deep Tests
         if: steps.test-strategy.outputs.strategy == 'deep'

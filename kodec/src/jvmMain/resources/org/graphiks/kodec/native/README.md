@@ -1,17 +1,16 @@
-# The committed libkodec binaries (design §6.10)
+# The committed libkodec binaries (the packaging contract)
 
 The five `libkodec` binaries (darwin-aarch64, darwin-x86-64, linux-aarch64,
 linux-x86-64, win32-x86-64) tracked under this directory, laid out for the
 JVM loader (`KodecLibrary.Platform.detect()`: `/<os>/<arch>/<fileName>` with
 `os` ∈ {macos, linux, windows}, `arch` ∈ {x64, arm64}). `manifest.json` is the
 machine-checkable provenance: per platform the SHA-256, the exact size, the
-toolchain, the build flags, the kodec revision (`cd705aca…`), and the CI run
-they came from (`47737470827` — the review-verified five-platform matrix run,
-every job green with the pinned corpus line `4168 cases, 0 failures,
-347 skipped`). Each binary carries a `<fileName>.sha256` sidecar.
+toolchain, the build flags, the source revision, and the CI run they came
+from (a five-platform matrix run, every job green with the pinned corpus
+line `4168 cases, 0 failures, 347 skipped`). Each binary carries a
+`<fileName>.sha256` sidecar.
 
-`D7EncodeGateTest`-style coherence is enforced by
-`NativeArtifactsCoherenceTest` (jvmTest): the manifest's SHA-256s are
+The coherence is enforced by a JVM test suite: the manifest's SHA-256s are
 recomputed against the committed bytes (read through the same resource path
 the loader uses), every loader-expected platform directory exists, and the
 manifest is complete — the pins cannot drift silently.
@@ -32,7 +31,7 @@ The binaries were committed MANUALLY this once, from the verified run:
    toolchain, flags, SHA-256, sizes, run id, date) and the `.sha256`
    sidecars, commit.
 
-The workflow_dispatch automation (a bot commit per green run) is a Task 5
-decision; until then this manual procedure is the only path. The binaries
-were built at kodec revision `cd705aca8421fdaeca2b46436caa6af22a9fefc2` —
-re-embed ONLY from runs of that revision or a knowingly re-verified one.
+Re-generation is manual (re-run the build matrix, download, verify,
+re-place, commit). The binaries were built from the source revision in
+`manifest.json` — re-embed ONLY from runs of that revision or a knowingly
+re-verified one.

@@ -19,8 +19,9 @@ import kotlin.io.path.readBytes
  * Resolution order (the loading contract):
  * 1. **`KODEC_NATIVE_LIB` environment variable** — absolute path of a locally built library
  *    (`kodec-native/build/native/libkodec.dylib` / `libkodec.so` / `kodec.dll`). The
- *    developer/CI override; the Gradle wiring sets it for `jvmTest`. No SHA-256 check: the
- *    file is the operator's own build, verified by the native tests.
+ *    developer/CI override; the Gradle wiring sets it for `jvmTest` when the built library
+ *    exists (the deep track builds it first). No SHA-256 check: the file is the operator's
+ *    own build, verified by the native tests.
  * 2. **The embedded jar resource** (the default when the override is absent) —
  *    `/org/graphiks/kodec/native/<os>/<arch>/<fileName>`, one of the five committed §6.10
  *    binaries. The bytes are verified TWICE before use: against the platform's
@@ -148,9 +149,10 @@ internal object KodecLibrary {
         }
     }
 
-    /** TEST-ONLY: clears the remembered load (jvmTest's env override loads the build-tree
-     *  library through the corpus suites before the embedded tests run). Never call from
-     *  product code. */
+    /** TEST-ONLY: clears the remembered load (where a built library exists, the env
+     *  override loads the build-tree library through the corpus suites before the
+     *  embedded tests run; on a fresh checkout the committed binaries load first).
+     *  Never call from product code. */
     internal fun resetLoadedPathForTests() {
         synchronized(lock) { loadedPath = null }
     }

@@ -3,7 +3,7 @@
   "revision": "cd705aca8421fdaeca2b46436caa6af22a9fefc2",
   "built-from-run": 47737470827,
   "built-date": "2026-12-07",
-  "note": "The five libkodec binaries of design §6.10, committed once from the review-verified matrix run. Built RelWithDebInfo from the locked vendored recipes; ELF/Mach-O shipping binaries are stripped of local symbols (.dynsym / the export trie keep the 17 kdc_* exports); kodec.dll builds /MD (it imports VCRUNTIME140/MSVCP140 - the VC++ 2015-2026 Redistributable is the user prerequisite). Re-generation is manual: re-run the native matrix, download the artifacts, verify (arch / 17 kdc_* exports / the pinned corpus line), re-place, recompute this manifest + the .sha256 sidecars, commit.",
+  "note": "The five libkodec binaries of design \u00a76.10, committed once from the review-verified matrix run. Built RelWithDebInfo from the locked vendored recipes; ELF/Mach-O shipping binaries are stripped of local symbols (.dynsym / the export trie keep the 17 kdc_* exports); kodec.dll builds /MD (it imports VCRUNTIME140/MSVCP140 - the VC++ 2015-2026 Redistributable is the user prerequisite). Re-generation is manual: re-run the native matrix, download the artifacts, verify (arch / 17 kdc_* exports / the pinned corpus line), re-place, recompute this manifest + the .sha256 sidecars, commit.",
   "platforms": [
     {
       "platform": "darwin-aarch64",
@@ -45,5 +45,6 @@
       "toolchain": "MSVC 19.52.37029.0 (Visual Studio 18 2026 generator), x64 native (windows-latest; the float is documented)",
       "flags": "RelWithDebInfo (/MD); KODEC_API __declspec(dllexport) allowlist (17 - the header's _WIN32 branch IS the mechanism, no .def); zlib ADLER32_SIMD_SSSE3/X86_WINDOWS/INFLATE_CHUNK_SIMD_SSE2/CRC32_SIMD_SSE42_PCLMUL/DEFLATE_SLIDE_HASH_SSE2 (no GNU arch flags; the intrinsics are unconditional on x64); TURBO_FOR_WINDOWS, no USE_CLZ_INTRINSIC (x64 MSVC cannot spell it); PNG_INTEL_SSE; webp SSE4.1 (no flag); PE export directory = 17 kdc_*; not stripped"
     }
-  ]
+  ],
+  "built-from-run-repository": "ygdrasil-io/kodec"
 }

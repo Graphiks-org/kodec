@@ -174,8 +174,10 @@ class EmbeddedLoadingTest {
     @Test
     fun theEmbeddedChainMaterializesAndLoadsTheCommittedBinary() {
         assumeDevPlatformCommitted()
-        // The corpus suites may already have loaded through the env override (jvmTest
-        // wires it) — clear the remembered load so THIS test exercises the embedded chain.
+        // A built library (the deep track, a dev machine) may already have loaded
+        // through the env override — clear the remembered load so THIS test exercises
+        // the embedded chain. On a fresh checkout no override exists and the corpus
+        // suites load the committed binaries through the same embedded chain.
         KodecLibrary.resetLoadedPathForTests()
         val loaded = KodecLibrary.ensureLoadedEmbedded()
         assertTrue(

@@ -10,7 +10,7 @@
 
 ---
 
-**kodec** is an image codec library for Kotlin Multiplatform: it reads, inspects and writes images. It supports the PNG, JPEG, WebP, GIF, BMP, ICO and WBMP formats. The library lives in the `:kodec` Gradle module, built with Kotlin 2.4.20 on a JDK 25 toolchain, and exposes kotlinx-io as an API dependency. The project is under construction: nothing is published yet and the API is not stable.
+**kodec** is an image codec library for Kotlin Multiplatform: it reads, inspects and writes images. It supports the PNG, JPEG, WebP, GIF, BMP, ICO and WBMP formats. The library lives in the `:kodec` Gradle module, built with Kotlin 2.4.20 on a JDK 25 toolchain, and exposes kotlinx-io as an API dependency. Snapshot builds are published to Maven Local (and to the project's snapshot repository by CI); the API is not stable yet.
 
 ---
 
@@ -65,11 +65,12 @@ The `kodec` module carries generated Java FFM bindings over the frozen C ABI
   is tracked in git and covered by the module's ABI dump.
 - **Loading** — `KodecLibrary` locates the native library once per process:
   the `KODEC_NATIVE_LIB` environment variable (absolute path of the built
-  `libkodec` — the developer/CI override the Gradle wiring sets) or, once the
-  packaging plan commits per-platform binaries, the embedded jar resource
-  verified against its SHA-256 sidecar. The generated bindings resolve symbols
-  lazily through `SymbolLookup.loaderLookup()`, so `System.load` must precede
-  the first call — `KodecSession.open()` is the gate.
+  `libkodec` — the developer/CI override the Gradle wiring sets when a build
+  exists) or, by default, the embedded jar resource: the binary for the running
+  platform is SHA-256-verified against the embedded manifest **and** a sidecar,
+  materialized into a content-addressed cache, and loaded. The generated
+  bindings resolve symbols lazily through `SymbolLookup.loaderLookup()`, so
+  `System.load` must precede the first call — `KodecSession.open()` is the gate.
 - **Session** — `KodecSession` is one confined arena per native decoder:
   chunked pushes, ICC profile, frames, planes, configure/scale/crop, the
   streaming RGBA and raw-plane reads, with statuses mapped exactly like the
@@ -211,6 +212,22 @@ binary's SHA-256 against the manifest **and** a sidecar, materializes it into a
 content-addressed cache (`<tmpdir>/kodec-native/<sha256>/`), and loads it — no
 local build needed. The `KODEC_NATIVE_LIB` environment variable overrides this
 with a locally built library (the developer/CI path).
+
+Installation (Gradle, Kotlin DSL):
+
+```kotlin
+repositories {
+    mavenLocal() // or the project's snapshot repository
+    mavenCentral()
+}
+dependencies {
+    implementation("org.graphiks.kodec:kodec:0.1.0-SNAPSHOT")
+}
+```
+
+The JVM must allow restricted native access — on JDK 21+ add
+`jvmArgs("--enable-native-access=ALL-UNNAMED")` to the application/test JVM
+(older JDKs: nothing; the API is JVM-only in v0.1).
 
 Supported platforms: macOS (arm64, x64), Linux (arm64, x64), Windows (x64).
 Platform notes: the Windows DLL builds against the dynamic CRT — the

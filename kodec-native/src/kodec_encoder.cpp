@@ -53,9 +53,10 @@ using kodec::Status;
  * allocations go through the same allocator), into a session-owned staging
  * buffer; on the OOM abandon path the staging is freed from the error handler
  * (heap-stable) while libpng/zlib state is intentionally abandoned — a
- * bounded, documented leak (219 136 B of deflate window/state — the zlib
- * window plus the deflate/hash state the recipe actually reserves) that beats a
- * signal. The caller-visible contract for that path is the sticky
+ * bounded, documented leak (202 656 B by the reviewer's computation from the
+ * vendored zlib at the locked revision with libpng's defaults —
+ * deflate_state 6 048 + window 65 536 + prev 65 536 + head 65 536; ABI-
+ * dependent, MSVC's 32-bit long shrinks deflate_state) that beats a signal. The caller-visible contract for that path is the sticky
  * KDC_OUT_OF_MEMORY. */
 
 constexpr int32_t kMaxDimension = 1000000;    // libpng's default user limit

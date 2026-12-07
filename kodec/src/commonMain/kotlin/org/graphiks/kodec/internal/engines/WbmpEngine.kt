@@ -36,8 +36,7 @@ internal class WbmpEngine private constructor(
     private val scratch: Buffer,
     override val width: Int,
     override val height: Int,
-    /** The WBMP settle delivers only its decoded rows (no zero-filled lift). */
-    ) : ImageEngine {
+) : ImageEngine {
 
     override val format: ImageFormat = ImageFormat.WBMP
 

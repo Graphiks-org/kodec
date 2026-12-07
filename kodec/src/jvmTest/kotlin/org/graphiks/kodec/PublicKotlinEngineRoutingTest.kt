@@ -133,7 +133,7 @@ class PublicKotlinEngineRoutingTest {
     }
 
     @Test
-    fun gifRepetitionCountIsSkiaParityPendingRuling() {
+    fun gifRepetitionCountMatchesTheLandedSkiaParityRuling() {
         // RULED · repetitionCount Skia parity: NETSCAPE loop 5 → the
         // engine reports 5 (current-Skia parity); the frozen capture (pre-2022
         // wuffs) recorded 4. Reversible: a ruling for capture parity flips the
