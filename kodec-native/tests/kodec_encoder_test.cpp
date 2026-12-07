@@ -343,8 +343,11 @@ static void jpeg_options_profiles_and_round_trip() {
         CHECK(kdc_decoder_configure(sd, &so) == KDC_INFO_READY);
         kdc_planes planes{};
         CHECK(kdc_decoder_planes(sd, &planes) == KDC_INFO_READY);
-        const int32_t hx = (int32_t[]) {1, 2, 2, 1, 4, 4}[sub];
-        const int32_t vy = (int32_t[]) {1, 1, 2, 2, 1, 2}[sub];
+        // Named tables (MSVC's C++ front end has no C99 compound literals).
+        static const int32_t kHx[6] = {1, 2, 2, 1, 4, 4};
+        static const int32_t kVy[6] = {1, 1, 2, 2, 1, 2};
+        const int32_t hx = kHx[sub];
+        const int32_t vy = kVy[sub];
         CHECK(planes.chroma_width == (w + hx - 1) / hx);
         CHECK(planes.chroma_height == (h + vy - 1) / vy);
         kdc_decoder_free(sd);
@@ -875,7 +878,16 @@ static long long leak_delta_for(const char* label, const LeakWork& wk) {
 #endif
 
 static void leak_accounting_probe() {
-#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
+// GCC has no __has_feature and would lex the call anyway ("missing binary
+// operator") — the canonical nested probe instead of a short-circuit chain.
+#if defined(__SANITIZE_ADDRESS__)
+#define KODEC_TEST_LEAKPROBE_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define KODEC_TEST_LEAKPROBE_ASAN 1
+#endif
+#endif
+#if KODEC_TEST_LEAKPROBE_ASAN
     // The sanitizer's own quarantine/redzone allocations dominate the zone
     // statistics — the leak accounting is a PLAIN-build check (CI audits the
     // non-sanitizer build, the same rule as the leak-check step).

@@ -21,14 +21,21 @@ HEADER = MODULE / "include/kodec.h"
 
 
 def declared_symbols():
+    """The KODEC_API entry points the frozen header declares — the config file's
+    convention (the Mach-O leading underscore; the config IS a Mach-O export
+    list). See declared_entry_points for the per-format form."""
+    return declared_entry_points(macho=True)
+
+
+def declared_entry_points(macho: bool):
     """The KODEC_API entry points the frozen header declares — the contract the
-    allowlist must track (never a hand-copied copy). The names carry the
-    Mach-O leading underscore (the config file's and the export trie's
-    convention; the CI runner is macOS)."""
+    allowlist must track (never a hand-copied copy). Mach-O prefixes a leading
+    underscore (the config file's and the export trie's convention); ELF's
+    .dynsym carries the bare names (the publication matrix's Linux jobs)."""
     import re
     text = HEADER.read_text()
-    return {"_" + name for name in
-            re.findall(r"KODEC_API\s+[\w\s\*]+?\b(kdc_\w+)\s*\(", text)}
+    names = set(re.findall(r"KODEC_API\s+[\w\s\*]+?\b(kdc_\w+)\s*\(", text))
+    return {"_" + name for name in names} if macho else names
 
 
 def dylib_path():
@@ -115,9 +122,10 @@ class ExportAllowlistTest(unittest.TestCase):
         if path is None:
             self.fail("binary not built (buildNative required) — in CI, a "
                       "broken build must not hide behind a SKIP")
-        exported = macos_exported_symbols(path) if path.suffix == ".dylib" \
+        macho = path.suffix == ".dylib"
+        exported = macos_exported_symbols(path) if macho \
             else linux_exported_symbols(path)
-        self.assertEqual(declared_symbols(), exported)
+        self.assertEqual(declared_entry_points(macho), exported)
 
     def test_no_upstream_codec_symbols_in_export_trie(self):
         path = dylib_path()

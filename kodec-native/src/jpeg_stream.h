@@ -4,6 +4,7 @@
 #include "ring_buffer.h"
 
 #include <cstddef>
+#include <cstdlib>
 #include <cstdint>
 #include <vector>
 

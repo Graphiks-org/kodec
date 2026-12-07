@@ -13,9 +13,10 @@ import org.graphiks.kodec.internal.jvm.generated.kdc_status
 /**
  * Library loading and session-wrapper behaviour against the real `libkodec`.
  *
- * The native tests need the built library; they are skipped when none can be resolved (the
- * Gradle wiring sets `KODEC_NATIVE_LIB` and builds the library when the dependency sources
- * are prepared). The mapping tests are pure and always run.
+ * The native tests need a loadable library. Where a built library exists the Gradle
+ * wiring sets `KODEC_NATIVE_LIB` and the tests run against it; on a fresh checkout the
+ * committed §6.10 embedded binaries resolve through the classpath and the tests run
+ * against those. The mapping tests are pure and always run.
  */
 class KodecLibraryTest {
 

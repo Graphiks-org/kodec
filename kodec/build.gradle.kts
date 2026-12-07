@@ -31,8 +31,9 @@ val buildNative = tasks.register<Exec>("buildNative") {
     commandLine("python3", "tools/prepare_native.py", "--build")
     // Offline build of the already-fetched dependency sources (prepare_native never
     // fetches). Skipped when the sources are not prepared yet — a fresh checkout —
-    // so `:kodec:jvmTest` degrades to skipped native coverage instead of failing;
-    // CI wiring for the fetch belongs to the publishing task (plan 5).
+    // where `:kodec:jvmTest` serves the session tests through the committed §6.10
+    // embedded binaries (the loader's default path) instead of failing; CI wiring
+    // for the fetch belongs to the publishing task (plan 5).
     onlyIf { native.resolve("build/deps").isDirectory }
 }
 val nativeTest = tasks.register<Exec>("nativeTest") {
@@ -69,15 +70,151 @@ val corpusTsv = tasks.register<Exec>("corpusTsv") {
     outputs.dir(corpusDir)
 }
 
+// ---------------------------------------------------------------------------
+// Licence carriage for the published artifact (design §6.10, the kffi-harfbuzz
+// pattern): kodec's Kotlin code is MIT; the four bundled libraries' licences
+// accompany the artifact — as POM <licenses> entries every resolver sees, as
+// classified licence files on the publication, and as META-INF/NOTICE.md inside
+// the jar. The vendored recipe-provenance licences stay in
+// kodec-native/LICENSES/ (unshipped): the shipped binaries' own licences are the
+// eight files below. Never a predecessor-trace name in the POM or the notices.
+// ---------------------------------------------------------------------------
+val kodecLicensesDir = rootProject.layout.projectDirectory.dir("kodec-native/LICENSES")
+
+// §6.10: ONE artifact at org.graphiks.kodec:kodec — the JVM-only v0.1 renames the
+// jvm publication to the unsuffixed coordinate and drops the empty multiplatform
+// root from the publish tasks.
+publishing {
+    publications.named<MavenPublication>("jvm") {
+        artifactId = "kodec"
+    }
+}
+
+// §6.10's "ONE artifact" rests on this guard: without it the empty
+// multiplatform root publishes a POM-only build at the same GAV and Maven
+// resolution would prefer it over the jar (M4). A removal must be a deliberate,
+// verified act — `verifySingleMavenArtifact` re-pins it at build time.
+tasks.withType<org.gradle.api.publish.maven.tasks.AbstractPublishToMaven>().configureEach {
+    onlyIf { publication?.name != "kotlinMultiplatform" }
+}
+
+val verifySingleMavenArtifact = tasks.register("verifySingleMavenArtifact") {
+    doLast {
+        val publications = publishing.publications.withType<MavenPublication>().toList()
+        // The ruled single-artifact surface: BOTH known publications carry the one
+        // unsuffixed coordinate `kodec` (the jvm publication ships it; the multiplatform
+        // root stays excluded from publish by the onlyIf guard below). Any suffixed or
+        // third coordinate is a design change.
+        val artifactIds = publications.map { it.artifactId }.sorted()
+        check(artifactIds == listOf("kodec", "kodec")) {
+            "the publication set drifted from §6.10's one-artifact contract: $artifactIds " +
+                "(exactly one coordinate 'kodec' — the jvm publication ships it; the " +
+                "multiplatform root stays excluded by the onlyIf guard below)"
+        }
+    }
+}
+tasks.named("check") { dependsOn(verifySingleMavenArtifact) }
+
+publishing {
+    publications.withType<MavenPublication>().configureEach {
+        pom {
+            licenses {
+                license {
+                    name.set("The zlib license")
+                    url.set("https://github.com/Graphiks-org/kodec/blob/master/kodec-native/LICENSES/zlib-LICENSE.txt")
+                }
+                license {
+                    name.set("The libpng license (PNG Reference Library license version 2)")
+                    url.set("https://github.com/Graphiks-org/kodec/blob/master/kodec-native/LICENSES/libpng-LICENSE.txt")
+                }
+                license {
+                    name.set("The libjpeg-turbo license (IJG and BSD 3-clause)")
+                    url.set("https://github.com/Graphiks-org/kodec/blob/master/kodec-native/LICENSES/libjpeg-turbo-LICENSE.md")
+                }
+                license {
+                    name.set("The libwebp license (BSD 3-clause)")
+                    url.set("https://github.com/Graphiks-org/kodec/blob/master/kodec-native/LICENSES/libwebp-COPYING.txt")
+                }
+            }
+        }
+        artifact(kodecLicensesDir.file("NOTICE.md").asFile) {
+            classifier = "NOTICE"
+            extension = "md"
+        }
+        artifact(kodecLicensesDir.file("zlib-LICENSE.txt").asFile) {
+            classifier = "ZLIB"
+            extension = "txt"
+        }
+        artifact(kodecLicensesDir.file("Chromium-BSD.txt").asFile) {
+            classifier = "ZLIB-CHROMIUM-BSD"
+            extension = "txt"
+        }
+        artifact(kodecLicensesDir.file("libpng-LICENSE.txt").asFile) {
+            classifier = "LIBPNG"
+            extension = "txt"
+        }
+        artifact(kodecLicensesDir.file("libjpeg-turbo-LICENSE.md").asFile) {
+            classifier = "LIBJPEG-TURBO"
+            extension = "md"
+        }
+        artifact(kodecLicensesDir.file("libjpeg-turbo-README.ijg").asFile) {
+            classifier = "LIBJPEG-TURBO-IJG"
+            extension = "txt"
+        }
+        artifact(kodecLicensesDir.file("libjpeg-turbo-SIMD.txt").asFile) {
+            classifier = "LIBJPEG-TURBO-SIMD"
+            extension = "txt"
+        }
+        artifact(kodecLicensesDir.file("libwebp-COPYING.txt").asFile) {
+            classifier = "LIBWEBP"
+            extension = "txt"
+        }
+        artifact(kodecLicensesDir.file("libwebp-PATENTS.txt").asFile) {
+            classifier = "LIBWEBP-PATENTS"
+            extension = "txt"
+        }
+    }
+}
+
+// M1 (the kffi parity): the licence TEXTS ride inside the jar, generated from
+// kodec-native/LICENSES/ (never a third hand-copy). Classified artifacts remain
+// for resolvers that fetch them separately.
+tasks.named<Copy>("jvmProcessResources") {
+    from(kodecLicensesDir) {
+        into("META-INF/licenses")
+        include("zlib-LICENSE.txt", "Chromium-BSD.txt", "libpng-LICENSE.txt")
+        include("libjpeg-turbo-LICENSE.md", "libjpeg-turbo-README.ijg", "libjpeg-turbo-SIMD.txt")
+        include("libwebp-COPYING.txt", "libwebp-PATENTS.txt")
+    }
+}
+
 tasks.named<Test>("jvmTest") {
     dependsOn(buildNative, corpusTsv, tasks.named("jvmFaultTest"))
     // The generated FFM bindings are restricted native access: the test JVM must allow them.
     jvmArgs("--enable-native-access=ALL-UNNAMED")
-    // KodecLibrary resolves the library through this override (the embedded-resource
-    // path is the publishing task's — plan 5). Tests skip when the file is absent.
-    environment("KODEC_NATIVE_LIB", libkodecFile.absolutePath)
+    // KodecLibrary resolves the library through this override — resolved at
+    // EXECUTION time (doFirst): on the deep track buildNative has run by then, so
+    // the suite tests the freshly built library; on a fresh checkout (no build)
+    // the committed §6.10 binaries serve every test through the embedded path.
+    // A configuration-time check here silently switched the merge gate's main JVM
+    // suite to the committed binary (the final-review B1).
+    doFirst {
+        if (libkodecFile.exists()) {
+            environment("KODEC_NATIVE_LIB", libkodecFile.absolutePath)
+            logger.lifecycle("kodec jvmTest: KODEC_NATIVE_LIB = ${libkodecFile.absolutePath} (the fresh build under test)")
+        } else {
+            logger.lifecycle("kodec jvmTest: no built library — the committed §6.10 embedded binaries serve the suite")
+        }
+    }
     systemProperty("kodec.test.data", rootProject.projectDir.resolve("test-data").absolutePath)
     systemProperty("kodec.corpus.dir", corpusDir.get().asFile.absolutePath)
+    // The POM-shape test reads the generated publication POM (wired below the
+    // publishing block; the task fails closed when the publication is absent).
+    dependsOn("generatePomFileForJvmPublication")
+    systemProperty(
+        "kodec.pom.file",
+        layout.buildDirectory.file("publications/jvm/pom-default.xml").get().asFile.absolutePath,
+    )
     // The fault matrix runs in its own JVM against the libkodec_fault variant (see
     // jvmFaultTest): the two session libraries must never coexist in one process.
     exclude("**/KodecFaultMatrixTest*")

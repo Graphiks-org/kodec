@@ -88,6 +88,11 @@ target_link_libraries(kodec PRIVATE kodec_backend)
 # Export allowlist: only the seventeen kodec entry points leave the binary. Upstream
 # libpng/libjpeg/libwebp/zlib symbols stay hidden so they cannot interpose
 # when the library is loaded next to Skia's own codec builds (binding use).
+# Windows (the publication plan's win32-x86-64): kodec.h's KODEC_API expands to
+# __declspec(dllexport) under _WIN32, so the annotated entry points are exactly
+# what the DLL exports — the same allowlist contract with no .def file (the
+# Mach-O export list and the ELF version script have no Windows role); the
+# vendored libraries carry no dllexport annotations and stay internal.
 set(KODEC_EXPORTS "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols.txt")
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_options(kodec PRIVATE "-Wl,-exported_symbols_list,${KODEC_EXPORTS}")
@@ -95,6 +100,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols.map"
         "${CMAKE_CURRENT_BINARY_DIR}/exported_symbols.map" COPYONLY)
     target_link_options(kodec PRIVATE "-Wl,--version-script,${CMAKE_CURRENT_BINARY_DIR}/exported_symbols.map")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    # kodec.h's KODEC_API dllexport is the mechanism; nothing to link here.
 endif()
 
 enable_testing()
@@ -145,6 +152,8 @@ add_library(kodec_fault SHARED ${KODEC_SESSION_SOURCES} tests/fault_core.cpp)
 target_include_directories(kodec_fault PUBLIC include PRIVATE tests)
 target_compile_definitions(kodec_fault PRIVATE KODEC_FAULT_DYLIB=1)
 target_link_libraries(kodec_fault PRIVATE kodec_backend)
+# Windows: kodec_fault's hooks are KODEC_API-annotated (kodec_fault_hooks.h), so
+# the dllexport mechanism covers the fault DLL exactly like the main library.
 set(KODEC_FAULT_EXPORTS "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols_fault.txt")
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_options(kodec_fault PRIVATE "-Wl,-exported_symbols_list,${KODEC_FAULT_EXPORTS}")
