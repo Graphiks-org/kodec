@@ -7,6 +7,7 @@ import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -149,6 +150,14 @@ class PublicApiSmokeTest {
         assertEquals(60, info.frameCount)
         ImageDecoder.open(Buffer().apply { write(gif, 0, gif.size) }).use { session ->
             assertEquals(60, session.info.frameCount)
+            // The plan-6 limitation (duration = 0 for engine-routed GIF) is lifted:
+            // the GCE delays now flow engine → SPI → public session.frames[].duration.
+            // (The exact values depend on the fixture; the pin is non-zero for at
+            // least one frame.)
+            assertTrue(
+                session.frames.any { it.duration > kotlin.time.Duration.ZERO },
+                "at least one frame has a non-zero duration (the GCE delays flow)",
+            )
             val image = session.readFrame(0)
             assertEquals(ImageSize(320, 240), image.size)
         }

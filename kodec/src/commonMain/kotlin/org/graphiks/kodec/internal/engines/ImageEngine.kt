@@ -3,6 +3,7 @@ package org.graphiks.kodec.internal.engines
 import org.graphiks.kodec.AlphaMode
 import org.graphiks.kodec.ImageFormat
 import org.graphiks.kodec.ImageSize
+import kotlin.time.Duration
 
 /**
  * The pure-Kotlin engine SPI (design §6.7): an engine owns its [RawSource] — reading
@@ -39,6 +40,11 @@ internal interface ImageEngine : AutoCloseable {
      */
     val repetitionCount: Int
         get() = 0
+
+    /** The per-frame display duration (design §6.5). Zero when the format
+     * carries no per-frame timing (single-frame engines, or the native
+     * engine's v0.1 limitation for JPEG/PNG/WebP). */
+    fun frameDuration(frame: Int): Duration = Duration.ZERO
 
     /**
      * Whether a settled failure lifts the whole frame into the caller's buffer
