@@ -96,7 +96,9 @@ public final class org/graphiks/kodec/Disposal : java/lang/Enum {
 }
 
 public final class org/graphiks/kodec/EncodeError : java/lang/Enum {
+	public static final field INTERNAL Lorg/graphiks/kodec/EncodeError;
 	public static final field INVALID_OPTIONS Lorg/graphiks/kodec/EncodeError;
+	public static final field OUT_OF_MEMORY Lorg/graphiks/kodec/EncodeError;
 	public static final field UNSUPPORTED_FORMAT Lorg/graphiks/kodec/EncodeError;
 	public static final field UNSUPPORTED_INPUT Lorg/graphiks/kodec/EncodeError;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;

@@ -50,8 +50,10 @@ public object ImageEncoder {
      * [EncodeError.UNSUPPORTED_FORMAT] for a format without an encoder,
      * [EncodeError.UNSUPPORTED_INPUT] when the image itself cannot be
      * encoded as requested (for example a JPEG encode of an alpha-bearing
-     * image under [JpegAlpha.REFUSE], or the native encoder's sticky
-     * out-of-memory latch — reported with an [OutOfMemoryError] cause).
+     * image under [JpegAlpha.REFUSE]), [EncodeError.OUT_OF_MEMORY] when the
+     * system could not allocate (the sticky native latch — reported with an
+     * [OutOfMemoryError] cause, retryable by re-encoding), or
+     * [EncodeError.INTERNAL] for an unexpected internal condition.
      */
     public fun encode(image: Image, format: ImageFormat, options: EncodeOptions = defaultOptions(format)): ByteArray =
         platformEncodeImage(image, format, options)

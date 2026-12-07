@@ -196,9 +196,9 @@ internal class KodecEncoderSession private constructor(
         /**
          * Loads [KodecLibrary] (once per process), then builds the native session.
          * `kdc_encoder_new` returning NULL is the C contract's allocation failure: it
-         * surfaces as [IllegalStateException] naming the failure (the arena is closed,
-         * nothing leaks). A contract refusal is never NULL — the session's first
-         * write/finish answers the mapped status.
+         * surfaces as [ImageEncodingException] with [EncodeError.INTERNAL] naming the
+         * failure (the arena is closed, nothing leaks). A contract refusal is never
+         * NULL — the session's first write/finish answers the mapped status.
          */
         fun open(
             format: ImageFormat,
@@ -255,11 +255,7 @@ internal class KodecEncoderSession private constructor(
                 )
                 sessionsOpened.incrementAndGet()
                 if (encoder.address() == 0L) {
-                    throw IllegalStateException(
-                        "kdc_encoder_new returned NULL for $format ${width}x${height} " +
-                            "has_alpha=${if (hasAlpha) 1 else 0} profile=$profileSize bytes: " +
-                            "the session allocation failed (the arena is closed, nothing leaks)",
-                    )
+                    newReturnedNull(format, width, height, hasAlpha, profileSize)
                 }
                 return KodecEncoderSession(arena, encoder)
             } catch (t: Throwable) {
@@ -296,6 +292,27 @@ internal class KodecEncoderSession private constructor(
                 }
             }
         }
+
+        /**
+         * The C contract's NULL from `kdc_encoder_new`: the session allocation failed
+         * (the §6.5 amendment — an unexpected internal condition, INTERNAL, the message
+         * naming the request state; the arena is closed by [open]'s catch before this
+         * surfaces). Extracted so the mapping is unit-pinnable — unreachable in
+         * practice (an allocation failure only).
+         */
+        internal fun newReturnedNull(
+            format: ImageFormat,
+            width: Int,
+            height: Int,
+            hasAlpha: Boolean,
+            profileSize: Long,
+        ): Nothing = throw ImageEncodingException(
+            EncodeError.INTERNAL,
+            "kdc_encoder_new returned NULL for $format ${width}x${height} " +
+                "has_alpha=${if (hasAlpha) 1 else 0} profile=$profileSize bytes: " +
+                "the session allocation failed (the arena is closed, nothing leaks)",
+            null,
+        )
 
         private fun PngFilter.nativeCode(): Int = when (this) {
             PngFilter.ADAPTIVE -> 6
@@ -339,13 +356,13 @@ internal class KodecEncoderSession private constructor(
 internal object KodecEncoder {
 
     /**
-     * The native encoder statuses → the public [EncodeError] surface (the mapping table):
-     * INVALID_OPTIONS → INVALID_OPTIONS (defense in depth — the facade validates first);
-     * UNSUPPORTED (the JPEG alpha refusal latch) → UNSUPPORTED_INPUT; LIMIT (a dimension
-     * guard) → UNSUPPORTED_INPUT; the sticky OUT_OF_MEMORY latch → UNSUPPORTED_INPUT with
-     * an [OutOfMemoryError] cause (EncodeError has no OOM value by design — pinned, see
-     * the task report); every other status is unreachable through a correct facade and
-     * surfaces as a plain [KodecException] "please report".
+     * The native encoder statuses → the public [EncodeError] surface (the mapping table,
+     * per the §6.5 amendment): INVALID_OPTIONS → INVALID_OPTIONS (defense in depth — the
+     * facade validates first); UNSUPPORTED (the JPEG alpha refusal latch) and LIMIT (a
+     * dimension guard) → UNSUPPORTED_INPUT; the sticky OUT_OF_MEMORY latch →
+     * OUT_OF_MEMORY with an [OutOfMemoryError] cause; every other status is unreachable
+     * through a correct facade and surfaces as a plain [KodecException] "please report".
+     * The NULL-from-`kdc_encoder_new` path is [newReturnedNull] → INTERNAL.
      */
     internal fun failure(status: Status, detail: String): Nothing = when (status) {
         Status.InvalidOptions -> throw ImageEncodingException(
@@ -364,8 +381,8 @@ internal object KodecEncoder {
             null,
         )
         Status.OutOfMemory -> throw ImageEncodingException(
-            EncodeError.UNSUPPORTED_INPUT,
-            "the native encoder ran out of memory (KDC_OUT_OF_MEMORY — sticky for this session)",
+            EncodeError.OUT_OF_MEMORY,
+            "the native encoder ran out of memory (KDC_OUT_OF_MEMORY — sticky for this session; re-encoding may succeed)",
             OutOfMemoryError("KDC_OUT_OF_MEMORY (kodec native encoder)"),
         )
         else -> throw KodecException(

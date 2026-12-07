@@ -170,9 +170,11 @@ Rules (design §6.5): an out-of-range value or a wrong options class throws
 `compressionLevel` 0..9; JPEG `quality` 1..100; WebP `quality` 0..100); a
 format without an encoder throws `UNSUPPORTED_FORMAT`; an image that cannot
 be encoded as requested throws `UNSUPPORTED_INPUT` — a JPEG encode of an
-alpha-bearing image under `JpegAlpha.REFUSE`, dimensions past the encoder's
-guard, or the encoder's sticky out-of-memory latch (that one reports an
-`OutOfMemoryError` cause). The image's pixels are pushed to the session
+alpha-bearing image under `JpegAlpha.REFUSE` or dimensions past the
+encoder's guard. The encoder's sticky out-of-memory latch throws
+`OUT_OF_MEMORY` (with an `OutOfMemoryError` cause — re-encoding may
+succeed), and an unexpected internal condition throws `INTERNAL`. The
+image's pixels are pushed to the session
 as-is: straight (`UNPREMULTIPLIED`) alpha is the assumed semantics, a
 `PREMULTIPLIED` image should be converted by the caller first, and an
 `OPAQUE` image encodes without an alpha channel. Encodes are deterministic

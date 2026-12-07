@@ -316,7 +316,7 @@ class EncodeSessionTest {
                 }
                 Status.OutOfMemory -> {
                     assertIs<ImageEncodingException>(thrown)
-                    assertEquals(EncodeError.UNSUPPORTED_INPUT, thrown.reason)
+                    assertEquals(EncodeError.OUT_OF_MEMORY, thrown.reason)
                     assertTrue(thrown.cause is OutOfMemoryError, "the OOM cause is inspectable: ${thrown.cause}")
                 }
                 else -> {
@@ -501,6 +501,21 @@ class EncodeSessionTest {
     }
 
     // ── the ordering observable: invalid options never open a session ───────
+
+    @Test
+    fun nullAtNewSurfacesAsInternalNamingTheRequest() {
+        // The §6.5 amendment: the session allocation's NULL (unreachable in practice —
+        // an allocation failure only) surfaces as INTERNAL, not a bare
+        // IllegalStateException, and the message names the request state.
+        val thrown = assertFailsWith<ImageEncodingException> {
+            KodecEncoderSession.newReturnedNull(
+                ImageFormat.PNG, 64, 64, hasAlpha = true, profileSize = 488L,
+            )
+        }
+        assertEquals(EncodeError.INTERNAL, thrown.reason)
+        assertTrue("returned NULL" in thrown.message!!, "the message names the failure: ${thrown.message}")
+        assertTrue("64x64" in thrown.message!! && "has_alpha=1" in thrown.message!!, "the request state: ${thrown.message}")
+    }
 
     @Test
     fun invalidOptionsNeverCreateANativeSession() {

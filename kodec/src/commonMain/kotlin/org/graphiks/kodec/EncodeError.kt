@@ -14,11 +14,19 @@ public enum class EncodeError {
     INVALID_OPTIONS,
 
     /** The image itself cannot be encoded as requested (for example a
-     *  JPEG encode of an alpha-bearing image under [JpegAlpha.REFUSE], the
-     *  image exceeding an encoder's dimension guard, or the native
-     *  encoder's sticky out-of-memory latch — that one is reported with an
-     *  [OutOfMemoryError] cause). */
+     *  JPEG encode of an alpha-bearing image under [JpegAlpha.REFUSE], or
+     *  the image exceeding an encoder's dimension guard). */
     UNSUPPORTED_INPUT,
+
+    /** The system could not allocate for this encode (the native
+     *  encoder's sticky out-of-memory latch, or the session allocation
+     *  itself). The failure is reported with an [OutOfMemoryError] cause;
+     *  re-encoding may succeed. */
+    OUT_OF_MEMORY,
+
+    /** An unexpected internal condition in the encoder (for example the
+     *  session allocation returning NULL). Please report. */
+    INTERNAL,
 }
 
 /**
