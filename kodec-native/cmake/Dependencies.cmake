@@ -53,8 +53,16 @@ if(CODEC_ARM64)
     endif()
 else()
     list(APPEND zlib_sources ${ZLIB_CRC_X86_SOURCES})
-    list(APPEND zlib_defines ADLER32_SIMD_SSSE3 X86_NOT_WINDOWS INFLATE_CHUNK_SIMD_SSE2
-        CRC32_SIMD_SSE42_PCLMUL DEFLATE_SLIDE_HASH_SSE2)
+    # The vendored BUILD.gn names the x64 windows/non-windows cases mutually
+    # exclusively (cpu_features.c branches on them): X86_WINDOWS under MSVC,
+    # X86_NOT_WINDOWS otherwise.
+    if(MSVC)
+        list(APPEND zlib_defines ADLER32_SIMD_SSSE3 X86_WINDOWS INFLATE_CHUNK_SIMD_SSE2
+            CRC32_SIMD_SSE42_PCLMUL DEFLATE_SLIDE_HASH_SSE2)
+    else()
+        list(APPEND zlib_defines ADLER32_SIMD_SSSE3 X86_NOT_WINDOWS INFLATE_CHUNK_SIMD_SSE2
+            CRC32_SIMD_SSE42_PCLMUL DEFLATE_SLIDE_HASH_SSE2)
+    endif()
     # GNU/Clang need the arch flags for these intrinsics; x64 MSVC has them
     # unconditionally (the defines above are compiler-neutral).
     if(NOT MSVC)
