@@ -343,8 +343,11 @@ static void jpeg_options_profiles_and_round_trip() {
         CHECK(kdc_decoder_configure(sd, &so) == KDC_INFO_READY);
         kdc_planes planes{};
         CHECK(kdc_decoder_planes(sd, &planes) == KDC_INFO_READY);
-        const int32_t hx = (int32_t[]) {1, 2, 2, 1, 4, 4}[sub];
-        const int32_t vy = (int32_t[]) {1, 1, 2, 2, 1, 2}[sub];
+        // Named tables (MSVC's C++ front end has no C99 compound literals).
+        static const int32_t kHx[6] = {1, 2, 2, 1, 4, 4};
+        static const int32_t kVy[6] = {1, 1, 2, 2, 1, 2};
+        const int32_t hx = kHx[sub];
+        const int32_t vy = kVy[sub];
         CHECK(planes.chroma_width == (w + hx - 1) / hx);
         CHECK(planes.chroma_height == (h + vy - 1) / vy);
         kdc_decoder_free(sd);
