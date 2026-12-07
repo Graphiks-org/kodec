@@ -7,11 +7,13 @@
 # Runner/toolchain choices (each documented for the publication manifest, Task 2):
 # - darwin-aarch64: macos-15, native arm64, the pinned clang via xcrun
 #   (prepare_native's darwin branch).
-# - darwin-x86-64: macos-15 CROSS-COMPILING with CMAKE_OSX_ARCHITECTURES=x86_64
-#   (GitHub is retiring macos-13; the artifact is a true x86_64 Mach-O, verified
-#   with `file`, and the suite runs under Rosetta 2 — installed in the job — so
-#   the corpus gate still executes the real x86_64 code; the Rosetta-run is the
-#   documented verification limit, not an emulation substitution).
+# - darwin-x86-64: macos-15-intel — NATIVE execution on the free hosted Intel
+#   runner (the designated macos-13 successor; macos-13 itself is retired).
+#   Documented fallback if the Intel runner is ever unavailable: cross-compile
+#   from an arm64 runner with CMAKE_OSX_ARCHITECTURES=x86_64 and run the suite
+#   under Rosetta 2 (the first matrix iteration did exactly that, green) — a
+#   fallback-with-flag, not the default: the translated run cannot prove
+#   alignment-fault behaviour or the native runtime.
 # - linux-aarch64: ubuntu-24.04-arm, the public native ARM runner (no QEMU).
 # - linux-x86-64: ubuntu-24.04.
 # - win32-x86-64: windows-latest, MSVC through the default Visual Studio
@@ -22,10 +24,20 @@
 #   __declspec(dllexport) — no .def file. libjpeg-turbo's x64 recipe has no SIMD
 #   assembly (no NASM dependency, as upstream Skia's recipe).
 #
+# Windows CRT (documented for the manifest): kodec.dll builds /MD — it imports
+# VCRUNTIME140.dll/MSVCP140.dll, so users need the VC++ 2015-2026 Redistributable
+# (the prerequisite, not a static-CRT /MT switch). Runner note: win32-x86-64 uses
+# the floating windows-latest (observed at the first green run: the VS 2026
+# image, MSVC 19.52) — the float is deliberate (windows-2025's older MSVC is
+# untested here) and the manifest records the observed image per run.
+#
 # The matrix is ADDITIVE: ci.yml's fast/deep tracks (the certified darwin-aarch64
 # dev platform, ASan, the leak audits, the corpus through the JVM) stay exactly
 # as they are; this workflow builds and gates the other platforms.
 name: kodec native matrix
+
+permissions:
+  contents: read
 
 on:
   workflow_dispatch:
@@ -46,9 +58,8 @@ jobs:
           - platform: darwin-aarch64
             os: macos-15
           - platform: darwin-x86-64
-            os: macos-15
-            osx-arch: x86_64
-            rosetta: true
+            os: macos-15-intel
+            intel: true
           - platform: linux-aarch64
             os: ubuntu-24.04-arm
           - platform: linux-x86-64
@@ -90,24 +101,22 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global --add safe.directory "$GITHUB_WORKSPACE/kodec-native"
 
-      - name: Install Rosetta 2 (darwin-x86-64 runs the suite on the real code)
-        if: matrix.rosetta
-        run: softwareupdate --install-rosetta --agree-to-license
-
       # The dependency sources come from the locked revisions; the recipes never
       # change per platform (any platform branch lives at the CMake/toolchain layer
       # and is documented for the publication manifest).
       - name: Fetch and verify the locked dependencies
         run: python3 kodec-native/tools/prepare_native.py --fetch
 
-      - name: Configure and build (RelWithDebInfo, CMAKE_OSX_ARCHITECTURES=${{ matrix.osx-arch || 'default' }})
-        env:
-          CMAKE_OSX_ARCHITECTURES: ${{ matrix.osx-arch }}
+      - name: Configure and build (RelWithDebInfo)
         run: python3 kodec-native/tools/prepare_native.py --build
 
-      - name: Verify the binary architecture (darwin-x86-64 cross artifact)
-        if: matrix.osx-arch
+      - name: Verify the binary architecture (darwin-x86-64 is a native x86_64 build)
+        if: matrix.intel
         run: file kodec-native/build/native/libkodec* | grep -E "x86_64"
+
+      - name: Python tooling suite (the export allowlist against the built binary)
+        if: matrix.msvc != true
+        run: python3 -m unittest discover -s kodec-native/tools -p 'test_*.py'
 
       - name: Run the native suite (ctest; -C RelWithDebInfo under the VS generator)
         run: |
@@ -125,14 +134,29 @@ jobs:
           [ "${{ matrix.msvc }}" == "true" ] && BIN="$BIN/RelWithDebInfo"
           python3 kodec-native/tools/extract_corpus.py --test-data "$PWD/test-data" --out "$BIN/corpus" >/dev/null
           "$BIN/corpus_decode_test" "$BIN/corpus" "$PWD/test-data" | tee "$PWD/corpus-result.txt"
-          grep -E "4168 cases, 0 failures, 347 skipped" "$PWD/corpus-result.txt"
+          grep -F 'corpus: 4168 cases, 0 failures, 347 skipped (BGRA skipped: 342, capability skipped: 5)' "$PWD/corpus-result.txt"
 
-      - name: Upload the artifacts (libkodec + the corpus result)
+      # Strip decision (documented for the manifest): the ELF/Mach-O shipping
+      # binaries are stripped of local symbols — .dynsym / the export trie keep
+      # the 17 kdc_* exports (the allowlist still verifies). Windows DLLs are
+      # not stripped (no strip tool; the PDBs are not uploaded).
+      - name: Strip the shipping binaries (ELF/Mach-O)
+        if: matrix.msvc != true
+        run: |
+          BIN="$PWD/kodec-native/build/native"
+          if [[ "${{ matrix.platform }}" == darwin-* ]]; then
+            strip -x "$BIN/libkodec.dylib"
+          else
+            strip --strip-unneeded "$BIN/libkodec.so"
+          fi
+
+      - name: Upload the artifacts (the three shipping names + the corpus result)
         uses: actions/upload-artifact@v4
         with:
           name: libkodec-${{ matrix.platform }}
           path: |
             corpus-result.txt
-            kodec-native/build/native/libkodec*
-            kodec-native/build/native/RelWithDebInfo/kodec*
+            kodec-native/build/native/libkodec.dylib
+            kodec-native/build/native/libkodec.so
+            kodec-native/build/native/RelWithDebInfo/kodec.dll
           if-no-files-found: error

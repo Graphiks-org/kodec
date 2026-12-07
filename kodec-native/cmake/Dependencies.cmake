@@ -121,10 +121,10 @@ codec_library(codec_jpeg libjpeg-turbo ${jpeg_sources})
 target_include_directories(codec_jpeg PUBLIC "${CODEC_DEPS}/libjpeg-turbo/src")
 target_compile_definitions(codec_jpeg PRIVATE TURBO_FOR_WINDOWS C_ARITH_CODING_SUPPORTED=1
     D_ARITH_CODING_SUPPORTED=1)
-# The empty USE_CLZ_INTRINSIC forces libjpeg-turbo's CLZ branch on the ARM64
-# builds; it must stay OFF for x64 MSVC, whose branch spelling is the ARM64-only
-# _CountLeadingZeros (unresolved on x64).
-if(CODEC_ARM64)
+# The recipe's own define (BUILD.gn sets it on arm64 AND x64 to avoid the 64K
+# jpeg_nbits table) — kept on every toolchain that can spell the CLZ branch.
+# Only x64 MSVC cannot (its spelling is the ARM64-only _CountLeadingZeros).
+if(NOT MSVC OR CODEC_ARM64)
     target_compile_definitions(codec_jpeg PRIVATE USE_CLZ_INTRINSIC=)
 endif()
 if(CODEC_ARM64)
