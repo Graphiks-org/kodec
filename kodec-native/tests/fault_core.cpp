@@ -84,11 +84,45 @@ void* real_memalign(size_t align, size_t n) {
 void* real_malloc(size_t n) { return std::malloc(n); }
 void* real_calloc(size_t n, size_t s) { return std::calloc(n, s); }
 void* real_realloc(void* p, size_t n) { return std::realloc(p, n); }
+#if defined(_MSC_VER)
+/* MSVC has no posix_memalign. The aligned allocations round a malloc base up
+ * and register both addresses in a small registry, so the shared real_free
+ * frees the exact base (the probes are single-threaded and bounded by the
+ * same cap as the log; macOS/Linux keep posix_memalign + plain free). */
+constexpr size_t kAlignedRegistryCap = 4096;  // == the log cap
+void* g_aligned_ptr[kAlignedRegistryCap];
+void* g_aligned_base[kAlignedRegistryCap];
+size_t g_aligned_count = 0;
+void* real_memalign(size_t align, size_t n) {
+    if (g_aligned_count == kAlignedRegistryCap) return nullptr;  // never reached here
+    void* base = std::malloc(n + align);
+    if (!base) return nullptr;
+    uintptr_t address = (reinterpret_cast<uintptr_t>(base) + align - 1) & ~(uintptr_t)(align - 1);
+    void* aligned = reinterpret_cast<void*>(address);
+    g_aligned_ptr[g_aligned_count] = aligned;
+    g_aligned_base[g_aligned_count] = base;
+    ++g_aligned_count;
+    return aligned;
+}
+void real_free(void* p) {
+    for (size_t i = 0; i < g_aligned_count; ++i) {
+        if (g_aligned_ptr[i] == p) {
+            std::free(g_aligned_base[i]);
+            g_aligned_ptr[i] = g_aligned_ptr[g_aligned_count - 1];
+            g_aligned_base[i] = g_aligned_base[g_aligned_count - 1];
+            --g_aligned_count;
+            return;
+        }
+    }
+    std::free(p);
+}
+#else
 void real_free(void* p) { std::free(p); }
 void* real_memalign(size_t align, size_t n) {
     void* p = nullptr;
     return posix_memalign(&p, align, n) == 0 ? p : nullptr;
 }
+#endif
 #endif
 
 /* The measurement log (the tier discipline): tier and size per counted

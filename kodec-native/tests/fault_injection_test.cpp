@@ -105,7 +105,13 @@ private:
  * (the next path string) into a measured window — allocation order is not
  * observable to the optimizer, except through these overrides. The call
  * boundaries keep the windows honest. */
+/* The call boundaries keep the measurement windows honest; MSVC spells it
+ * __declspec, GCC/Clang __attribute__ (the win32-x86-64 matrix job). */
+#if defined(_MSC_VER)
+#define KODEC_FAULT_PROBE __declspec(noinline)
+#else
 #define KODEC_FAULT_PROBE __attribute__((noinline))
+#endif
 
 /* A path must not grow unbounded sweeps; far above any real allocation
  * count of these fixtures. */

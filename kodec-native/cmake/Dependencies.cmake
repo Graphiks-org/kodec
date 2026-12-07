@@ -120,7 +120,13 @@ endif()
 codec_library(codec_jpeg libjpeg-turbo ${jpeg_sources})
 target_include_directories(codec_jpeg PUBLIC "${CODEC_DEPS}/libjpeg-turbo/src")
 target_compile_definitions(codec_jpeg PRIVATE TURBO_FOR_WINDOWS C_ARITH_CODING_SUPPORTED=1
-    D_ARITH_CODING_SUPPORTED=1 USE_CLZ_INTRINSIC=)
+    D_ARITH_CODING_SUPPORTED=1)
+# The empty USE_CLZ_INTRINSIC forces libjpeg-turbo's CLZ branch on the ARM64
+# builds; it must stay OFF for x64 MSVC, whose branch spelling is the ARM64-only
+# _CountLeadingZeros (unresolved on x64).
+if(CODEC_ARM64)
+    target_compile_definitions(codec_jpeg PRIVATE USE_CLZ_INTRINSIC=)
+endif()
 if(CODEC_ARM64)
     target_compile_definitions(codec_jpeg PRIVATE NEON_INTRINSICS WITH_SIMD)
     target_include_directories(codec_jpeg PRIVATE "${CODEC_DEPS}/libjpeg-turbo/simd/arm")
