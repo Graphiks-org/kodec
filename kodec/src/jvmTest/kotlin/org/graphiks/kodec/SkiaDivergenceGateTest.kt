@@ -38,7 +38,7 @@ import kotlin.test.assertTrue
  * blob injected under kodec's honest name (the signature rule alone) — plus the real
  * predecessor streams themselves, every traced one caught by the gate.
  */
-class D7EncodeGateTest {
+class SkiaDivergenceGateTest {
 
     // ── the pinned provenance (kept in sync with README-encoding-goldens.md) ──
 

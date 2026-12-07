@@ -1,7 +1,7 @@
 # Encoding goldens — the v0.1 rebaseline (D7)
 
 These files are the **pinned encoding goldens of kodec v0.1**, generated ONCE (this
-task), byte-compared and SHA-256-pinned by `D7EncodeGateTest`, and they NEVER move
+task), byte-compared and SHA-256-pinned by `SkiaDivergenceGateTest`, and they NEVER move
 again: any future diff is a documented design event, never a silent rebaseline
 (plan D7: « rebaselinées une fois, diff consigné »).
 
@@ -22,7 +22,7 @@ the SOURCE pixmaps those streams were encoded from (`cases.json.encode[].pixels`
 same SHA-256 as each case's `pixels` field; `source: "original-Skia-pixmap-encoder"`)
 — the DECODE oracles live in `expected.json.encode[].redecoded`. So the D7 « diff
 consigné » is REAL and byte-level: the diff below is derived from those streams, and
-the gate (`D7EncodeGateTest`) feeds the real streams back as negative fixtures.
+the gate (`SkiaDivergenceGateTest`) feeds the real streams back as negative fixtures.
 
 ## The D7 divergence — the real byte-level diff
 
@@ -66,7 +66,7 @@ predecessor's bytes.
 
 ## The gate
 
-`D7EncodeGateTest` enforces, on the goldens, on fresh encodes (including option
+`SkiaDivergenceGateTest` enforces, on the goldens, on fresh encodes (including option
 variants), and against the REAL predecessor streams:
 
 1. the ASCII scan: **`Skia` must not appear anywhere** — it catches the predecessor's
