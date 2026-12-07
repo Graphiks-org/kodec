@@ -875,7 +875,16 @@ static long long leak_delta_for(const char* label, const LeakWork& wk) {
 #endif
 
 static void leak_accounting_probe() {
-#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
+// GCC has no __has_feature and would lex the call anyway ("missing binary
+// operator") — the canonical nested probe instead of a short-circuit chain.
+#if defined(__SANITIZE_ADDRESS__)
+#define KODEC_TEST_LEAKPROBE_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define KODEC_TEST_LEAKPROBE_ASAN 1
+#endif
+#endif
+#if KODEC_TEST_LEAKPROBE_ASAN
     // The sanitizer's own quarantine/redzone allocations dominate the zone
     // statistics — the leak accounting is a PLAIN-build check (CI audits the
     // non-sanitizer build, the same rule as the leak-check step).

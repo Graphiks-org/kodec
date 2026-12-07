@@ -101,7 +101,10 @@ def verify_checkout(path: Path, revision: str) -> None:
             if file.is_symlink() or not file.is_file():
                 raise ValueError(f"Dependency file missing or replaced: {file}")
             content = file.read_bytes()
-            if bool(file.stat().st_mode & 0o111) != (mode == b"100755"):
+            # The executable bit is POSIX-meaningful only: an NTFS checkout can
+            # never carry it (the win32-x86-64 matrix job). The content hash below
+            # still verifies every byte.
+            if sys.platform != "win32" and bool(file.stat().st_mode & 0o111) != (mode == b"100755"):
                 raise ValueError(f"Dependency executable mode changed: {file}")
         if blob_hash(content) != expected:
             # Only accept the exact, uniform LF -> CRLF expansion of a locked
