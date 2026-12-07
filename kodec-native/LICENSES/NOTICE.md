@@ -2,26 +2,26 @@
 
 kodec — image codecs for Kotlin Multiplatform.
 
-kodec's Kotlin code is licensed under **The MIT License** (see the root
-`LICENSE` file).
+kodec is licensed under **The MIT License** (see the root `LICENSE` file).
 
 The published jar embeds the following independently licensed native
-libraries (design §6.10). Their licence texts accompany the artifact as
-classified licence files on the Maven publication and in
-`kodec-native/LICENSES/`:
+libraries. Their licence texts accompany the artifact as classified licence
+files on the Maven publication and inside this jar under `META-INF/licenses/`:
 
-- **libpng** — the PNG Reference Library license version 2
+- **libpng 1.6.56** — the PNG Reference Library license version 2
   (`libpng-LICENSE.txt`).
-- **libjpeg-turbo** — the IJG licence and the BSD 3-clause licence
-  (`libjpeg-turbo-LICENSE.md`, `libjpeg-turbo-README.ijg`), with the SIMD
-  extension notice (`libjpeg-turbo-SIMD.txt`).
-- **libwebp** — the BSD 3-clause licence (`libwebp-COPYING.txt`) and its
-  patents notice (`libwebp-PATENTS.txt`).
-- **zlib** — the zlib licence (`zlib-LICENSE.txt`) as adapted by the
-  Chromium project (the feature-detection and SIMD additions carry
-  `Chromium-BSD.txt`).
+- **libjpeg-turbo** (the Chromium-deps pinned revision `e14cbfaa…`) — the IJG
+  licence and the BSD 3-clause licence (`libjpeg-turbo-LICENSE.md`,
+  `libjpeg-turbo-README.ijg`), with the SIMD extension notice
+  (`libjpeg-turbo-SIMD.txt`).
+- **libwebp 1.4.0** (the Chromium-deps pinned revision `845d5476…`) — the BSD
+  3-clause licence (`libwebp-COPYING.txt`) and its patents notice
+  (`libwebp-PATENTS.txt`).
+- **zlib 1.3.0.1** (the Chromium third_party zlib at revision `646b7f56…`) —
+  the zlib licence (`zlib-LICENSE.txt`); the Chromium feature-detection and
+  SIMD additions carry the BSD-style licence (`Chromium-BSD.txt`).
 
-This software uses no other third-party native components. The vendored
-build-recipe provenance licences (the BSD notices for the adapted build
-files) remain in `kodec-native/LICENSES/` and govern those build files,
-not the shipped binaries.
+**Acknowledgement**: this software is based in part on the work of the
+Independent JPEG Group.
+
+This software uses no other third-party native components.

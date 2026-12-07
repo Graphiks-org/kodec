@@ -62,6 +62,10 @@ class EmbeddedLoadingTest {
     fun theRealManifestParsesToTheFiveVerifiedEntries() {
         val manifest = KodecLibrary.parseManifest(manifestText())
         assertEquals(5, manifest.size, "one entry per §6.10 platform")
+        assertTrue(
+            manifest.all { it.resourcePath.startsWith("/org/graphiks/kodec/native/") && it.bytes > 500_000L },
+            "every entry carries its loader resource path and a real size",
+        )
         // The committed bytes' SHAs (independently recomputed at the T2 placement).
         val committed = mapOf(
             "/org/graphiks/kodec/native/macos/arm64/libkodec.dylib" to
@@ -76,7 +80,7 @@ class EmbeddedLoadingTest {
                 "e7c0ca8533ec5667a44c07019ed27ae663296cdc20a6939d94324c950a1bea0c",
         )
         for ((path, sha) in committed) {
-            assertEquals(sha, manifest[path], "the manifest entry for $path")
+            assertEquals(sha, manifest.single { it.resourcePath == path }.sha256, "the manifest entry for $path")
         }
     }
 
@@ -115,19 +119,18 @@ class EmbeddedLoadingTest {
         assertTrue(".sha256 sidecar" in thrown.message!!, "the refusal names the sidecar: ${thrown.message}")
     }
 
+    /** Every committed entry verifies against its own real bytes (5/5). */
     @Test
-    fun aResourceRootRenameIsLoudAtTheExactPath() {
-        val thrown = assertFailsWith<IllegalStateException> {
-            KodecLibrary.verifyEmbedded(
-                "/org/graphiks/kodec/native/renamed-root/libkodec.dylib",
-                ByteArray(8), emptyMap(), "",
+    fun everyManifestEntryVerifiesAgainstItsRealBytes() {
+        val manifest = KodecLibrary.parseManifest(manifestText())
+        for (entry in manifest) {
+            val bytes = KodecLibrary::class.java.getResourceAsStream(entry.resourcePath)!!.readBytes()
+            assertEquals(
+                entry.sha256,
+                KodecLibrary.verifyEmbedded(entry.resourcePath, bytes, manifest, sidecar = entry.sha256),
+                "${entry.platform}: the real bytes verify",
             )
         }
-        // The refusal names the exact (missing) path — a moved root is visible there.
-        assertTrue(
-            "/org/graphiks/kodec/native/renamed-root/libkodec.dylib" in thrown.message!!,
-            "the message names the exact resource path",
-        )
     }
 
     // ── the dev-platform chain: extraction, cache, tamper, exec bit, load ───
@@ -202,7 +205,9 @@ class EmbeddedLoadingTest {
         val bytes = KodecLibrary::class.java.getResourceAsStream(resource)!!.readBytes()
         val loaded = KodecLibrary.materializeVerified(
             bytes,
-            requireNotNull(manifest[resource]) { "the manifest lacks the dev platform entry" },
+            requireNotNull(manifest.singleOrNull { it.resourcePath == resource }) {
+                "the manifest lacks the dev platform entry"
+            }.sha256,
         )
         try {
             val permissions = Files.getPosixFilePermissions(loaded)
@@ -247,6 +252,119 @@ class EmbeddedLoadingTest {
         } finally {
             Files.deleteIfExists(staged)
         }
+    }
+
+
+    // ── B3: the manifest parser's 20-shape table (a parser, not a scraper) ──
+
+    private data class Shape(val name: String, val json: String, val expect: String, val entries: Int = 0)
+
+    private fun realManifest(): String =
+        KodecLibrary::class.java.getResourceAsStream("/org/graphiks/kodec/native/manifest.json")!!
+            .readBytes().decodeToString()
+
+    @Test
+    fun theManifestParserHandlesTheTwentyShapes() {
+        // S14's resource uses the escaped-slash spelling of the same path.
+        val escapedResource = "{\"platforms\": [{\"platform\": \"x\", \"resource\": \"\\/org\\/graphiks\\/kodec\\/native\\/macos\\/arm64\\/libkodec.dylib\", \"sha256\": \"${"a".repeat(64)}\", \"bytes\": 1}]}"
+        val row = { r: String, s: String ->
+            "{\"platform\": \"p\", \"resource\": \"$r\", \"sha256\": \"$s\", \"bytes\": 1}"
+        }
+        val shapes = listOf(
+            // (name, json, expect: "accept" | "refuse", entries when accepted)
+            Shape("S1 the real manifest", realManifest(), "accept", 5),
+            Shape("S2 BOM prefix", "\uFEFF" + realManifest(), "refuse"),
+            Shape("S3 truncated inside a digest", realManifest().replaceRange(realManifest().length - 40, realManifest().length, ""), "refuse"),
+            Shape("S4 truncated right after [", "{\"platforms\": [", "refuse"),
+            Shape("S5 platforms as a string", "{\"platforms\": \"nope\"}", "refuse"),
+            Shape("S6 platforms as an object", "{\"platforms\": {\"a\": 1}}", "refuse"),
+            Shape("S7 a numeric sha256", "{\"platforms\": [" + row("/x/y", "12345") + "]}", "refuse"),
+            Shape("S8 a numeric resource", "{\"platforms\": [{\"platform\": \"p\", \"resource\": 12345, \"sha256\": \"${"a".repeat(64)}\", \"bytes\": 1}]}", "refuse"),
+            Shape("S9 a double comma", "{\"schema\": 1,, \"platforms\": []}", "refuse"),
+            Shape("S10 trailing garbage", realManifest() + " garbage", "refuse"),
+            Shape("S11 a comment prefix", "// comment\n" + realManifest(), "refuse"),
+            Shape("S12 valid keys reordered", realManifest().reorderJsonKeys(), "accept", 5),
+            Shape("S13 a 63-hex digest", "{\"platforms\": [" + row("/x", "a".repeat(63)) + "]}", "refuse"),
+            Shape("S14 escaped slashes", escapedResource + "", "accept", 1),
+            Shape("S15 duplicate rows", "{\"platforms\": [" + row("/x", "a".repeat(64)) + ", " + row("/x", "b".repeat(64)) + "]}", "refuse"),
+            Shape("S16 a root array", "[1, 2]", "refuse"),
+            Shape("S17 an empty object", "{}", "refuse"),
+            Shape("S18 a nested look-alike", "{\"meta\": {\"platform\": \"p\", \"resource\": \"/r\", \"sha256\": \"${"c".repeat(64)}\", \"bytes\": 1}, \"platforms\": [" + row("/real", "d".repeat(64)) + "]}", "accept", 1),
+            Shape("S19 upper-case hex", "{\"platforms\": [" + row("/x", "A".repeat(64)) + "]}", "refuse"),
+            Shape("S20 a string in the array", "{\"platforms\": [\"just a string\"]}", "refuse"),
+        )
+        for (shape in shapes) {
+            when (shape.expect) {
+                "accept" -> {
+                    val entries = KodecLibrary.parseManifest(shape.json)
+                    assertEquals(shape.entries, entries.size, "${shape.name}: accepted with the right entry count")
+                }
+                else -> {
+                    val thrown = assertFailsWith<IllegalStateException> { KodecLibrary.parseManifest(shape.json) }
+                    assertTrue(
+                        "manifest" in thrown.message!!,
+                        "${shape.name}: the refusal names the manifest: ${thrown.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    /** S12's helper: reorder each manifest row's keys (still valid JSON, a parser
+     *  accepts it; the T3 scraper refused it). */
+    private fun String.reorderJsonKeys(): String {
+        val platformsStart = indexOf("\"platforms\": [")
+        val head = substring(0, platformsStart)
+        val tail = substring(platformsStart)
+        return head + tail.replace(
+            Regex("\\{\"platform\": (\"[a-z0-9-]+\"), \"resource\": (\"[^\"]+\"), \"sha256\": (\"[0-9a-f]+\"), \"bytes\": (\\d+)}"),
+            "{\"bytes\": $4, \"sha256\": $3, \"platform\": $1, \"resource\": $2}",
+        )
+    }
+
+    @Test
+    fun aResourceRootRenameIsLoudFromTheLoaderRead() {
+        // The LOADER's own read, THROUGH the real root: this read resolves today, and a
+        // renamed or moved root breaks it first (the mutation proof in the report).
+        val real = KodecLibrary.readResource(KodecLibrary.RESOURCE_ROOT + "/manifest.json")
+        assertTrue("\"platforms\"" in real, "the real root serves the manifest")
+        // And a miss inside the root is loud: the exact missing path + the root + the override.
+        val thrown = assertFailsWith<IllegalStateException> {
+            KodecLibrary.readResource(KodecLibrary.RESOURCE_ROOT + "/renamed-root/libkodec.dylib")
+        }
+        val message = thrown.message!!
+        assertTrue(
+            KodecLibrary.RESOURCE_ROOT + "/renamed-root/libkodec.dylib" in message,
+            "the message names the exact missing path: $message",
+        )
+        assertTrue(KodecLibrary.RESOURCE_ROOT in message, "the message names the resource root")
+        assertTrue("KODEC_NATIVE_LIB" in message, "the message names the override")
+    }
+
+    /** M8: a cache whose content never matches its content address refuses after the
+     *  single clean retry — the still-broken arm of the pinned semantic. */
+    @Test
+    fun aCacheWhoseContentCannotMatchRefusesActionably() {
+        if (!devIsCommitted) return // the dev platform is not one of the committed ones
+        val resource = "/org/graphiks/kodec/native/${platform.os}/${platform.arch}/${platform.fileName}"
+        val manifest = KodecLibrary.parseManifest(manifestText())
+        val sha = requireNotNull(manifest.singleOrNull { it.resourcePath == resource }) {
+            "the manifest lacks the dev platform entry"
+        }.sha256
+        val wrongBytes = ByteArray(128) { 0x77 } // nothing like the committed binary
+        // Cold path: a warm cache would be reused as-is (it already holds the right
+        // bytes — the correct fast-path behaviour). Delete it so the write happens.
+        val cacheDir = Paths.get(System.getProperty("java.io.tmpdir"), "kodec-native", sha)
+        if (Files.exists(cacheDir)) {
+            Files.walk(cacheDir).sorted(java.util.Comparator.reverseOrder()).forEach(Files::deleteIfExists)
+        }
+        val thrown = assertFailsWith<IllegalStateException> {
+            KodecLibrary.materializeVerified(wrongBytes, sha)
+        }
+        assertTrue(
+            "failed its SHA-256 verification" in thrown.message!! && "re-extraction" in thrown.message!!,
+            "the refusal names the verification and the retry: ${thrown.message}",
+        )
     }
 
     @Test

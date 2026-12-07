@@ -52,12 +52,11 @@ jobs:
         run: mkdocs build -f docs/mkdocs.yml
 
       - name: Configure Pages
+        # PREREQUISITE (ruling pending): Pages must be enabled once on the repo
+        # (Settings -> Pages -> Source "GitHub Actions", or an admin token) —
+        # configure-pages cannot do it with GITHUB_TOKEN (the action requires a
+        # different token for site creation).
         uses: actions/configure-pages@v5
-        # The site's first deploy: enable Pages on the repo through the API (the
-        # workflow carries pages: write + id-token: write) instead of failing on a
-        # repo whose Pages was never turned on in the settings UI.
-        with:
-          enablement: true
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3

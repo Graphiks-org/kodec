@@ -34,7 +34,8 @@ public enum class ChromaSubsampling {
  * frame (design §6.2 «Plans bruts», experimental — opt-in with
  * [ExperimentalKodecApi]). Produced by [ImageDecodeSession.readRawPlanes].
  *
- * A plane is a byte array of `rows` lines of [stride] bytes each; the
+ * A plane is a byte array of `rows` lines of `stride` bytes each (the plane's
+ * own pitch — [strideY], [strideU] or [strideV]); the
  * MEANINGFUL bytes of line `r` are `[r * stride, r * stride + lineBytes)` where
  * the line width is the plane's width (the encoded width for Y, the chroma
  * width — `(width + h−1) / h` per the subsampling — for U and V). The strides

@@ -89,9 +89,25 @@ publishing {
     }
 }
 
+// §6.10's "ONE artifact" rests on this guard: without it the empty
+// multiplatform root publishes a POM-only build at the same GAV and Maven
+// resolution would prefer it over the jar (M4). A removal must be a deliberate,
+// verified act — `verifySingleMavenArtifact` re-pins it at build time.
 tasks.withType<org.gradle.api.publish.maven.tasks.AbstractPublishToMaven>().configureEach {
     onlyIf { publication?.name != "kotlinMultiplatform" }
 }
+
+val verifySingleMavenArtifact = tasks.register("verifySingleMavenArtifact") {
+    doLast {
+        val publications = publishing.publications.withType<MavenPublication>().toList()
+        val artifactIds = publications.map { it.artifactId }.sorted()
+        check(artifactIds == listOf("kodec", "kodec-jvm")) {
+            "the publication set drifted from §6.10's one-artifact contract: $artifactIds " +
+                "(kodec ships, kodec-jvm stays unpublished; anything else is a design change)"
+        }
+    }
+}
+tasks.named("check") { dependsOn(verifySingleMavenArtifact) }
 
 publishing {
     publications.withType<MavenPublication>().configureEach {
@@ -154,6 +170,18 @@ publishing {
     }
 }
 
+// M1 (the kffi parity): the licence TEXTS ride inside the jar, generated from
+// kodec-native/LICENSES/ (never a third hand-copy). Classified artifacts remain
+// for resolvers that fetch them separately.
+tasks.named<Copy>("jvmProcessResources") {
+    from(kodecLicensesDir) {
+        into("META-INF/licenses")
+        include("zlib-LICENSE.txt", "Chromium-BSD.txt", "libpng-LICENSE.txt")
+        include("libjpeg-turbo-LICENSE.md", "libjpeg-turbo-README.ijg", "libjpeg-turbo-SIMD.txt")
+        include("libwebp-COPYING.txt", "libwebp-PATENTS.txt")
+    }
+}
+
 tasks.named<Test>("jvmTest") {
     dependsOn(buildNative, corpusTsv, tasks.named("jvmFaultTest"))
     // The generated FFM bindings are restricted native access: the test JVM must allow them.
@@ -199,13 +227,6 @@ tasks.register<Test>("jvmFaultTest") {
     environment("KODEC_NATIVE_LIB", native.resolve("build/native").resolve(faultLibFileName).absolutePath)
     systemProperty("kodec.test.data", rootProject.projectDir.resolve("test-data").absolutePath)
     systemProperty("kodec.corpus.dir", corpusDir.get().asFile.absolutePath)
-    // The POM-shape test reads the generated publication POM (wired below the
-    // publishing block; the task fails closed when the publication is absent).
-    dependsOn("generatePomFileForJvmPublication")
-    systemProperty(
-        "kodec.pom.file",
-        layout.buildDirectory.file("publications/jvm/pom-default.xml").get().asFile.absolutePath,
-    )
     // The public fault probes (R7) exercise the same variant through the public
     // adapter: the error-surfacing half of the matrix.
     include("**/KodecFaultMatrixTest*", "**/PublicFaultProbesTest*")
