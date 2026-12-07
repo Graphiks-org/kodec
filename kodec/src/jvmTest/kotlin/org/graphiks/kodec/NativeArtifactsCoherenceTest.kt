@@ -22,17 +22,12 @@ class NativeArtifactsCoherenceTest {
     private fun manifestText(): String =
         resource("/org/graphiks/kodec/native/manifest.json").decodeToString()
 
-    /** The manifest's (platform, resource, sha256, bytes) rows, in file order. */
-    private fun manifestRows(): List<List<String>> {
-        val text = manifestText()
-        val row = Regex(
-            "\\{\\s*\"platform\":\\s*\"([a-z0-9-]+)\",\\s*\"resource\":\\s*\"([^\"]+)\",\\s*" +
-                "\"sha256\":\\s*\"([0-9a-f]{64})\",\\s*\"bytes\":\\s*(\\d+),",
-        )
-        return row.findAll(text).map { m ->
-            listOf(m.groupValues[1], m.groupValues[2], m.groupValues[3], m.groupValues[4])
-        }.toList()
-    }
+    /** The manifest's rows, through the loader's own parser (one parse, one truth —
+     *  the T2 contract: no second regex). */
+    private fun manifestRows(): List<List<String>> =
+        org.graphiks.kodec.internal.jvm.KodecLibrary.parseManifest(manifestText()).map {
+            listOf(it.platform, it.resourcePath, it.sha256, it.bytes.toString())
+        }
 
     @Test
     fun manifestIsCompleteAndWellShaped() {
