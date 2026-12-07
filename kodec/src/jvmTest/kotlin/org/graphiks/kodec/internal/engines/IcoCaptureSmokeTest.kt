@@ -31,18 +31,21 @@ class IcoCaptureSmokeTest {
         val engine = ico(capture("color_wheel.ico"))
         assertEquals(ImageFormat.ICO, engine.format)
         assertEquals(5, engine.frameCount)
-        assertEquals(16, engine.width, "frame 0 = the FIRST directory entry (16×16)")
-        assertEquals(16, engine.height)
+        // The frame order = the largest area first (the SkCodec-compatible policy):
+        // color_wheel.ico declares 16/32/48/64/128 — frame 0 = the 128×128 entry
+        // (what codec/, SkCodec and Pillow serve as the icon's primary image).
+        assertEquals(128, engine.width, "frame 0 = the LARGEST entry (128×128)")
+        assertEquals(128, engine.height)
         val buffer = ByteArray(128 * 4 * 128) // big enough for any entry
         for (frame in 0 until 5) {
             val read = engine.read(frame, buffer, 0, 512, 128)
             assertEquals(EngineStatus.Done, read.status, "frame $frame")
         }
-        // Plausibility: entry 0 is a 32-bpp anti-aliased entry — a real alpha RANGE,
-        // non-degenerate pixels.
-        val frame0 = ByteArray(16 * 4 * 16)
+        // Plausibility: frame 0 (the 128×128 entry) is a 32-bpp anti-aliased entry —
+        // a real alpha RANGE, non-degenerate pixels.
+        val frame0 = ByteArray(128 * 4 * 128)
         engine.restart(0)
-        assertEquals(EngineStatus.Done, engine.read(0, frame0, 0, 64, 16).status)
+        assertEquals(EngineStatus.Done, engine.read(0, frame0, 0, 512, 128).status)
         val alphas = frame0.filterIndexed { i, _ -> i % 4 == 3 }.map { it.toInt() and 0xFF }
         assertTrue(alphas.max() == 255 && alphas.min() < 255, "a real (anti-aliased) alpha range: ${alphas.distinct()}")
         assertTrue(frame0.any { it != 0.toByte() }, "non-degenerate pixels")

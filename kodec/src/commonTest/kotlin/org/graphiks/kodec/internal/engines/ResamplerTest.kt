@@ -469,13 +469,16 @@ class ResamplerTest {
         // at their own windows, no padding resampled, no AIOOBE, either order.
         val small = IcoEntry(2, 2, icoBmpEntry(2, 2, 32, px(1, 1, 1, 255, 1, 1, 1, 255, 1, 1, 1, 255, 1, 1, 1, 255)))
         val wide = IcoEntry(4, 2, icoBmpEntry(4, 2, 32, px(2, 2, 2, 255, 2, 2, 2, 255, 2, 2, 2, 255, 2, 2, 2, 255, 2, 2, 2, 255, 2, 2, 2, 255, 2, 2, 2, 255, 2, 2, 2, 255)))
+        // The frame order is the LARGEST area first (the SkCodec policy): the wide
+        // entry is frame 0 whichever directory order it came in.
         val engine = maybeResampled(icoOpenShared(icoFile(listOf(small, wide))), ImageSize(1, 1), null) as ResampledEngine
         val tiny = ByteArray(4)
-        assertEquals(EngineStatus.Done, engine.read(1, tiny, 0, 4, 1).status, "the larger entry through the wrapper")
-        assertEquals(2, tiny[0].toInt() and 0xFF, "the larger entry's own bytes (no AIOOBE)")
+        assertEquals(EngineStatus.Done, engine.read(1, tiny, 0, 4, 1).status, "the smaller entry (frame 1) through the wrapper")
+        assertEquals(1, tiny[0].toInt() and 0xFF, "the smaller entry's own bytes (no invented padding)")
         val canvas = ByteArray(engine.width * 4 * engine.height)
         assertEquals(EngineStatus.Done, engine.read(0, canvas, 0, engine.width * 4, engine.height).status)
-        // The reverse fixture: the larger entry FIRST, the smaller second.
+        // The reverse fixture: the larger entry FIRST in the file — the frame order
+        // is unchanged (largest first).
         val engine2 = maybeResampled(icoOpenShared(icoFile(listOf(wide, small))), ImageSize(1, 1), null) as ResampledEngine
         val tiny2 = ByteArray(4)
         assertEquals(EngineStatus.Done, engine2.read(1, tiny2, 0, 4, 1).status, "the smaller entry through the wrapper")
@@ -491,10 +494,12 @@ class ResamplerTest {
         val p16 = IcoEntry(16, 16, icoBmpEntry(16, 16, 32, ByteArray(16 * 16 * 4)))
         val p32 = IcoEntry(32, 32, icoBmpEntry(32, 32, 32, ByteArray(32 * 32 * 4)))
         val engine = maybeResampled(icoOpenShared(icoFile(listOf(p16, p32))), ImageSize(24, 24), null) as ResampledEngine
-        assertEquals(ImageSize(16, 16), engine.frameSize(0), "16×16 clamps (no upscale)")
-        assertEquals(ImageSize(24, 24), engine.frameSize(1), "32×32 scales exactly at 6/8")
+        // The frame order: the largest area first — the 32×32 is frame 0 (scales
+        // exactly at 6/8 → 24×24), the 16×16 is frame 1 (clamps, no upscale).
+        assertEquals(ImageSize(24, 24), engine.frameSize(0), "32×32 scales exactly at 6/8")
+        assertEquals(ImageSize(16, 16), engine.frameSize(1), "16×16 clamps (no upscale)")
         val canvas = ByteArray(24 * 4 * 24)
-        assertEquals(EngineStatus.Done, engine.read(1, canvas, 0, 96, 24).status, "the 24×24 frame decodes")
+        assertEquals(EngineStatus.Done, engine.read(0, canvas, 0, 96, 24).status, "the 24×24 frame decodes")
         engine.close()
     }
 
@@ -642,13 +647,16 @@ class ResamplerTest {
             val bytes = icoFile(entries)
             val wrapped = maybeResampled(icoOpenShared(bytes), ImageSize(24, 24), null) as ResampledEngine
             val bare = icoOpenShared(bytes)
+            // The engine's frame order: the largest DECLARED area first (the SkCodec
+            // policy), ties stable — both fixture orders produce the same indexing.
+            val engineOrder = entries.sortedByDescending { it.dirWidth.toLong() * it.dirHeight.toLong() }
             for (frame in 0 until 2) {
                 val fw = wrapped.frameSize(frame).width
                 val fh = wrapped.frameSize(frame).height
                 val buffer = ByteArray(fw * 4 * fh) { 0x5A.toByte() } // the sentinel prefill
                 assertEquals(EngineStatus.Done, wrapped.read(frame, buffer, 0, fw * 4, fh).status, "order $order frame $frame")
                 // The independent reference: the bare decode, resampled directly.
-                val dib = entries[frame].dirWidth // the honest fixture: dir == DIB
+                val dib = engineOrder[frame].dirWidth // the honest fixture: dir == DIB
                 val bareCanvas = ByteArray(dib * 4 * dib)
                 bare.restart(frame)
                 assertEquals(EngineStatus.Done, bare.read(frame, bareCanvas, 0, dib * 4, dib).status, "bare order $order frame $frame")
@@ -688,9 +696,12 @@ class ResamplerTest {
             val bytes = icoFile(entries)
             val wrapped = maybeResampled(icoOpenShared(bytes), ImageSize(8, 8), null) as ResampledEngine
             val bare = icoOpenShared(bytes)
+            // The frame order: the largest DECLARED area first (the lies declare
+            // opposite sizes — the sort keys on the declaration, the decode on the DIB).
+            val engineOrder = entries.sortedByDescending { it.dirWidth.toLong() * it.dirHeight.toLong() }
             for (frame in 0 until 2) {
                 // The DIB wins (the produced geometry), not the directory.
-                val declared = entries[frame].dirWidth
+                val declared = engineOrder[frame].dirWidth
                 val dib = if (declared == 16) 32 else 16
                 assertEquals(ImageSize(dib, dib), bare.frameSize(frame), "order $order frame $frame: the DIB truth (not the directory)")
                 val produced = wrapped.frameSize(frame)

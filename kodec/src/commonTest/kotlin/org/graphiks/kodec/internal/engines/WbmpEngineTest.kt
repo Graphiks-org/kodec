@@ -19,15 +19,22 @@ import org.graphiks.kodec.ImageFormat
  */
 class WbmpEngineTest {
 
+    /** The uintvar in the spec layout: 7-bit groups, the MOST-significant group
+     *  first (bit 7 = continuation on every byte but the last) — `130` = `81 02`,
+     *  `512` = `84 00`, per SkWbmpCodec.cpp:56-73 and the predecessor. */
     private fun multibyte(v: Int): ByteArray {
+        val groups = mutableListOf<Int>()
         var value = v
-        val out = mutableListOf<Byte>()
         do {
-            var group = value and 0x7F
+            groups.add(value and 0x7F)
             value = value ushr 7
-            if (value > 0) group = group or 0x80
-            out.add(group.toByte())
         } while (value > 0)
+        val out = mutableListOf<Byte>()
+        for (i in groups.indices.reversed()) {
+            var group = groups[i]
+            if (i > 0) group = group or 0x80
+            out.add(group.toByte())
+        }
         return out.toByteArray()
     }
 
@@ -116,14 +123,15 @@ class WbmpEngineTest {
 
     @Test
     fun wideDimensionUsesMultiByteGroups() {
-        // Width 130 → 0x82 0x01 (7-bit groups, lowest first, bit 7 = continuation);
+        // Width 130 → 0x81 0x02 (7-bit groups, the MOST-significant group first,
+        // bit 7 = continuation — 1 << 7 | 2 = 130, SkWbmpCodec.cpp:56-73);
         // pixel 129 sits in byte 16 bit 6; bit 7 of byte 16 (pixel 128) stays 0.
         val data = ByteArray(17 * 2)
         data[0] = 0x80.toByte() // row 0 pixel 0 white
         data[16] = 0x40.toByte() // row 0 pixel 129 white (bit 6 of byte 16)
         data[17] = 0x80.toByte() // row 1 pixel 0 white
         data[17 + 16] = 0x40.toByte() // row 1 pixel 129 white (bit 6 of row 1’s byte 16)
-        val engine = opened(byteArrayOf(0x00, 0x00, 0x82.toByte(), 0x01) + multibyte(2) + data, maxChunk = 3)
+        val engine = opened(byteArrayOf(0x00, 0x00, 0x81.toByte(), 0x02) + multibyte(2) + data, maxChunk = 3)
         assertEquals(130, engine.width)
         assertEquals(2, engine.height)
         val buffer = ByteArray(130 * 4 * 2)
@@ -264,9 +272,9 @@ class WbmpEngineTest {
 
     @Test
     fun unknownTypeIsUnsupported() {
-        // Type 128: a continuation first group (0x80) + 0x01 — the sniff never sees it
+        // Type 128: MSB-first groups (1, 0) = `81 00` — the sniff never sees it
         // (it keys on the leading 00); the engine refuses through the vocabulary.
-        val bytes = byteArrayOf(0x80.toByte(), 0x01, 0x00, 0x00) + multibyte(3) + multibyte(2)
+        val bytes = byteArrayOf(0x81.toByte(), 0x00, 0x00, 0x00) + multibyte(3) + multibyte(2)
         val refused = refused(bytes)
         assertEquals(EngineStatus.Unsupported, refused.status)
         assertTrue(refused.detail.contains("type 128"))
@@ -293,9 +301,10 @@ class WbmpEngineTest {
 
     @Test
     fun overflowingDimensionsReachTheLimitVerdictNotNegativeDimensions() {
-        // M1: `80 80 80 80 08` is 2³¹ — the uintvar accumulation must overflow into the
-        // LIMIT verdict (design §6.6 #11), never a negative dimension InvalidInput.
-        val refused = refused(byteArrayOf(0x00, 0x00) + byteArrayOf(0x80.toByte(), 0x80.toByte(), 0x80.toByte(), 0x80.toByte(), 0x08) + multibyte(2))
+        // M1: `88 80 80 80 00` is 2³¹ in the MSB-first groups (8,0,0,0,0) — the uintvar
+        // accumulation must overflow into the LIMIT verdict (design §6.6 #11), never a
+        // negative dimension InvalidInput. (The kodec max width/height rejects 2³¹ too.)
+        val refused = refused(byteArrayOf(0x00, 0x00) + byteArrayOf(0x88.toByte(), 0x80.toByte(), 0x80.toByte(), 0x80.toByte(), 0x00) + multibyte(2))
         assertEquals(EngineStatus.Limit, refused.status)
     }
 
@@ -311,25 +320,52 @@ class WbmpEngineTest {
 
     @Test
     fun tenGroupDimensionsReachTheLimitVerdict() {
-        // R2 (T1 re-review): a 10-group uintvar spans ≥ 2^63 — the accumulation must
-        // saturate into the LIMIT verdict, never a negative (0×1) engine. The binding
-        // probe is exactly ten groups: nine continuations plus the terminating byte.
-        val refused = refused(
-            byteArrayOf(0x00, 0x00) + ByteArray(10) { 0x80.toByte() } + byteArrayOf(0x01) + multibyte(2),
-        )
-        assertEquals(EngineStatus.Limit, refused.status)
-        // The exact probe: `80×9 01` (2^63 at the tenth group) → Limit, NOT Ready 0×1.
+        // R2 (T1 re-review), MSB-first terms: a uintvar whose VALUE needs ≥ 64 bits
+        // overflows the accumulation into the LIMIT verdict, never a negative (0×1)
+        // engine. Ten groups, the top group 1 → the tenth shift lands at bit 63:
+        // `81 80 80 80 80 80 80 80 80 00` = 2^63 (overflow → saturate → Limit).
         assertEquals(
             EngineStatus.Limit,
-            refused(byteArrayOf(0x00, 0x00) + ByteArray(9) { 0x80.toByte() } + byteArrayOf(0x01, 0x01)).status,
-            "the ten-group dimension saturates",
+            refused(
+                byteArrayOf(0x00, 0x00) + byteArrayOf(0x81.toByte()) + ByteArray(8) { 0x80.toByte() } +
+                    byteArrayOf(0x00) + multibyte(2),
+            ).status,
         )
-        // `80×9 02` would wrap to 0 without the pre-add saturation — still Limit.
+        // The same with the low bits set (the old wrap-to-zero shape): `…02 01` — the
+        // shift still crosses bit 63 → Limit.
         assertEquals(
             EngineStatus.Limit,
-            refused(byteArrayOf(0x00, 0x00) + ByteArray(9) { 0x80.toByte() } + byteArrayOf(0x02, 0x01)).status,
-            "the ten-group dimension saturates before the wrap-to-zero",
+            refused(
+                byteArrayOf(0x00, 0x00) + byteArrayOf(0x81.toByte()) + ByteArray(7) { 0x80.toByte() } +
+                    byteArrayOf(0x82.toByte(), 0x01) + multibyte(2),
+            ).status,
         )
+        // Nine groups of all-ones = 2^63 − 1 : the largest fitting value — the engine's
+        // dimension envelope still refuses it (Limit), but the PARSER must not saturate
+        // early: the 9-group run terminates and yields MAX_VALUE.
+        assertEquals(
+            EngineStatus.Limit,
+            refused(
+                byteArrayOf(0x00, 0x00) + ByteArray(8) { 0xFF.toByte() } + byteArrayOf(0x7F) + multibyte(2),
+            ).status,
+        )
+    }
+
+    @Test
+    fun multiByteDimensionsFollowTheSpecGroupOrder() {
+        // The WBMP multi-byte integer: 7-bit groups, the MOST-significant group first
+        // (SkWbmpCodec.cpp:56-73; the predecessor's decodeIcoMask-era reader). The
+        // regression this pins: the original lowest-first reading decoded mandrill.wbmp
+        // (`00 00 84 00 84 00`) as 4×4 instead of 512×512.
+        // 512 = `84 00` (group 4, then 0)
+        assertEquals(512, opened(byteArrayOf(0x00, 0x00, 0x84.toByte(), 0x00, 0x84.toByte(), 0x00)).width)
+        assertEquals(512, opened(byteArrayOf(0x00, 0x00, 0x84.toByte(), 0x00, 0x84.toByte(), 0x00)).height)
+        // 130 = `81 02` (group 1, then 2)
+        assertEquals(130, opened(byteArrayOf(0x00, 0x00, 0x81.toByte(), 0x02, 0x81.toByte(), 0x02)).width)
+        // 16383 = `FF 7F` (the 14-bit boundary: two all-ones groups)
+        assertEquals(16383, opened(byteArrayOf(0x00, 0x00, 0xFF.toByte(), 0x7F, 0xFF.toByte(), 0x7F)).width)
+        // 16384 = `81 80 00` (three groups: 1, 0, 0)
+        assertEquals(16384, opened(byteArrayOf(0x00, 0x00, 0x81.toByte(), 0x80.toByte(), 0x00, 0x81.toByte(), 0x80.toByte(), 0x00)).width)
     }
 
     @Test
