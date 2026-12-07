@@ -10,12 +10,21 @@
 if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux|Windows)$")
     message(FATAL_ERROR "Codec recipes currently support desktop Darwin/Linux/Windows only")
 endif()
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+# Cross-aware target arch (the publication matrix's darwin-x86-64 cross-builds
+# from an arm64 runner): CMAKE_OSX_ARCHITECTURES names the TARGET when set, so
+# it wins over the host processor.
+set(CODEC_TARGET_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
+if(CMAKE_OSX_ARCHITECTURES MATCHES "x86_64")
+    set(CODEC_TARGET_ARCH "x86_64")
+elseif(CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+    set(CODEC_TARGET_ARCH "arm64")
+endif()
+if(CODEC_TARGET_ARCH MATCHES "^(arm64|aarch64)$")
     set(CODEC_ARM64 TRUE)
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+elseif(CODEC_TARGET_ARCH MATCHES "^(x86_64|AMD64)$")
     set(CODEC_X64 TRUE)
 else()
-    message(FATAL_ERROR "No verified codec SIMD recipe for ${CMAKE_SYSTEM_PROCESSOR}")
+    message(FATAL_ERROR "No verified codec SIMD recipe for ${CODEC_TARGET_ARCH}")
 endif()
 
 function(codec_library target dependency)

@@ -121,11 +121,11 @@ jobs:
       # platform (4,168 cases, 0 failures, 347 labelled skips — the exact gate).
       - name: Corpus gate (4168/0/347 exact)
         run: |
-          BIN=kodec-native/build/native
+          BIN="$PWD/kodec-native/build/native"
           [ "${{ matrix.msvc }}" == "true" ] && BIN="$BIN/RelWithDebInfo"
-          python3 kodec-native/tools/extract_corpus.py --test-data test-data --out "$BIN/corpus" >/dev/null
-          "$BIN/corpus_decode_test" "$BIN/corpus" test-data | tee corpus-result.txt
-          grep -E "4168 cases, 0 failures, 347 skipped" corpus-result.txt
+          python3 kodec-native/tools/extract_corpus.py --test-data "$PWD/test-data" --out "$BIN/corpus" >/dev/null
+          "$BIN/corpus_decode_test" "$BIN/corpus" "$PWD/test-data" | tee "$PWD/corpus-result.txt"
+          grep -E "4168 cases, 0 failures, 347 skipped" "$PWD/corpus-result.txt"
 
       - name: Upload the artifacts (libkodec + the corpus result)
         uses: actions/upload-artifact@v4

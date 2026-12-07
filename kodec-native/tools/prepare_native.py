@@ -82,7 +82,10 @@ def verify_checkout(path: Path, revision: str) -> None:
             files = [name for name in files if name != ".git"]
         entries = files + [name for name in directories if (Path(directory) / name).is_symlink()]
         for name in entries:
-            relative = os.fsencode(str((Path(directory) / name).relative_to(path)))
+            # The tree keys carry git's "/" separators; os.path on Windows walks
+            # with "\\" — normalize before the membership test (the publication
+            # matrix's win32-x86-64 job).
+            relative = os.fsencode(str((Path(directory) / name).relative_to(path))).replace(b"\\", b"/")
             if relative not in tracked:
                 raise ValueError(f"Dependency has untracked or ignored content: {path / os.fsdecode(relative)}")
 
