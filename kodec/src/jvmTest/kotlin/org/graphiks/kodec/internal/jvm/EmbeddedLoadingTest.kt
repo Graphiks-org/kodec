@@ -8,17 +8,21 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import org.junit.Assume
 import org.graphiks.kodec.ImageDecoder
 
 /**
  * Task 3 — the live embedded loading of the committed §6.10 binaries: platform
  * resolution (the five supported combos, unknown combos named), the manifest +
  * sidecar double verification, the content-addressed cache (reuse, the pinned
- * refuse-and-retry-once tamper semantic), the POSIX exec bit, the three T2
- * coherence blind spots (a moved root is loud, corrupt manifest JSON is
- * actionable, a self-consistent wrong-arch binary is reported as a platform
- * mismatch), and the dev-platform end-to-end (the embedded path loads the real
- * binary and a decode runs without any override).
+ * refuse-and-retry-once tamper semantic, the read-only-directory wrap), the POSIX
+ * exec bit, the three T2 coherence blind spots (a moved root is loud, corrupt
+ * manifest JSON is actionable, a self-consistent wrong-arch binary is reported as a
+ * platform mismatch), the dev-platform end-to-end (the embedded path loads the real
+ * binary and a decode runs without any override), the strict-JSON grammar of the
+ * manifest parser (escapes and numbers), and the honest M2 gate: every chain test
+ * assumes its prerequisite with a VISIBLE label (the embedded classpath resources,
+ * never KODEC_NATIVE_LIB).
  */
 class EmbeddedLoadingTest {
 
@@ -136,11 +140,40 @@ class EmbeddedLoadingTest {
     // ── the dev-platform chain: extraction, cache, tamper, exec bit, load ───
 
     private val platform = KodecLibrary.platform
-    private val devIsCommitted = KodecLibrary.isAvailable()
+
+    /**
+     * M2 — the chain prerequisite, computed from the EMBEDDED classpath resources
+     * (the committed binary, its sidecar and the manifest), NEVER from
+     * `KODEC_NATIVE_LIB`: `KodecLibrary.isAvailable()` answers about the override
+     * whenever it is set (jvmTest always sets it), which says nothing about the
+     * embedded chain. The committed resources ride in the repo, so the chain runs
+     * everywhere the tests run — the fast track included — and the assumption below
+     * is a VISIBLE skip (label + skipped count) only where the jar was genuinely
+     * built without the native resources.
+     */
+    private val devPlatformIsCommitted: Boolean by lazy {
+        val resource = KodecLibrary.platform.resourcePath
+        fun onClasspath(name: String) = KodecLibrary::class.java.getResourceAsStream(name) != null
+        onClasspath(resource) && onClasspath("$resource.sha256") &&
+            onClasspath("${KodecLibrary.RESOURCE_ROOT}/manifest.json")
+    }
+
+    /** The honest gate: an assumption with a visible label naming the missing
+     *  prerequisite — never a silent `return` (a silent return reports "ok" at
+     *  0.0 s in CI-like state, exercising nothing). */
+    private fun assumeDevPlatformCommitted() {
+        Assume.assumeTrue(
+            "SKIP: the dev platform's committed binary is not on the classpath " +
+                "(the embedded native resources ${KodecLibrary.platform.resourcePath}, " +
+                "its .sha256 sidecar and manifest.json are absent — a jar built without " +
+                "the native binaries cannot exercise the materialize → verify → load chain)",
+            devPlatformIsCommitted,
+        )
+    }
 
     @Test
     fun theEmbeddedChainMaterializesAndLoadsTheCommittedBinary() {
-        if (!devIsCommitted) return // the dev platform is not one of the committed ones
+        assumeDevPlatformCommitted()
         // The corpus suites may already have loaded through the env override (jvmTest
         // wires it) — clear the remembered load so THIS test exercises the embedded chain.
         KodecLibrary.resetLoadedPathForTests()
@@ -162,7 +195,7 @@ class EmbeddedLoadingTest {
 
     @Test
     fun theCacheIsReusedAcrossLoads() {
-        if (!devIsCommitted) return // the dev platform is not one of the committed ones
+        assumeDevPlatformCommitted()
         val first = KodecLibrary.ensureLoadedEmbedded()
         val before = Files.getLastModifiedTime(Paths.get(first), LinkOption.NOFOLLOW_LINKS)
         val second = KodecLibrary.ensureLoadedEmbedded()
@@ -173,7 +206,7 @@ class EmbeddedLoadingTest {
 
     @Test
     fun aTamperedCacheIsReExtractedExactlyOnce() {
-        if (!devIsCommitted) return // the dev platform is not one of the committed ones
+        assumeDevPlatformCommitted()
         KodecLibrary.resetLoadedPathForTests()
         val loaded = KodecLibrary.ensureLoadedEmbedded()
         // The tamper may only ever touch the embedded cache — never the override
@@ -197,7 +230,7 @@ class EmbeddedLoadingTest {
 
     @Test
     fun theMaterializedFileCarriesTheExecutableBitOnPosix() {
-        if (!devIsCommitted) return // the dev platform is not one of the committed ones
+        assumeDevPlatformCommitted()
         // Assert OUR materialization output (not whichever path loaded first): the
         // manifest's entry is the dev platform's own committed binary.
         val manifest = KodecLibrary.parseManifest(manifestText())
@@ -230,7 +263,15 @@ class EmbeddedLoadingTest {
         val wrongArchResource = when (platform.arch) {
             "arm64" -> "/org/graphiks/kodec/native/macos/x64/libkodec.dylib"
             "x64" -> "/org/graphiks/kodec/native/macos/arm64/libkodec.dylib"
-            else -> return // a non-darwin dev platform: the darwin pair is not self-consistent here
+            else -> {
+                Assume.assumeTrue(
+                    "SKIP: the dev platform ${platform.os}/${platform.arch} is not darwin — " +
+                        "the self-consistent wrong-arch pair this test pins is the macos " +
+                        "arm64/x64 pair, committed only there",
+                    false,
+                )
+                return
+            }
         }
         val bytes = KodecLibrary::class.java.getResourceAsStream(wrongArchResource)!!.readBytes()
         val manifest = KodecLibrary.parseManifest(manifestText())
@@ -345,7 +386,7 @@ class EmbeddedLoadingTest {
      *  single clean retry — the still-broken arm of the pinned semantic. */
     @Test
     fun aCacheWhoseContentCannotMatchRefusesActionably() {
-        if (!devIsCommitted) return // the dev platform is not one of the committed ones
+        assumeDevPlatformCommitted()
         val resource = "/org/graphiks/kodec/native/${platform.os}/${platform.arch}/${platform.fileName}"
         val manifest = KodecLibrary.parseManifest(manifestText())
         val sha = requireNotNull(manifest.singleOrNull { it.resourcePath == resource }) {
@@ -373,5 +414,143 @@ class EmbeddedLoadingTest {
             KodecLibrary.loadOnce(override = "/nonexistent/kodec-native/libkodec.dylib")
         }
         assertTrue("KODEC_NATIVE_LIB" in thrown.message!!, "the message names the override: ${thrown.message}")
+    }
+
+    // ── strict JSON: the escape and number shapes (the grammar is strict JSON) ──
+
+    @Test
+    fun theParserRefusesTheMalformedEscapeShapesAtTheirOffset() {
+        // The RE-REVIEW 2 P1 shapes: `"\u00e` and `"\uZZZZ"` leaked a raw
+        // NumberFormatException (no offset) and `"\u+041"` was ACCEPTED as 'A' by the
+        // sign-tolerant `toInt(16)`. All three refuse now at the escape's offset —
+        // through the JSON layer as a SyntaxError, through the loader as the manifest
+        // refusal — and the valid four-hex form still decodes.
+        val broken = listOf(
+            "short \\u00e" to "\\u00e",
+            "non-hex \\uZZZZ" to "\\uZZZZ",
+            "signed \\u+041 (accepted before)" to "\\u+041",
+        )
+        for ((name, escape) in broken) {
+            val document = "{\"platform\": \"$escape\"}"
+            val syntax = assertFailsWith<KodecLibrary.Json.SyntaxError> {
+                KodecLibrary.Json.parse(document)
+            }
+            assertEquals(
+                document.indexOf('\\'),
+                syntax.offset,
+                "$name: the error carries the escape's offset: ${syntax.message}",
+            )
+            assertTrue(
+                "hex digits" in syntax.message!! || "unterminated" in syntax.message!!,
+                "$name: the error names the escape: ${syntax.message}",
+            )
+            val manifest = "{\"platforms\": [{\"platform\": \"$escape\", \"resource\": \"/r\", " +
+                "\"sha256\": \"${"a".repeat(64)}\", \"bytes\": 1}]}"
+            val refused = assertFailsWith<IllegalStateException> { KodecLibrary.parseManifest(manifest) }
+            assertTrue(
+                "manifest" in refused.message!! && "not valid JSON" in refused.message!!,
+                "$name: the manifest refusal wraps the JSON refusal: ${refused.message}",
+            )
+            println("strict \\uXXXX: $name -> refused at offset ${syntax.offset} (${syntax.message})")
+        }
+        // A document ending mid-escape refuses too (the substring never runs past the end).
+        val truncated = assertFailsWith<KodecLibrary.Json.SyntaxError> {
+            KodecLibrary.Json.parse("{\"platform\": \"\\u00")
+        }
+        assertTrue("unterminated" in truncated.message!!, "ends mid-escape: ${truncated.message}")
+        println("strict \\uXXXX: truncated \\u00 at end of text -> refused (${truncated.message})")
+        // The flip's other side: the valid form still decodes.
+        val decoded = KodecLibrary.parseManifest(
+            "{\"platforms\": [{\"platform\": \"\\u0070\", \"resource\": \"/r\", " +
+                "\"sha256\": \"${"a".repeat(64)}\", \"bytes\": 1}]}",
+        )
+        assertEquals("p", decoded.single().platform, "a valid \\uXXXX escape still decodes (\\u0070 -> p)")
+        println("strict \\uXXXX: valid \\u0070 -> decoded to 'p', manifest accepted")
+    }
+
+    @Test
+    fun theParserRefusesTheNonJsonNumberShapesAtTheirOffset() {
+        // The RE-REVIEW 2 P2 shapes: `+1`, `01`, `1d`, `.5`, `1.`, `NaN`, `Infinity` all
+        // parsed through `toLongOrNull`/`toDoubleOrNull`. The manifest's grammar is
+        // strict JSON: each refuses at the token's offset — through the JSON layer as a
+        // SyntaxError, through the loader as the manifest refusal.
+        val nonNumbers = listOf("+1", "01", "1d", ".5", "1.", "NaN", "Infinity")
+        for (token in nonNumbers) {
+            val manifest = "{\"platforms\": [{\"platform\": \"p\", \"resource\": \"/r\", " +
+                "\"sha256\": \"${"a".repeat(64)}\", \"bytes\": $token}]}"
+            val refused = assertFailsWith<IllegalStateException> { KodecLibrary.parseManifest(manifest) }
+            val message = refused.message!!
+            assertTrue(
+                "manifest" in message && "invalid JSON number" in message,
+                "$token: the manifest refusal names the grammar violation: $message",
+            )
+            val document = "{\"bytes\": $token}"
+            val syntax = assertFailsWith<KodecLibrary.Json.SyntaxError> {
+                KodecLibrary.Json.parse(document)
+            }
+            assertEquals(
+                document.indexOf(token),
+                syntax.offset,
+                "$token: the error carries the token's offset: ${syntax.message}",
+            )
+            println("strict number: $token -> refused at offset ${syntax.offset} (${syntax.message})")
+        }
+        // The flip's other side: valid JSON numbers still parse.
+        for (value in listOf("0", "-0", "1329792", "-1", "1.5", "1e10", "-1.25e-3")) {
+            val parsed = KodecLibrary.Json.parse("{\"bytes\": $value}")
+            assertTrue(parsed != null, "$value: a valid JSON number still parses")
+            println("strict number: $value -> parsed")
+        }
+    }
+
+    /** M6: the repair's clean-slate delete is guarded — a tampered cache file in a
+     *  READ-ONLY directory refuses with the wrapped, actionable loader error (what was
+     *  attempted, the path, the permission state, both escape hatches), never a raw
+     *  AccessDeniedException. */
+    @Test
+    fun aTamperedCacheInAReadOnlyDirectoryRefusesActionably() {
+        val sha = "de".repeat(32) // a synthetic cache address, never a manifest entry
+        val cacheDir = Paths.get(System.getProperty("java.io.tmpdir"), "kodec-native", sha)
+        Files.createDirectories(cacheDir)
+        val posix = try {
+            Files.getPosixFilePermissions(cacheDir)
+        } catch (_: UnsupportedOperationException) {
+            null
+        } catch (_: java.nio.file.FileSystemException) {
+            null
+        }
+        Assume.assumeTrue(
+            "SKIP: no POSIX permission view on this filesystem — the read-only shape " +
+                "cannot be staged here",
+            posix != null,
+        )
+        val cache = cacheDir.resolve(platform.fileName)
+        Files.write(cache, ByteArray(64) { 0x5A }) // the tampered copy: wrong bytes at the address
+        try {
+            val readOnly = posix!!.toMutableSet().apply { remove(PosixFilePermission.OWNER_WRITE) }
+            Files.setPosixFilePermissions(cacheDir, readOnly) // the directory goes read-only
+            val thrown = assertFailsWith<IllegalStateException> {
+                KodecLibrary.materializeVerified(ByteArray(64) { 0x11 }, sha)
+            }
+            val message = thrown.message!!
+            println("M6 read-only tamper -> ${thrown::class.simpleName}: $message")
+            assertTrue(cache.toString() in message, "the refusal names the cache path: $message")
+            assertTrue(
+                "could not be deleted" in message && "read-only" in message,
+                "the refusal names the attempt and the permission state: $message",
+            )
+            assertTrue("KODEC_NATIVE_LIB" in message, "the refusal names the override hatch: $message")
+            assertTrue("-Djava.io.tmpdir" in message, "the refusal names the tmpdir hatch: $message")
+            var denied: Throwable? = thrown.cause
+            while (denied != null && denied !is java.nio.file.AccessDeniedException) denied = denied.cause
+            assertTrue(
+                denied != null,
+                "the cause chain carries the AccessDeniedException (wrapped, not raw): $message",
+            )
+        } finally {
+            // Restore writability or nothing below can be deleted.
+            Files.setPosixFilePermissions(cacheDir, posix!!.toMutableSet() + PosixFilePermission.OWNER_WRITE)
+            Files.walk(cacheDir).sorted(java.util.Comparator.reverseOrder()).forEach(Files::deleteIfExists)
+        }
     }
 }

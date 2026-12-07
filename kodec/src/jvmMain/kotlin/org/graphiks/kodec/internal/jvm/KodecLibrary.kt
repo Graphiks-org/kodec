@@ -259,9 +259,13 @@ internal object KodecLibrary {
 
     /**
      * The manifest's rows, parsed by the real recursive-descent JSON parser
-     * ([Json]) — objects, arrays, strings with the full escape set, numbers,
-     * literals; trailing content after the document is refused with its offset;
-     * `\uXXXX` escapes decode. The schema pass refuses anything unlike a
+     * ([Json]) — the manifest's grammar is STRICT JSON: objects, arrays,
+     * strings with the full escape set (`\uXXXX` carrying exactly four hex
+     * digits — a short or non-hex escape is a syntax error at the escape's
+     * offset, never a stray `NumberFormatException`), numbers in the JSON
+     * grammar only (no leading `+`, no leading zeros, no bare `.5`, no
+     * `NaN`/`Infinity`), literals; trailing content after the document is
+     * refused with its offset. The schema pass refuses anything unlike a
      * manifest: a non-object root, no platforms array, a non-object entry, a
      * missing/mis-typed field, a sha256 that is not 64 lower-case hex, duplicate
      * rows, zero entries. Every refusal names what and where.
@@ -311,10 +315,16 @@ internal object KodecLibrary {
     }
 
     /** A real recursive-descent JSON parser: objects, arrays, strings (the full
-     *  escape set, `\uXXXX` included), numbers, literals; strict trailing
-     *  content. Every syntax failure carries its offset. */
+     *  escape set, `\uXXXX` included — exactly four hex digits or a syntax error
+     *  at the escape's offset), numbers in the STRICT JSON grammar (leading
+     *  `+`, leading zeros, bare fractions and the `NaN`/`Infinity` words are
+     *  errors), literals; strict trailing content. Every syntax failure carries
+     *  its offset. */
     internal object Json {
         class SyntaxError(val offset: Int, why: String) : IllegalStateException("at offset $offset: $why")
+
+        /** Strict JSON number: `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`. */
+        private val jsonNumber = Regex("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 
         fun parse(text: String): Any? {
             val parser = Parser(text)
@@ -402,12 +412,21 @@ internal object KodecLibrary {
                                 '\\' -> builder.append('\\')
                                 '/' -> builder.append('/')
                                 'b' -> builder.append('\b')
-                                'f' -> builder.append('')
+                                'f' -> builder.append('\u000C')
                                 'n' -> builder.append('\n')
                                 'r' -> builder.append('\r')
                                 't' -> builder.append('\t')
                                 'u' -> {
+                                    // Strict JSON: exactly four hex digits, else a syntax
+                                    // error at the escape's offset (never a stray
+                                    // NumberFormatException, never a sign-tolerant decode).
+                                    if (pos + 6 > text.length) {
+                                        throw SyntaxError(pos, "unterminated \\uXXXX escape (four hex digits required)")
+                                    }
                                     val hex = text.substring(pos + 2, pos + 6)
+                                    if (hex.any { c -> c !in '0'..'9' && c !in 'a'..'f' && c !in 'A'..'F' }) {
+                                        throw SyntaxError(pos, "\\uXXXX must carry four hex digits, found \"$hex\"")
+                                    }
                                     builder.append(hex.toInt(16).toChar())
                                     pos += 4
                                 }
@@ -433,9 +452,19 @@ internal object KodecLibrary {
                     "true" -> true
                     "false" -> false
                     "null" -> null
-                    else -> token.toLongOrNull()
-                        ?: token.toDoubleOrNull()
-                        ?: throw SyntaxError(start, "unrecognized literal '$token'")
+                    else -> {
+                        // The manifest's grammar is strict JSON: a number is
+                        // `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?` — a leading
+                        // `+`, a leading zero (`01`), a bare fraction (`.5`, `1.`), a
+                        // stray suffix (`1d`) or the `NaN`/`Infinity` words are syntax
+                        // errors at the token's offset, not values.
+                        if (!jsonNumber.matches(token)) {
+                            throw SyntaxError(start, "invalid JSON number '$token'")
+                        }
+                        token.toLongOrNull()
+                            ?: token.toDoubleOrNull()
+                            ?: throw SyntaxError(start, "invalid JSON number '$token'")
+                    }
                 }
             }
         }
@@ -451,7 +480,11 @@ internal object KodecLibrary {
      * a read-only or hardened-sandbox location fails `createDirectories` on both attempts
      * and surfaces the actionable message naming the cache path (the
      * `KODEC_NATIVE_LIB` override or `-Djava.io.tmpdir=<writable>` remains the escape
-     * hatch — this message names both).
+     * hatch — this message names both). The repair's clean-slate delete is guarded too: a
+     * tampered cache file in a READ-ONLY directory cannot even be deleted, and that
+     * refusal is wrapped actionably — what was attempted (the delete for re-extraction),
+     * the path, the permission state, both escape hatches — never a raw
+     * [java.nio.file.AccessDeniedException].
      */
     internal fun materializeVerified(bytes: ByteArray, sha256: String): Path {
         val cache = cacheRoot.resolve(sha256).resolve(platform.fileName)
@@ -459,8 +492,20 @@ internal object KodecLibrary {
         try {
             materialize(bytes, cache)
         } catch (first: Exception) {
-            // Retry exactly once from a clean slate.
-            Files.deleteIfExists(cache)
+            // Retry exactly once from a clean slate; the delete itself may be refused
+            // (a tampered file in a read-only directory) — wrapped, never raw.
+            try {
+                Files.deleteIfExists(cache)
+            } catch (cleanup: Exception) {
+                cleanup.addSuppressed(first)
+                throw IllegalStateException(
+                    "The tampered libkodec cache file at '$cache' could not be deleted " +
+                        "for re-extraction (the cache directory appears read-only): " +
+                        "${cleanup.message}. Repair the cache manually, or set " +
+                        "$LIB_ENV_VAR or move -Djava.io.tmpdir to a writable location.",
+                    cleanup,
+                )
+            }
             try {
                 materialize(bytes, cache)
             } catch (second: Exception) {
