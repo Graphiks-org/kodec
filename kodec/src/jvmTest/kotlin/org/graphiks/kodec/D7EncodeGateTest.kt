@@ -537,8 +537,10 @@ class D7EncodeGateTest {
                 val caught = assertFailsWith<AssertionError> { assertNoSkcmsSignatures(payload, id) }
                 assertTrue("skcms" in caught.message!!, "$id: the signature bites: ${caught.message}")
             }
-            // Gate (b): the structural Icc rules reject the stream (the name is not
-            // kodec's for PNG; the payload is not the caller's bytes for any format).
+            // Gate (b) — reached only after gate (a′) above: assertProfileRules runs
+            // the signature scan on every profile payload FIRST, so this rejection may
+            // fire at the signature rule; the structural checks (the name is kodec's
+            // for PNG; the payload is the caller's bytes) sit behind it.
             assertFailsWith<AssertionError> {
                 assertProfileRules(id, stream, format, ColorProfile.Icc(predecessorSkcmsBlob()), predecessorSkcmsBlob())
             }
