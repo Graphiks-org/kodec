@@ -1,66 +1,87 @@
 # Encoding goldens — the v0.1 rebaseline (D7)
 
-These files are the **pinned encoding goldens of kodec v0.1**. They are generated
-ONCE (this task), byte-compared and SHA-256-pinned by `D7EncodeGateTest`, and they
-NEVER move again: any future diff is a documented design event, never a silent
-rebaseline (plan D7: « rebaselinées une fois, diff consigné »).
+These files are the **pinned encoding goldens of kodec v0.1**, generated ONCE (this
+task), byte-compared and SHA-256-pinned by `D7EncodeGateTest`, and they NEVER move
+again: any future diff is a documented design event, never a silent rebaseline
+(plan D7: « rebaselinées une fois, diff consigné »).
 
-## What they are NOT
+## Provenance & platform
 
-The predecessor capture (`test-data/`) holds **no predecessor-encoded bytes** — its
-26 `*.encode.*.pixels` fixtures are decode-expected PIXEL oracles of
-predecessor-encoded images (cases.json `encode[]`: format/options/alpha/color per
-fixture), not encoded streams. So the D7 "rebaseline" is by construction a **fresh
-v0.1 golden set**: there is no old-vs-new byte diff to archive from the repo; the
-predecessor divergence is documented from the design ruling instead (D7 + Q2), and
-its absence from kodec's outputs is enforced by the hard gate below.
+Determinism is per-platform (§6.6 #10): these goldens were generated on
+**darwin/arm64** (the CI deep track runs `macos-26`, the same host class) with the
+vendored libpng/zlib/libjpeg/libwebp pins of `kodec-native/dependencies.lock.json`.
+Before plan 7's five-platform matrix, the goldens need platform scoping (a
+per-platform set or a documented guard) — recorded as a plan-7 obligation.
 
-## The D7 divergence (the « diff consigné » duty)
+## What the capture holds (the corrected audit)
 
-The predecessor (the Skia-harness codec, design D7/Q2):
+**The predecessor's 26 encoded streams ARE in the repo**: `test-data/expected.json`
+→ `encode[]`, each entry carrying `encoded` (the hex of the predecessor's stream),
+`rawContainer.icc` and `redecoded`. The 26 `images/*.encode.*.pixels` fixtures are
+the SOURCE pixmaps those streams were encoded from (`cases.json.encode[].pixels`,
+same SHA-256 as each case's `pixels` field; `source: "original-Skia-pixmap-encoder"`)
+— the DECODE oracles live in `expected.json.encode[].redecoded`. So the D7 « diff
+consigné » is REAL and byte-level: the diff below is derived from those streams, and
+the gate (`D7EncodeGateTest`) feeds the real streams back as negative fixtures.
 
-1. wrote **"Skia"** as the iCCP profile NAME;
-2. embedded the **skcms-serialized sRGB profile** (a full ICC blob carrying Skia's
-   profile description) wherever an sRGB intent needed signalling.
+## The D7 divergence — the real byte-level diff
+
+The predecessor (the Skia-harness codec; `SkWriteICCProfile` in Skia's
+`src/encode/SkICC.cpp`) wrote, on its three `color=linear` streams:
+
+| Predecessor stream (`expected.json.encode[]`) | Bytes | What it carries |
+|---|---|---|
+| `png.encode.icc` | 380 | `IHDR sBIT iCCP IDAT IEND` — the iCCP chunk is literally named **`Skia`** (ASCII at file offset 57) and inflates to the **488-byte ICC profile** (== `cases.json.encode[].sourceICC` == `rawContainer.icc`) |
+| `jpeg.encode.icc` | 843 | the **same 488-byte blob verbatim** in `APP2 "ICC_PROFILE\0"` (1/1) |
+| `webp.encode.icc` | 660 | the **same 488-byte blob verbatim** in the container's `ICCP` chunk |
+
+The 488-byte blob is the Skia-written sRGB-gamut/linear-transfer ICC profile
+(version 4.3.0, `mntr`/`RGB `/`XYZ `, tags `desc rXYZ gXYZ bXYZ wtpt rTRC gTRC bTRC
+cprt`; `desc` = "sRGB Gamut with Linear Transfer", `cprt` = "Google Inc. 2016";
+SHA-256 `cc3b57d60eed346634fd06a2726ab3a090782c42e8508b903c48e9c6694d0dd2`). Its
+text records are UTF-16BE — the blob contains **no ASCII "Skia"**; the only ASCII
+trace is the PNG iCCP chunk NAME.
 
 kodec v0.1 diverges BY DESIGN:
 
-1. an embedded ICC profile is written **as-is** under kodec's own profile name —
-   the PNG iCCP chunk is literally named `kodec` (never "Skia", never a
-   third-party name);
-2. an sRGB intent uses the format's native signalling — **PNG: an sRGB chunk**
-   (no profile blob); **JPEG: the plain JFIF stream** (no APP2 profile);
-   **WebP: nothing** (the container has no sRGB chunk — an sRGB intent encodes
-   like untagged, wire-verified);
-3. an Untagged intent writes **no profile chunk** on any format;
+1. an embedded ICC profile is written **as-is** under kodec's own profile name — the
+   PNG iCCP chunk is literally named **`kodec`** (never "Skia", never a third-party
+   name). Honest nuance: "as-is" means a caller handing kodec the predecessor's own
+   488-byte profile gets those bytes back verbatim — the NAME differs, the profile
+   bytes do not (pinned by `kodecDivergesFromThePredecessorExactlyAsDocumented`);
+2. an sRGB intent uses the format's native signalling — **PNG: an sRGB chunk** (no
+   profile blob); **JPEG: the plain JFIF stream** (no APP2 profile); **WebP:
+   nothing** (the container has no sRGB chunk — an sRGB intent encodes like
+   untagged, wire-verified). The predecessor embedded the blob even for its
+   sRGB-gamut intent (`color=linear`);
+3. an Untagged intent writes **no profile chunk** on any format — the 23 untagged
+   predecessor streams are structurally identical in that respect (the gate verifies
+   they carry no profile payload);
 4. kodec **never infers** a profile.
 
-The hard gate (`D7EncodeGateTest`) pins all four: the ASCII sequence `Skia` must
-not appear anywhere in an encoded output (the predecessor's iCCP name and any
-skcms profile description both carry it — the raw-byte scan is the skcms-blob
-signature: the predecessor bytes themselves are not in the capture, so the gate
-scans for the trace's own ASCII marker), plus the structural profile rules per
-format, plus the exact golden bytes + SHA-256 per fixture. The negative test in
-the suite injects a crafted `iCCP` chunk named "Skia" and proves the gate fails.
+Carry-forward (native, frozen → orchestrator ruling): the legacy parity encoder
+`kodec-native/src/png_backend.cpp:266` (`kodec_backend`, static, native-tests-only,
+not shipped) still writes an iCCP named "Skia" — the in-repo reproducer of the
+predecessor's bytes.
 
-## The pinned set
+## The gate
 
-Input determinism: the corpus inputs (test-data, inventory-pinned) decode
-pixel-identically (the corpus gates) and the native encoders are deterministic
-(the T2/T5 determinism tests) — so every golden regenerates byte-identically.
+`D7EncodeGateTest` enforces, on the goldens, on fresh encodes (including option
+variants), and against the REAL predecessor streams:
 
-| Golden | Input | Format · options · profile | Size | SHA-256 |
-|---|---|---|---|---|
-| `png.corpus.palette.default.png` | `images/png.palette.png` decoded | PNG · Png() · Untagged | 96 | `d881c0557da142b0461a4173663836575034a4059e890186ee8684b997f3cddf` |
-| `png.mire.default.png` | the 16×16 alpha mire (in-test generator) | PNG · Png() · Untagged | 124 | `f1c52c71658aefcd559acb97ee96c82f5eb1dc71336b21cceb6bcc6c13d8f363` |
-| `png.mire.srgb.png` | the mire | PNG · Png() · Srgb | 137 | `775de97ac839a2d1731891e82ecdc8bbcebeda352133b948c8ca628b9e782f58` |
-| `png.mire.icc.png` | the mire | PNG · Png() · Icc(32-byte synthetic blob, embedded as-is) | 183 | `81fc0d2f00f2cffc18d0ca0e39d90d964b30396fe77788de801c655e1f37ef1d` |
-| `jpeg.corpus.q90.default.jpg` | `images/jpeg.20x20.jpeg` decoded | JPEG · Jpeg(90, S420, baseline, COMPOSITE_ON_BLACK) · Untagged | 646 | `7d4bb63e2c67aea38b36e56d532997203261200ff2d852c4ea38fe52563bb611` |
-| `jpeg.mire.q90.icc.jpg` | the mire | JPEG · Jpeg(90) · Icc(32-byte blob as APP2 markers) | 741 | `6fe226c2ded41ffba6483f8b26025331157f06125ce3702f211771e888fe2d99` |
-| `webp.corpus.lossy.q80.webp` | `images/webp.20x20.webp` decoded | WebP · Webp(lossy, 80) · Untagged | 82 | `20897c75b974c432b0f8c14ab1fe3178facd15f2d8b048dd4c1722da9c0a4e8f` |
-| `webp.corpus.lossless.webp` | `images/webp.20x20.webp` decoded | WebP · Webp(lossless) · Untagged | 38 | `bc88f5bc75f7adda8db4620c512fb9d82dee599243644983365b4f14ff070a7c` |
-| `webp.mire.lossless.icc.webp` | the mire | WebP · Webp(lossless) · Icc(32-byte blob as the ICCP chunk) | 404 | `978b99b03d550f57e8982adb314ff78b10a1931124a006d3f3fad8e37eab2798` |
-| `webp.mire.lossless.srgb.webp` | the mire | WebP · Webp(lossless) · Srgb | 346 | `1abdf2e7f8d9d9a8abedfeeae0905184e66c73df30615068d26c08f89b45e226` |
-
-The last one documents the WebP sRGB wire rule: its bytes equal the same input's
-untagged lossless encode (asserted by the gate test — WebP has no sRGB chunk).
+1. the ASCII scan: **`Skia` must not appear anywhere** — it catches the predecessor's
+   iCCP name and stray raw text (a "made with Skia" COM marker). It is NOT the skcms
+   detector (the blob's texts are UTF-16BE; a PNG iCCP payload is deflated);
+2. the skcms signature: the two UTF-16BE records of the blob —
+   `sRGB Gamut with Linear Transfer` (offset 268) and `Google Inc. 2016` (offset 456),
+   the `SkICC.cpp` constants, byte-extracted from the capture — must not appear in
+   any profile payload, with PNG iCCP payloads INFLATED before the scan; plus the
+   exact blob SHA-256 as the identity pin;
+3. the structural profile rules per format (the `kodec` iCCP name / sRGB chunk /
+   nothing; the APP2 chain / plain JFIF; the ICCP chunk / none);
+4. the negative proof: all three traced predecessor streams are CAUGHT (the PNG by
+   the name + the inflated payload, the JPEG and the WebP by the UTF-16BE
+   signature); the 23 untagged predecessor streams pass the structural rules (they
+   carry no profile payload). Crafted injections bite each rule separately: a
+   "Skia"-named iCCP (the scan), an "Acme!"-named iCCP (the name rule alone), and
+   the real blob under kodec's honest name (the signature rule alone).

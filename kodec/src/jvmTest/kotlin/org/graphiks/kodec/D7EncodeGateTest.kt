@@ -12,19 +12,31 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * The D7 hard gate (design D7 + Q2): the predecessor left its trace in encoded bytes —
- * "Skia" as the iCCP profile NAME and the skcms-serialized sRGB profile as the blob —
- * and kodec diverges BY DESIGN (the capture holds no predecessor-encoded bytes, so the
- * rebaseline is the fresh v0.1 golden set documented in README-encoding-goldens.md).
+ * The D7 hard gate (design D7 + Q2). The predecessor's 26 ENCODED streams ARE in the
+ * capture (`expected.json` → `encode[].encoded` — see README-encoding-goldens.md): three
+ * carry the D7 traces — `png.encode.icc` (an iCCP chunk literally named `Skia`, inflating
+ * to the 488-byte Skia-written ICC profile), `jpeg.encode.icc` and `webp.encode.icc` (the
+ * same 488-byte blob verbatim in APP2 / ICCP) — and kodec diverges BY DESIGN (the iCCP
+ * name is `kodec`; profiles pass through as-is; sRGB is native signalling: a PNG sRGB
+ * chunk, a plain JFIF JPEG, nothing for WebP). The rebaseline is the fresh v0.1 golden
+ * set documented in README-encoding-goldens.md.
  *
  * The gate, on every pinned golden and on fresh encodes:
- * 1. the ASCII sequence `Skia` must not appear anywhere in the output bytes (the
- *    predecessor's iCCP name and any skcms-written profile description both carry it —
- *    the raw-byte scan IS the skcms-blob signature in the absence of predecessor bytes);
- * 2. the structural profile rules per format (PNG iCCP named `kodec` / sRGB chunk /
- *    nothing; JPEG APP2 ICC chain / plain JFIF; WebP ICCP / none);
+ * 1. the ASCII sequence `Skia` must not appear anywhere in the output bytes — it catches
+ *    the predecessor's iCCP NAME and stray raw text (a "made with Skia" COM marker); it is
+ *    NOT a skcms detector (the blob's texts are UTF-16BE and sit inside a deflated PNG
+ *    payload), which is what gate 2 is for;
+ * 2. the skcms signature: the two UTF-16BE `mluc` records of the 488-byte blob
+ *    ("sRGB Gamut with Linear Transfer", "Google Inc. 2016" — the `SkICC.cpp` writer
+ *    constants, byte-extracted from `expected.json`) must not appear in any profile
+ *    payload — the PNG iCCP payloads are INFLATED before the scan; JPEG APP2 and WebP
+ *    ICCP payloads are raw. The structural rules (no profile chunk at all for
+ *    Srgb/Untagged; Icc == the caller's bytes) are the other half of the enforcement;
  * 3. the golden bytes are reproduced exactly, SHA-256-pinned — the pins never move.
- * The negative test injects a crafted iCCP chunk named "Skia" and proves the gate bites.
+ * The negative tests bite three ways: a crafted iCCP named "Skia" (the raw scan), a
+ * crafted iCCP named "Acme!" (the name rule alone), and the REAL 488-byte predecessor
+ * blob injected under kodec's honest name (the signature rule alone) — plus the real
+ * predecessor streams themselves, every traced one caught by the gate.
  */
 class D7EncodeGateTest {
 
@@ -45,6 +57,26 @@ class D7EncodeGateTest {
 
     /** The synthetic ICC profile the Icc goldens embed (32 deterministic bytes). */
     private val iccBlob = ByteArray(32) { (0x40 + it).toByte() }
+
+    // ── the skcms signature, byte-extracted from the capture ────────────────
+    // The predecessor's 488-byte ICC profile (expected.json encode[icc], SHA-256
+    // cc3b57d60eed346634fd06a2726ab3a090782c42e8508b903c48e9c6694d0dd2) carries its two
+    // texts as UTF-16BE `mluc` records — the constants of Skia's ICC writer
+    // (SkICC.cpp). No ASCII "Skia" exists in the blob: these records ARE the anchor.
+    private val skcmsDescUtf16be = "sRGB Gamut with Linear Transfer".toByteArray(Charsets.UTF_16BE)
+    private val skcmsCopyrightUtf16be = "Google Inc. 2016".toByteArray(Charsets.UTF_16BE)
+
+    /** First index of `needle` in `bytes` at or after `from` (-1 when absent). */
+    private fun indexOf(bytes: ByteArray, needle: ByteArray, from: Int = 0): Int {
+        if (needle.isEmpty() || bytes.size < needle.size) return -1
+        for (i in from..bytes.size - needle.size) {
+            if (bytes[i] != needle[0]) continue
+            var j = 1
+            while (j < needle.size && bytes[i + j] == needle[j]) j++
+            if (j == needle.size) return i
+        }
+        return -1
+    }
 
     private fun golden(name: String): ByteArray =
         requireNotNull(javaClass.getResourceAsStream("/encoding-goldens/$name")) { "missing golden $name" }
@@ -77,6 +109,9 @@ class D7EncodeGateTest {
 
     private fun withProfile(base: Image, profile: ColorProfile): Image =
         Image(base.size, base.pixelFormat, base.alphaMode, profile, base.orientation, base.isComplete, base.pixels)
+
+    /** The mire carrying the synthetic Icc blob (the option-variant shapes' input). */
+    private fun iccImage(): Image = withProfile(mire(), ColorProfile.Icc(iccBlob))
 
     // ── the format parsers (structural, no string scanning where a chunk exists) ──
 
@@ -168,25 +203,57 @@ class D7EncodeGateTest {
 
     /**
      * Gate (a): the ASCII sequence "Skia" must not appear anywhere in the encoded
-     * bytes — the predecessor's iCCP profile name, and any skcms-serialized profile
-     * description (both carry the trace; the capture holds no predecessor bytes, so
-     * the ASCII marker IS the skcms signature's anchor).
+     * bytes — it catches the predecessor's iCCP profile NAME (PNG) and any stray raw
+     * text (a "made with Skia" COM marker). It is NOT a skcms detector: the blob's
+     * texts are UTF-16BE and a PNG iCCP payload is deflated — [assertNoSkcmsSignatures]
+     * is the skcms half of the gate.
      */
     private fun assertNoSkiaTrace(bytes: ByteArray, what: String) {
         val needle = "Skia".toByteArray(Charsets.US_ASCII)
-        var hit = bytes.indexOfFirst { it == needle[0] }
-        while (hit >= 0 && hit + needle.size <= bytes.size) {
-            if (bytes.copyOfRange(hit, hit + needle.size).contentEquals(needle)) {
-                throw AssertionError(
-                    "D7 gate: the predecessor's trace ('Skia') appears in $what at offset $hit",
-                )
-            }
-            hit = bytes.indices.drop(hit + 1).firstOrNull { bytes[it] == needle[0] } ?: -1
+        val hit = indexOf(bytes, needle)
+        if (hit >= 0) {
+            throw AssertionError(
+                "D7 gate: the predecessor's trace ('Skia') appears in $what at offset $hit",
+            )
         }
     }
 
-    /** Gate (b): the profile rules per format (§6.6 #12), structurally. */
+    /** Gate (a′): the skcms signature — neither UTF-16BE record of the 488-byte blob
+     *  may appear in a profile payload (call with the INFLATED PNG iCCP bytes; the
+     *  JPEG APP2 and WebP ICCP payloads are raw). */
+    private fun assertNoSkcmsSignatures(payload: ByteArray, what: String) {
+        val desc = indexOf(payload, skcmsDescUtf16be)
+        if (desc >= 0) throw AssertionError(
+            "D7 gate: the skcms profile description (\"sRGB Gamut with Linear Transfer\", UTF-16BE) " +
+                "appears in $what at offset $desc",
+        )
+        val cprt = indexOf(payload, skcmsCopyrightUtf16be)
+        if (cprt >= 0) throw AssertionError(
+            "D7 gate: the skcms copyright record (\"Google Inc. 2016\", UTF-16BE) appears in $what at offset $cprt",
+        )
+    }
+
+    /** Every profile payload a stream carries, per format: the INFLATED PNG iCCP bytes
+     *  (every iCCP chunk), the JPEG APP2 chain, the WebP ICCP payload. */
+    private fun profilePayloads(bytes: ByteArray, format: ImageFormat): List<ByteArray> = when (format) {
+        ImageFormat.PNG -> pngChunks(bytes).filter { it.first == "iCCP" }.mapNotNull { (_, data) ->
+            val zero = data.indexOf(0)
+            if (zero <= 0) return@mapNotNull null
+            InflaterInputStream(java.io.ByteArrayInputStream(data, zero + 2, data.size - zero - 2)).readBytes()
+        }
+        ImageFormat.JPEG -> listOfNotNull(jpegIccProfile(bytes))
+        ImageFormat.WEBP -> listOfNotNull(webpChunk(bytes, "ICCP"))
+        else -> emptyList()
+    }
+
+    /** Gate (b): the profile rules per format (§6.6 #12), structurally, plus gate (a′)
+     *  on every profile payload the stream carries. */
     private fun assertProfileRules(name: String, bytes: ByteArray, format: ImageFormat, profile: ColorProfile, icc: ByteArray) {
+        // The skcms signature on every profile payload (the PNG payloads are inflated
+        // here — inflate-before-scan; JPEG/WebP payloads are raw).
+        for (payload in profilePayloads(bytes, format)) {
+            assertNoSkcmsSignatures(payload, "$name profile payload")
+        }
         when (format) {
             ImageFormat.PNG -> {
                 val iccp = pngIccp(bytes)
@@ -270,7 +337,7 @@ class D7EncodeGateTest {
 
     @Test
     fun goldensReproduceFromTheirCommittedInputs() {
-        val dataDir = Path_of_testData()
+        val dataDir = testDataDir()
         val palette = ImageDecoder.decode(java.nio.file.Files.readAllBytes(dataDir.resolve("images/png.palette.png")))
         assertContentEquals(
             golden("png.corpus.palette.default.png"),
@@ -296,7 +363,7 @@ class D7EncodeGateTest {
         )
     }
 
-    private fun Path_of_testData(): java.nio.file.Path =
+    private fun testDataDir(): java.nio.file.Path =
         java.nio.file.Path.of(requireNotNull(System.getProperty("kodec.test.data")) { "kodec.test.data is not set" })
 
     @Test
@@ -331,6 +398,23 @@ class D7EncodeGateTest {
                 assertProfileRules("fresh ${format.name}/${profile::class.simpleName}", bytes, format, profile, iccBlob)
             }
         }
+        // The option-variant shapes (M3): the profile emission is option-independent —
+        // pinned, not assumed.
+        assertProfileRules(
+            "png.level0-paeth.icc", ImageEncoder.encode(iccImage(), ImageFormat.PNG,
+                EncodeOptions.Png(compressionLevel = 0, filter = PngFilter.PAETH)),
+            ImageFormat.PNG, icc, iccBlob,
+        )
+        assertProfileRules(
+            "jpeg.progressive.icc", ImageEncoder.encode(iccImage(), ImageFormat.JPEG,
+                EncodeOptions.Jpeg(quality = 90, progressive = true)),
+            ImageFormat.JPEG, icc, iccBlob,
+        )
+        assertProfileRules(
+            "webp.lossy.icc", ImageEncoder.encode(iccImage(), ImageFormat.WEBP,
+                EncodeOptions.Webp(lossless = false, quality = 80)),
+            ImageFormat.WEBP, icc, iccBlob,
+        )
         // The WebP sRGB wire rule pinned as data: sRGB encodes like untagged.
         assertContentEquals(
             ImageEncoder.encode(withProfile(mire, ColorProfile.Untagged), ImageFormat.WEBP, EncodeOptions.Webp(lossless = true)),
@@ -365,24 +449,152 @@ class D7EncodeGateTest {
         return out.toByteArray()
     }
 
+ private fun deflated(bytes: ByteArray): ByteArray =
+        java.io.ByteArrayOutputStream().also { sink ->
+            java.util.zip.DeflaterOutputStream(sink).use { it.write(bytes) }
+        }.toByteArray()
+
     @Test
     fun theGateBitesOnASkiaInjection() {
-        val skiaIccp = "Skia".toByteArray(Charsets.US_ASCII) + byteArrayOf(0, 0) +
-            java.util.zip.Deflater().let { deflater ->
-                java.io.ByteArrayOutputStream().also { sink ->
-                    java.util.zip.DeflaterOutputStream(sink, deflater).use { it.write(iccBlob) }
-                }.toByteArray()
-            }
+        val skiaIccp = "Skia".toByteArray(Charsets.US_ASCII) + byteArrayOf(0, 0) + deflated(iccBlob)
         val crafted = craftedPng(listOf("iCCP" to skiaIccp))
-        // The raw-byte scan bites on the injected iCCP name.
+        // Shape 1 — the raw-byte scan bites on the injected iCCP name.
         val scan = assertFailsWith<AssertionError> { assertNoSkiaTrace(crafted, "the injected stream") }
         assertTrue("predecessor's trace" in scan.message!!, "the failure names the trace: ${scan.message}")
-        // And the structural check bites on the same chunk (the raw scan trips first —
-        // either gate failure proves the bite).
-        val structural = assertFailsWith<AssertionError> { assertProfileRules("injected", crafted, ImageFormat.PNG, ColorProfile.Icc(iccBlob), iccBlob) }
-        assertTrue("D7 gate" in structural.message!!, "the structural gate fires: ${structural.message}")
-        // The same crafted stream renamed to kodec's name passes the structural check.
-        val kodecIccp = "kodec".toByteArray(Charsets.US_ASCII) + skiaIccp.copyOfRange(4, skiaIccp.size)
-        assertProfileRules("honest", craftedPng(listOf("iCCP" to kodecIccp)), ImageFormat.PNG, ColorProfile.Icc(iccBlob), iccBlob)
+        // Shape 2 (M1) — a THIRD-PARTY name without "Skia": the structural NAME rule
+        // bites on its own, with no raw scan to trip first.
+        val acmeIccp = "Acme!".toByteArray(Charsets.US_ASCII) + byteArrayOf(0, 0) + deflated(iccBlob)
+        val acme = assertFailsWith<AssertionError> {
+            assertProfileRules("acme", craftedPng(listOf("iCCP" to acmeIccp)), ImageFormat.PNG, ColorProfile.Icc(iccBlob), iccBlob)
+        }
+        assertTrue("kodec" in acme.message!!, "the name rule bites alone: ${acme.message}")
+        // Shape 3 (B2) — the REAL 488-byte predecessor blob under kodec's HONEST name:
+        // the raw scan passes (no ASCII "Skia" in the blob), the skcms signature rule
+        // bites on the inflated payload.
+        val kodecNamedSkcms = "kodec".toByteArray(Charsets.US_ASCII) + byteArrayOf(0, 0) + deflated(predecessorSkcmsBlob())
+        val honest = craftedPng(listOf("iCCP" to kodecNamedSkcms))
+        assertNoSkiaTrace(honest, "the honest-named skcms stream")
+        val signature = assertFailsWith<AssertionError> {
+            assertNoSkcmsSignatures(profilePayloads(honest, ImageFormat.PNG).single(), "the injected skcms payload")
+        }
+        assertTrue("skcms" in signature.message!!, "the signature rule bites alone: ${signature.message}")
+    }
+
+    // ── the real predecessor streams (expected.json → encode[]) ─────────────
+
+    /** The predecessor's 488-byte ICC profile (byte-extracted from the capture). */
+    private fun predecessorSkcmsBlob(): ByteArray {
+        val encoded = predecessorStreams().single { it.first == "png.encode.icc" }.second
+        return pngIccp(encoded)!!.second.also {
+            assertEquals(488, it.size, "the blob size")
+            assertEquals("cc3b57d60eed346634fd06a2726ab3a090782c42e8508b903c48e9c6694d0dd2", sha256(it), "the blob identity")
+            assertContentEquals(skcmsDescUtf16be, it.copyOfRange(268, 268 + skcmsDescUtf16be.size), "the desc record at 268")
+            assertContentEquals(skcmsCopyrightUtf16be, it.copyOfRange(456, 456 + skcmsCopyrightUtf16be.size), "the cprt record at 456")
+        }
+    }
+
+    /** The 26 predecessor streams: (case id, encoded bytes), parsed from the
+     *  inventoried `expected.json` shape (`"encoded":"hex","id":"case"` pairs). */
+    private fun predecessorStreams(): List<Pair<String, ByteArray>> {
+        val text = String(java.nio.file.Files.readAllBytes(
+            testDataDir().resolve("expected.json")), Charsets.UTF_8)
+        val quote = "\""
+        val s = "\\s*" // the regex \s* piece
+        val pattern = quote + "encoded" + quote + s + ":" + s + quote + "([0-9a-f]*)" + quote + s + "," + s + quote + "id" + quote + s + ":" + s + quote + "([a-z0-9.-]+)" + quote
+        val regex = Regex(pattern)
+        fun hexBytes(hex: String): ByteArray = ByteArray(hex.length / 2) { i ->
+            ((Character.digit(hex[i * 2], 16) shl 4) or Character.digit(hex[i * 2 + 1], 16)).toByte()
+        }
+        val found = regex.findAll(text).map { Pair(it.groupValues[2], hexBytes(it.groupValues[1])) }.toList()
+        assertEquals(26, found.size, "the expected.json encode[] shape shifted — re-audit before trusting this gate")
+        return found
+    }
+
+    @Test
+    fun theRealPredecessorTracedStreamsAreAllCaught() {
+        val traced = listOf("png.encode.icc", "jpeg.encode.icc", "webp.encode.icc")
+        for (id in traced) {
+            val stream = predecessorStreams().single { it.first == id }.second
+            val format = when {
+                id.startsWith("png.") -> ImageFormat.PNG
+                id.startsWith("jpeg.") -> ImageFormat.JPEG
+                else -> ImageFormat.WEBP
+            }
+            // Gate (a): the raw scan catches the PNG by its "Skia" iCCP name; the
+            // JPEG/WebP payload carries no ASCII "Skia" (documented: the scan alone
+            // cannot be the skcms detector).
+            if (format == ImageFormat.PNG) {
+                val scan = assertFailsWith<AssertionError> { assertNoSkiaTrace(stream, id) }
+                assertTrue("Skia" in scan.message!!, "$id: the name bites: ${scan.message}")
+            } else {
+                assertNoSkiaTrace(stream, "$id (no ASCII trace — documented)")
+            }
+            // Gate (a′): the skcms signature bites on EVERY traced stream — the PNG
+            // payload is inflated first, the JPEG/WebP payloads are raw.
+            val payloads = profilePayloads(stream, format)
+            assertTrue(payloads.isNotEmpty(), "$id carries a profile payload")
+            for (payload in payloads) {
+                val caught = assertFailsWith<AssertionError> { assertNoSkcmsSignatures(payload, id) }
+                assertTrue("skcms" in caught.message!!, "$id: the signature bites: ${caught.message}")
+            }
+            // Gate (b): the structural Icc rules reject the stream (the name is not
+            // kodec's for PNG; the payload is not the caller's bytes for any format).
+            assertFailsWith<AssertionError> {
+                assertProfileRules(id, stream, format, ColorProfile.Icc(predecessorSkcmsBlob()), predecessorSkcmsBlob())
+            }
+        }
+    }
+
+    @Test
+    fun theRealPredecessorUntaggedStreamsAreStructurallyClean() {
+        // The 23 untagged predecessor streams carry no profile chunk — the same rule
+        // kodec obeys: the structural rules pass on them as inputs (no trace either).
+        val untagged = predecessorStreams().filter { it.first !in
+            listOf("png.encode.icc", "jpeg.encode.icc", "webp.encode.icc") }
+        assertEquals(23, untagged.size, "the clean-stream census")
+        for ((id, stream) in untagged) {
+            assertNoSkiaTrace(stream, id)
+            assertTrue(profilePayloads(stream, when {
+                id.startsWith("png.") -> ImageFormat.PNG
+                id.startsWith("jpeg.") -> ImageFormat.JPEG
+                else -> ImageFormat.WEBP
+            }).isEmpty(), "$id carries no profile payload")
+        }
+    }
+
+    @Test
+    fun kodecDivergesFromThePredecessorExactlyAsDocumented() {
+        val blob = predecessorSkcmsBlob()
+        val mire = mire()
+        val iccImage = withProfile(mire, ColorProfile.Icc(blob))
+
+        // PNG: the SAME profile bytes under a DIFFERENT name — the pass-through is
+        // byte-exact, the name is the D7 divergence (the predecessor wrote "Skia").
+        val kodecPng = ImageEncoder.encode(iccImage, ImageFormat.PNG, EncodeOptions.Png())
+        val (kodecName, kodecInflated) = assertIs<Pair<String, ByteArray>>(pngIccp(kodecPng))
+        assertEquals("kodec", kodecName, "the documented divergence: kodec's own iCCP name")
+        assertContentEquals(blob, kodecInflated, "the caller's profile passes through byte-exactly")
+        val predecessorPng = predecessorStreams().single { it.first == "png.encode.icc" }.second
+        assertEquals("Skia", assertIs<Pair<String, ByteArray>>(pngIccp(predecessorPng)).first, "the predecessor named it Skia")
+        assertContentEquals(blob, assertIs<Pair<String, ByteArray>>(pngIccp(predecessorPng)).second, "the same inflated profile bytes")
+
+        // JPEG: the blob verbatim in the APP2 chain — kodec's payload == the
+        // predecessor's payload (the streams differ, the profile does not).
+        val kodecJpeg = ImageEncoder.encode(iccImage, ImageFormat.JPEG, EncodeOptions.Jpeg(quality = 90))
+        assertContentEquals(blob, assertIs(jpegIccProfile(kodecJpeg)), "the APP2 chain carries the caller's bytes")
+        assertContentEquals(
+            jpegIccProfile(kodecJpeg),
+            jpegIccProfile(predecessorStreams().single { it.first == "jpeg.encode.icc" }.second),
+            "the same profile bytes the predecessor embedded",
+        )
+
+        // WebP: the blob verbatim in the ICCP chunk.
+        val kodecWebp = ImageEncoder.encode(iccImage, ImageFormat.WEBP, EncodeOptions.Webp(lossless = true))
+        assertContentEquals(blob, assertIs(webpChunk(kodecWebp, "ICCP")), "the ICCP chunk carries the caller's bytes")
+        assertContentEquals(
+            webpChunk(kodecWebp, "ICCP"),
+            webpChunk(predecessorStreams().single { it.first == "webp.encode.icc" }.second, "ICCP"),
+            "the same profile bytes the predecessor embedded",
+        )
     }
 }
