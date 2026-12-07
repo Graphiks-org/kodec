@@ -4,13 +4,13 @@ package org.graphiks.kodec
  * The format of an encoded image stream, identified by its IANA media type.
  *
  * Capability table (what kodec supports today):
- * - [PNG], [JPEG] and [WEBP] decode through the native engine.
+ * - [PNG], [JPEG] and [WEBP] decode through the native engine and encode
+ *   through the native encoders.
  * - [GIF], [BMP], [ICO] and [WBMP] decode through the pure-Kotlin engines
  *   (ICO entries carrying an embedded PNG image refuse as
  *   [DecodeError.UNSUPPORTED_FEATURE]: kodec has no Kotlin PNG decoder — a
- *   documented, reversible gap).
- * - Encoding is not part of this API yet ([canEncode] is `false` for every
- *   format).
+ *   documented, reversible gap). Encoding is not offered for them
+ *   ([canEncode] is `false`).
  */
 public enum class ImageFormat(
     /** The IANA media type of the format. */
@@ -30,7 +30,7 @@ public enum class ImageFormat(
 
     /** Whether kodec can encode this format. See the capability table above. */
     public val canEncode: Boolean
-        get() = false
+        get() = this == PNG || this == JPEG || this == WEBP
 
     public companion object {
         private val byMimeType: Map<String, ImageFormat> = entries.associateBy { it.mimeType }

@@ -14,7 +14,10 @@ enum class Status : int {
     // The image exceeds an engine's open-time dimension guard (libjpeg's
     // JPEG_MAX_DIMENSION, WebP's WEBP_MAX_DIMENSION canvas, the PNG
     // envelope): mapped to KDC_LIMIT on the C surface — never a data error.
-    LimitExceeded = 11
+    LimitExceeded = 11,
+    // The encoder's per-format options vector does not match its documented
+    // layout (count or range): mapped to KDC_INVALID_OPTIONS on the C surface.
+    InvalidOptions = 12
 };
 
 struct Metadata {

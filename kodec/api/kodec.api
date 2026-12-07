@@ -95,6 +95,46 @@ public final class org/graphiks/kodec/Disposal : java/lang/Enum {
 	public static fun values ()[Lorg/graphiks/kodec/Disposal;
 }
 
+public final class org/graphiks/kodec/EncodeError : java/lang/Enum {
+	public static final field INTERNAL Lorg/graphiks/kodec/EncodeError;
+	public static final field INVALID_OPTIONS Lorg/graphiks/kodec/EncodeError;
+	public static final field OUT_OF_MEMORY Lorg/graphiks/kodec/EncodeError;
+	public static final field UNSUPPORTED_FORMAT Lorg/graphiks/kodec/EncodeError;
+	public static final field UNSUPPORTED_INPUT Lorg/graphiks/kodec/EncodeError;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/EncodeError;
+	public static fun values ()[Lorg/graphiks/kodec/EncodeError;
+}
+
+public abstract interface class org/graphiks/kodec/EncodeOptions {
+}
+
+public final class org/graphiks/kodec/EncodeOptions$Jpeg : org/graphiks/kodec/EncodeOptions {
+	public fun <init> ()V
+	public fun <init> (ILorg/graphiks/kodec/ChromaSubsampling;ZLorg/graphiks/kodec/JpegAlpha;)V
+	public synthetic fun <init> (ILorg/graphiks/kodec/ChromaSubsampling;ZLorg/graphiks/kodec/JpegAlpha;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getAlpha ()Lorg/graphiks/kodec/JpegAlpha;
+	public final fun getChromaSubsampling ()Lorg/graphiks/kodec/ChromaSubsampling;
+	public final fun getProgressive ()Z
+	public final fun getQuality ()I
+}
+
+public final class org/graphiks/kodec/EncodeOptions$Png : org/graphiks/kodec/EncodeOptions {
+	public fun <init> ()V
+	public fun <init> (ILorg/graphiks/kodec/PngFilter;)V
+	public synthetic fun <init> (ILorg/graphiks/kodec/PngFilter;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getCompressionLevel ()I
+	public final fun getFilter ()Lorg/graphiks/kodec/PngFilter;
+}
+
+public final class org/graphiks/kodec/EncodeOptions$Webp : org/graphiks/kodec/EncodeOptions {
+	public fun <init> ()V
+	public fun <init> (ZI)V
+	public synthetic fun <init> (ZIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getLossless ()Z
+	public final fun getQuality ()I
+}
+
 public final class org/graphiks/kodec/ExifOrientation : java/lang/Enum {
 	public static final field FLIP_HORIZONTAL Lorg/graphiks/kodec/ExifOrientation;
 	public static final field FLIP_VERTICAL Lorg/graphiks/kodec/ExifOrientation;
@@ -188,6 +228,24 @@ public final class org/graphiks/kodec/ImageDecodingException : org/graphiks/kode
 	public final fun getReason ()Lorg/graphiks/kodec/DecodeError;
 }
 
+public final class org/graphiks/kodec/ImageEncoder {
+	public static final field INSTANCE Lorg/graphiks/kodec/ImageEncoder;
+	public final fun canEncode (Lorg/graphiks/kodec/ImageFormat;)Z
+	public final fun defaultOptions (Lorg/graphiks/kodec/ImageFormat;)Lorg/graphiks/kodec/EncodeOptions;
+	public final fun encode (Lorg/graphiks/kodec/Image;Lorg/graphiks/kodec/ImageFormat;Lkotlinx/io/RawSink;Lorg/graphiks/kodec/EncodeOptions;)V
+	public final fun encode (Lorg/graphiks/kodec/Image;Lorg/graphiks/kodec/ImageFormat;Lorg/graphiks/kodec/EncodeOptions;)[B
+	public final fun encode (Lorg/graphiks/kodec/ImageBuffer;Lorg/graphiks/kodec/ImageFormat;Lkotlinx/io/RawSink;Lorg/graphiks/kodec/EncodeOptions;)V
+	public static synthetic fun encode$default (Lorg/graphiks/kodec/ImageEncoder;Lorg/graphiks/kodec/Image;Lorg/graphiks/kodec/ImageFormat;Lkotlinx/io/RawSink;Lorg/graphiks/kodec/EncodeOptions;ILjava/lang/Object;)V
+	public static synthetic fun encode$default (Lorg/graphiks/kodec/ImageEncoder;Lorg/graphiks/kodec/Image;Lorg/graphiks/kodec/ImageFormat;Lorg/graphiks/kodec/EncodeOptions;ILjava/lang/Object;)[B
+	public static synthetic fun encode$default (Lorg/graphiks/kodec/ImageEncoder;Lorg/graphiks/kodec/ImageBuffer;Lorg/graphiks/kodec/ImageFormat;Lkotlinx/io/RawSink;Lorg/graphiks/kodec/EncodeOptions;ILjava/lang/Object;)V
+}
+
+public final class org/graphiks/kodec/ImageEncodingException : org/graphiks/kodec/KodecException {
+	public fun <init> (Lorg/graphiks/kodec/EncodeError;Ljava/lang/String;Ljava/lang/Throwable;)V
+	public synthetic fun <init> (Lorg/graphiks/kodec/EncodeError;Ljava/lang/String;Ljava/lang/Throwable;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getReason ()Lorg/graphiks/kodec/EncodeError;
+}
+
 public final class org/graphiks/kodec/ImageFormat : java/lang/Enum {
 	public static final field BMP Lorg/graphiks/kodec/ImageFormat;
 	public static final field Companion Lorg/graphiks/kodec/ImageFormat$Companion;
@@ -259,6 +317,14 @@ public final class org/graphiks/kodec/IntRect {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class org/graphiks/kodec/JpegAlpha : java/lang/Enum {
+	public static final field COMPOSITE_ON_BLACK Lorg/graphiks/kodec/JpegAlpha;
+	public static final field REFUSE Lorg/graphiks/kodec/JpegAlpha;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/JpegAlpha;
+	public static fun values ()[Lorg/graphiks/kodec/JpegAlpha;
+}
+
 public class org/graphiks/kodec/KodecException : java/lang/RuntimeException {
 	public fun <init> (Ljava/lang/String;Ljava/lang/Throwable;)V
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/Throwable;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
@@ -279,6 +345,18 @@ public final class org/graphiks/kodec/PixelFormat : java/lang/Enum {
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/PixelFormat;
 	public static fun values ()[Lorg/graphiks/kodec/PixelFormat;
+}
+
+public final class org/graphiks/kodec/PngFilter : java/lang/Enum {
+	public static final field ADAPTIVE Lorg/graphiks/kodec/PngFilter;
+	public static final field AVERAGE Lorg/graphiks/kodec/PngFilter;
+	public static final field NONE Lorg/graphiks/kodec/PngFilter;
+	public static final field PAETH Lorg/graphiks/kodec/PngFilter;
+	public static final field SUB Lorg/graphiks/kodec/PngFilter;
+	public static final field UP Lorg/graphiks/kodec/PngFilter;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lorg/graphiks/kodec/PngFilter;
+	public static fun values ()[Lorg/graphiks/kodec/PngFilter;
 }
 
 public abstract interface class org/graphiks/kodec/ReadResult {
@@ -339,6 +417,11 @@ public final class org/graphiks/kodec/internal/jvm/generated/Kodec_hKt {
 	public static final fun kdc_decoder_push (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;J)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final fun kdc_decoder_read (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;JJILjava/lang/foreign/MemorySegment;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final fun kdc_decoder_read_planes (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;JLjava/lang/foreign/MemorySegment;JLjava/lang/foreign/MemorySegment;J)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final fun kdc_encoder_finish (Ljava/lang/foreign/MemorySegment;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final fun kdc_encoder_free (Ljava/lang/foreign/MemorySegment;)V
+	public static final fun kdc_encoder_new (IIIILjava/lang/foreign/MemorySegment;JLjava/lang/foreign/MemorySegment;I)Ljava/lang/foreign/MemorySegment;
+	public static final fun kdc_encoder_read (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;JLjava/lang/foreign/MemorySegment;)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final fun kdc_encoder_write (Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/MemorySegment;JJI)Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 }
 
 public final class org/graphiks/kodec/internal/jvm/generated/kdc_blend : java/lang/Enum {
@@ -579,6 +662,7 @@ public final class org/graphiks/kodec/internal/jvm/generated/kdc_status : java/l
 	public static final field KDC_INFO_READY Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final field KDC_INTERNAL Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final field KDC_INVALID_ARGUMENT Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
+	public static final field KDC_INVALID_OPTIONS Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final field KDC_LIMIT Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final field KDC_NEED_INPUT Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;
 	public static final field KDC_OUT_OF_MEMORY Lorg/graphiks/kodec/internal/jvm/generated/kdc_status;

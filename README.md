@@ -96,7 +96,9 @@ target out of the scaled output; WebP scales aspect-exact targets and
 center-cuts anything else at native resolution, while animated WebP never
 scales; PNG never scales and center-cuts. Formats: **PNG, JPEG, WebP** decode through the native engine;
 **GIF, BMP, ICO, WBMP** decode through the pure-Kotlin engines (routing
-table below). Encoding is not part of this API yet.
+table below). **PNG, JPEG and WebP also encode** through the native
+encoders — see [Encoding](#️-encoding) below; GIF, BMP, ICO and WBMP are
+decode-only.
 
 ```kotlin
 // One-shot decode from bytes (RGBA_8888; incomplete input throws by default).
@@ -136,19 +138,79 @@ skips**, 2645 golden comparisons byte-for-byte.
 
 ---
 
+## ✍️ Encoding
+
+PNG, JPEG and WebP encode through the native engine (`canEncode` is `true`
+exactly for those three; GIF, BMP, ICO and WBMP are decode-only). Every
+request is validated in pure Kotlin first — the format capability, the
+options-class pairing, the option ranges — then encoded by one native
+session per encode:
+
+```kotlin
+// One-shot encode with the §6.5 defaults (PNG: compressionLevel 6 + the
+// ADAPTIVE filter; JPEG: quality 90, S420, baseline, composite-over-black;
+// WebP: lossy at quality 80).
+val png: ByteArray = ImageEncoder.encode(image, ImageFormat.PNG)
+
+// Per-format options — each format takes its own options class (a
+// mismatched class is INVALID_OPTIONS):
+val jpg: ByteArray = ImageEncoder.encode(image, ImageFormat.JPEG,
+    EncodeOptions.Jpeg(quality = 90, chromaSubsampling = ChromaSubsampling.S420,
+        progressive = false, alpha = JpegAlpha.COMPOSITE_ON_BLACK))
+val lossless = ImageEncoder.encode(image, ImageFormat.WEBP,
+    EncodeOptions.Webp(lossless = true))
+
+// Stream to a caller-owned sink: kodec writes, then flushes, and never
+// closes the sink; sink errors propagate unwrapped.
+ImageEncoder.encode(image, ImageFormat.PNG, sink, EncodeOptions.Png(compressionLevel = 9))
+```
+
+Rules (design §6.5): an out-of-range value or a wrong options class throws
+`ImageEncodingException(INVALID_OPTIONS)` before any encode work (PNG
+`compressionLevel` 0..9; JPEG `quality` 1..100; WebP `quality` 0..100); a
+format without an encoder throws `UNSUPPORTED_FORMAT`; an image that cannot
+be encoded as requested throws `UNSUPPORTED_INPUT` — a JPEG encode of an
+alpha-bearing image under `JpegAlpha.REFUSE` or dimensions past the
+encoder's guard. The encoder's sticky out-of-memory latch throws
+`OUT_OF_MEMORY` (with an `OutOfMemoryError` cause — re-encoding may
+succeed), and an unexpected internal condition throws `INTERNAL`. The
+image's pixels are pushed to the session
+as-is: straight (`UNPREMULTIPLIED`) alpha is the assumed semantics, a
+`PREMULTIPLIED` image should be converted by the caller first, and an
+`OPAQUE` image encodes without an alpha channel. Encodes are deterministic
+per platform (§6.6 #10).
+
+Colour profiles (§6.6 #12): `ColorProfile.Icc` bytes are embedded as-is (PNG
+iCCP under kodec's own profile name, JPEG APP2 markers, WebP ICCP chunk);
+`ColorProfile.Srgb` uses the format's native signalling (a PNG sRGB chunk; a
+plain JFIF JPEG; nothing for WebP — the container has no sRGB chunk);
+`ColorProfile.Untagged` writes no profile at all. kodec never infers a
+profile.
+
+Encoded bytes deliberately differ from the predecessor capture (decision D7):
+the predecessor wrote **"Skia"** as the iCCP profile name and embedded its
+skcms-serialized sRGB profile as a blob; kodec's outputs carry no Skia trace —
+the byte-level divergence and the hard gate that enforces it are documented in
+[`kodec/src/jvmTest/resources/encoding-goldens/README-encoding-goldens.md`](kodec/src/jvmTest/resources/encoding-goldens/README-encoding-goldens.md)
+(the pinned v0.1 encoding goldens live beside it).
+
+---
+
 ## 🧩 Formats and routing
 
-| Format | Decode | Engine | Notes |
-|---|---|---|---|
-| PNG | ✅ | native (libpng) | |
-| JPEG | ✅ | native (libjpeg) | n/8 native scaling |
-| WebP | ✅ | native (libwebp) | animated frames on one canvas |
-| GIF | ✅ | pure Kotlin | whole-file-at-open (D6: the frame table and the NETSCAPE loop are only known at the trailer); every frame composites onto one canvas, readable in any order |
-| BMP | ✅ | pure Kotlin | |
-| ICO | ✅ | pure Kotlin | entries decode in image order (no best-entry policy); an entry whose payload is an embedded **PNG** image refuses `UNSUPPORTED_FEATURE` (kodec has no Kotlin PNG decoder — a documented, reversible gap) |
-| WBMP | ✅ | pure Kotlin | WAP-237 polarity: bit set = white, bit clear = black, MSB first |
+| Format | Decode | Encode | Engine | Notes |
+|---|---|---|---|---|
+| PNG | ✅ | ✅ | native (libpng) | |
+| JPEG | ✅ | ✅ | native (libjpeg) | n/8 native scaling |
+| WebP | ✅ | ✅ | native (libwebp) | animated frames on one canvas |
+| GIF | ✅ | — | pure Kotlin | whole-file-at-open (D6: the frame table and the NETSCAPE loop are only known at the trailer); every frame composites onto one canvas, readable in any order |
+| BMP | ✅ | — | pure Kotlin | |
+| ICO | ✅ | — | pure Kotlin | entries decode in image order (no best-entry policy); an entry whose payload is an embedded **PNG** image refuses `UNSUPPORTED_FEATURE` (kodec has no Kotlin PNG decoder — a documented, reversible gap) |
+| WBMP | ✅ | — | pure Kotlin | WAP-237 polarity: bit set = white, bit clear = black, MSB first |
 
-Encoding (`canEncode`) is `false` for every format. The routing is by
+Encoding: **PNG, JPEG and WebP** are encodable (`canEncode` is `true`,
+[Encoding](#️-encoding) below); **GIF, BMP, ICO and WBMP** are decode-only
+(`canEncode` is `false`). The routing is by
 magic sniff at [ImageDecoder.open]/[probe]; the pure-Kotlin formats
 consume the complete source at open (they are whole-input engines) and
 serve rows through the same `SessionDriver` surface the native session

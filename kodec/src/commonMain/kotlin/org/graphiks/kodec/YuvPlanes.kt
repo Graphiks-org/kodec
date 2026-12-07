@@ -1,12 +1,14 @@
 package org.graphiks.kodec
 
 /**
- * The chroma subsampling of a JPEG's raw YUV planes (design §6.5, experimental —
- * opt-in with [ExperimentalKodecApi]). The names name the classic H/V factors of
- * the luma plane relative to chroma: [S444] has full-resolution chroma, [S420]
- * halves it on both axes, and so on.
+ * The chroma subsampling of a JPEG (design §6.5): the encode options carry it
+ * nominally, and the experimental raw-plane surface ([YuvPlanes],
+ * [ImageDecodeSession.readRawPlanes]) reports it. The names name the classic
+ * H/V factors of the luma plane relative to chroma: [S444] has
+ * full-resolution chroma, [S420] halves it on both axes, and so on. The
+ * declaration order IS the native `kdc_chroma` wire order (S444=0, S422=1,
+ * S420=2, S440=3, S411=4, S410=5).
  */
-@ExperimentalKodecApi
 public enum class ChromaSubsampling {
     /** Both chroma planes at full resolution (h = 1, v = 1). */
     S444,

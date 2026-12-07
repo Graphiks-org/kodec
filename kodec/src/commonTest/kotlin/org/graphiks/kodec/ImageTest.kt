@@ -66,8 +66,12 @@ class ImageTest {
         for (format in ImageFormat.entries) {
             assertTrue(format.canDecode, "${format.name} must decode")
         }
-        for (format in ImageFormat.entries) {
-            assertTrue(!format.canEncode, "${format.name} must not encode yet")
+        // The encoding plan: PNG/JPEG/WebP encode; the pure-Kotlin formats don't.
+        for (format in listOf(ImageFormat.PNG, ImageFormat.JPEG, ImageFormat.WEBP)) {
+            assertTrue(format.canEncode, "${format.name} must encode")
+        }
+        for (format in listOf(ImageFormat.GIF, ImageFormat.BMP, ImageFormat.ICO, ImageFormat.WBMP)) {
+            assertTrue(!format.canEncode, "${format.name} must not encode")
         }
     }
 

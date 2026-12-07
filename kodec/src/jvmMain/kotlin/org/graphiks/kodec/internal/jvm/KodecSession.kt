@@ -45,6 +45,7 @@ internal enum class Status {
     Corrupt,
     Unsupported,
     InvalidArgument,
+    InvalidOptions,
     Limit,
     OutOfMemory,
     Internal,
@@ -60,6 +61,7 @@ internal fun statusOf(raw: kdc_status): Status = when (raw) {
     kdc_status.KDC_CORRUPT -> Status.Corrupt
     kdc_status.KDC_UNSUPPORTED -> Status.Unsupported
     kdc_status.KDC_INVALID_ARGUMENT -> Status.InvalidArgument
+    kdc_status.KDC_INVALID_OPTIONS -> Status.InvalidOptions
     kdc_status.KDC_LIMIT -> Status.Limit
     kdc_status.KDC_OUT_OF_MEMORY -> Status.OutOfMemory
     kdc_status.KDC_INTERNAL -> Status.Internal

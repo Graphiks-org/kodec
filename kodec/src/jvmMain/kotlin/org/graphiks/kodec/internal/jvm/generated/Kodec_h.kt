@@ -177,7 +177,7 @@ typealias uintmax_t = Long
  * NS_ENUM: {@snippet lang=c : enum kdc_status}
  */
 enum class kdc_status(val value: Long) {
-    KDC_NEED_INPUT(0L), KDC_INFO_READY(1L), KDC_ROWS(2L), KDC_FRAME_DONE(3L), KDC_TRUNCATED(4L), KDC_CORRUPT(5L), KDC_UNSUPPORTED(6L), KDC_INVALID_ARGUMENT(7L), KDC_LIMIT(8L), KDC_OUT_OF_MEMORY(9L), KDC_INTERNAL(10L);
+    KDC_NEED_INPUT(0L), KDC_INFO_READY(1L), KDC_ROWS(2L), KDC_FRAME_DONE(3L), KDC_TRUNCATED(4L), KDC_CORRUPT(5L), KDC_UNSUPPORTED(6L), KDC_INVALID_ARGUMENT(7L), KDC_LIMIT(8L), KDC_OUT_OF_MEMORY(9L), KDC_INTERNAL(10L), KDC_INVALID_OPTIONS(11L);
 
     companion object {
         fun fromValue(v: Long): kdc_status = entries.firstOrNull { it.value == v }
@@ -890,6 +890,101 @@ private val kdc_decoder_read_planes_HANDLE: MethodHandle by lazy { Linker.native
 fun kdc_decoder_read_planes(arg0: MemorySegment, arg1: MemorySegment, arg2: Long, arg3: MemorySegment, arg4: Long, arg5: MemorySegment, arg6: Long): kdc_status {
     try {
         return kdc_status.fromValue(Integer.toUnsignedLong(kdc_decoder_read_planes_HANDLE.invokeExact(arg0, arg1, arg2, arg3, arg4, arg5, arg6) as Int))
+    } catch (ex: Error) {
+        throw ex
+    } catch (ex: RuntimeException) {
+        throw ex
+    } catch (ex: Throwable) {
+        throw AssertionError("should not reach here", ex)
+    }
+}
+
+/**
+ * {@snippet lang=c : kdc_encoder_new (typedef kdc_encoder = Declared(kdc_encoder))*(Int,Int,Int,Int,(typedef uint8_t = UNSIGNED = Char)*,UNSIGNED = Long,(typedef int32_t = Int)*,Int)
+ */
+private val kdc_encoder_new_DESC: FunctionDescriptor = FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.JAVA_INT)
+private val kdc_encoder_new_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_encoder_new").orElseThrow() }
+private val kdc_encoder_new_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_encoder_new_ADDR, kdc_encoder_new_DESC) }
+
+fun kdc_encoder_new(arg0: Int, arg1: Int, arg2: Int, arg3: Int, arg4: MemorySegment, arg5: Long, arg6: MemorySegment, arg7: Int): MemorySegment {
+    try {
+        return kdc_encoder_new_HANDLE.invokeExact(arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7) as MemorySegment
+    } catch (ex: Error) {
+        throw ex
+    } catch (ex: RuntimeException) {
+        throw ex
+    } catch (ex: Throwable) {
+        throw AssertionError("should not reach here", ex)
+    }
+}
+
+/**
+ * {@snippet lang=c : kdc_encoder_write Declared(kdc_status)((typedef kdc_encoder = Declared(kdc_encoder))*,(typedef uint8_t = UNSIGNED = Char)*,UNSIGNED = Long,UNSIGNED = Long,Int)
+ */
+private val kdc_encoder_write_DESC: FunctionDescriptor = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT)
+private val kdc_encoder_write_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_encoder_write").orElseThrow() }
+private val kdc_encoder_write_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_encoder_write_ADDR, kdc_encoder_write_DESC) }
+
+fun kdc_encoder_write(arg0: MemorySegment, arg1: MemorySegment, arg2: Long, arg3: Long, arg4: Int): kdc_status {
+    try {
+        return kdc_status.fromValue(Integer.toUnsignedLong(kdc_encoder_write_HANDLE.invokeExact(arg0, arg1, arg2, arg3, arg4) as Int))
+    } catch (ex: Error) {
+        throw ex
+    } catch (ex: RuntimeException) {
+        throw ex
+    } catch (ex: Throwable) {
+        throw AssertionError("should not reach here", ex)
+    }
+}
+
+/**
+ * {@snippet lang=c : kdc_encoder_read Declared(kdc_status)((typedef kdc_encoder = Declared(kdc_encoder))*,(typedef uint8_t = UNSIGNED = Char)*,UNSIGNED = Long,(typedef size_t = UNSIGNED = Long)*)
+ */
+private val kdc_encoder_read_DESC: FunctionDescriptor = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS)
+private val kdc_encoder_read_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_encoder_read").orElseThrow() }
+private val kdc_encoder_read_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_encoder_read_ADDR, kdc_encoder_read_DESC) }
+
+fun kdc_encoder_read(arg0: MemorySegment, arg1: MemorySegment, arg2: Long, arg3: MemorySegment): kdc_status {
+    try {
+        return kdc_status.fromValue(Integer.toUnsignedLong(kdc_encoder_read_HANDLE.invokeExact(arg0, arg1, arg2, arg3) as Int))
+    } catch (ex: Error) {
+        throw ex
+    } catch (ex: RuntimeException) {
+        throw ex
+    } catch (ex: Throwable) {
+        throw AssertionError("should not reach here", ex)
+    }
+}
+
+/**
+ * {@snippet lang=c : kdc_encoder_finish Declared(kdc_status)((typedef kdc_encoder = Declared(kdc_encoder))*)
+ */
+private val kdc_encoder_finish_DESC: FunctionDescriptor = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS)
+private val kdc_encoder_finish_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_encoder_finish").orElseThrow() }
+private val kdc_encoder_finish_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_encoder_finish_ADDR, kdc_encoder_finish_DESC) }
+
+fun kdc_encoder_finish(arg0: MemorySegment): kdc_status {
+    try {
+        return kdc_status.fromValue(Integer.toUnsignedLong(kdc_encoder_finish_HANDLE.invokeExact(arg0) as Int))
+    } catch (ex: Error) {
+        throw ex
+    } catch (ex: RuntimeException) {
+        throw ex
+    } catch (ex: Throwable) {
+        throw AssertionError("should not reach here", ex)
+    }
+}
+
+/**
+ * {@snippet lang=c : kdc_encoder_free Void((typedef kdc_encoder = Declared(kdc_encoder))*)
+ */
+private val kdc_encoder_free_DESC: FunctionDescriptor = FunctionDescriptor.ofVoid(ValueLayout.ADDRESS)
+private val kdc_encoder_free_ADDR: MemorySegment by lazy { SymbolLookup.loaderLookup().find("kdc_encoder_free").orElseThrow() }
+private val kdc_encoder_free_HANDLE: MethodHandle by lazy { Linker.nativeLinker().downcallHandle(kdc_encoder_free_ADDR, kdc_encoder_free_DESC) }
+
+fun kdc_encoder_free(arg0: MemorySegment): Unit {
+    try {
+        kdc_encoder_free_HANDLE.invokeExact(arg0)
     } catch (ex: Error) {
         throw ex
     } catch (ex: RuntimeException) {
