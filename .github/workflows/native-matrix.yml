@@ -1,0 +1,128 @@
+# The five-platform native build + corpus matrix (publication plan, design §6.10):
+# every platform builds the same vendored recipes and passes the same corpus gate
+# (4,168 cases, 0 failures, 347 labelled skips) — any cross-platform pixel
+# divergence is a defect. Determinism is per platform (§6.6 #10): the matrix pins
+# the binaries per platform, it does not compare bytes across platforms.
+#
+# Runner/toolchain choices (each documented for the publication manifest, Task 2):
+# - darwin-aarch64: macos-15, native arm64, the pinned clang via xcrun
+#   (prepare_native's darwin branch).
+# - darwin-x86-64: macos-15 CROSS-COMPILING with CMAKE_OSX_ARCHITECTURES=x86_64
+#   (GitHub is retiring macos-13; the artifact is a true x86_64 Mach-O, verified
+#   with `file`, and the suite runs under Rosetta 2 — installed in the job — so
+#   the corpus gate still executes the real x86_64 code; the Rosetta-run is the
+#   documented verification limit, not an emulation substitution).
+# - linux-aarch64: ubuntu-24.04-arm, the public native ARM runner (no QEMU).
+# - linux-x86-64: ubuntu-24.04.
+# - win32-x86-64: windows-latest, MSVC through the default Visual Studio
+#   generator (prepare_native passes --config RelWithDebInfo; ctest gets -C
+#   RelWithDebInfo). The vendored recipes are hand-listed C sources whose x64
+#   intrinsics compile under MSVC without arch flags (Dependencies.cmake guards
+#   the GNU-only flags); the export allowlist is kodec.h's KODEC_API
+#   __declspec(dllexport) — no .def file. libjpeg-turbo's x64 recipe has no SIMD
+#   assembly (no NASM dependency, as upstream Skia's recipe).
+#
+# The matrix is ADDITIVE: ci.yml's fast/deep tracks (the certified darwin-aarch64
+# dev platform, ASan, the leak audits, the corpus through the JVM) stay exactly
+# as they are; this workflow builds and gates the other platforms.
+name: kodec native matrix
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+      - 'feat/publication'
+  pull_request:
+    branches:
+      - master
+
+jobs:
+  native-matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-aarch64
+            os: macos-15
+          - platform: darwin-x86-64
+            os: macos-15
+            osx-arch: x86_64
+            rosetta: true
+          - platform: linux-aarch64
+            os: ubuntu-24.04-arm
+          - platform: linux-x86-64
+            os: ubuntu-24.04
+          - platform: win32-x86-64
+            os: windows-latest
+            msvc: true
+
+    name: native ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout code (with test-data and the corpus tools)
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # prepare_native.py drives git over the checkout (the locked revisions and
+      # their trees are verified with immutable git metadata only); a fresh runner
+      # owns its checkout, so this mirrors ci.yml's deep-track insurance.
+      - name: Trust the checkout for git (safe.directory)
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/kodec-native"
+
+      - name: Install Rosetta 2 (darwin-x86-64 runs the suite on the real code)
+        if: matrix.rosetta
+        run: softwareupdate --install-rosetta --agree-to-license
+
+      # The dependency sources come from the locked revisions; the recipes never
+      # change per platform (any platform branch lives at the CMake/toolchain layer
+      # and is documented for the publication manifest).
+      - name: Fetch and verify the locked dependencies
+        run: python3 kodec-native/tools/prepare_native.py --fetch
+
+      - name: Configure and build (RelWithDebInfo, CMAKE_OSX_ARCHITECTURES=${{ matrix.osx-arch || 'default' }})
+        env:
+          CMAKE_OSX_ARCHITECTURES: ${{ matrix.osx-arch }}
+        run: python3 kodec-native/tools/prepare_native.py --build
+
+      - name: Verify the binary architecture (darwin-x86-64 cross artifact)
+        if: matrix.osx-arch
+        run: file kodec-native/build/native/libkodec* | grep -E "x86_64"
+
+      - name: Run the native suite (ctest; -C RelWithDebInfo under the VS generator)
+        run: |
+          if [[ "${{ matrix.msvc }}" == "true" ]]; then
+            ctest --test-dir kodec-native/build/native -C RelWithDebInfo --output-on-failure
+          else
+            ctest --test-dir kodec-native/build/native --output-on-failure
+          fi
+
+      # The corpus gate, run directly so the pinned line lands in the log per
+      # platform (4,168 cases, 0 failures, 347 labelled skips — the exact gate).
+      - name: Corpus gate (4168/0/347 exact)
+        run: |
+          BIN=kodec-native/build/native
+          [ "${{ matrix.msvc }}" == "true" ] && BIN="$BIN/RelWithDebInfo"
+          python3 kodec-native/tools/extract_corpus.py --test-data test-data --out "$BIN/corpus" >/dev/null
+          "$BIN/corpus_decode_test" "$BIN/corpus" test-data | tee corpus-result.txt
+          grep -E "4168 cases, 0 failures, 347 skipped" corpus-result.txt
+
+      - name: Upload the artifacts (libkodec + the corpus result)
+        uses: actions/upload-artifact@v4
+        with:
+          name: libkodec-${{ matrix.platform }}
+          path: |
+            corpus-result.txt
+            kodec-native/build/native/libkodec*
+            kodec-native/build/native/RelWithDebInfo/kodec*
+          if-no-files-found: error

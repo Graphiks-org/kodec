@@ -1,9 +1,14 @@
 # Copyright 2016 Google Inc.
 # Use of the adapted Skia recipes is governed by LICENSES/Skia-BSD.txt.
 # All codec libraries are built from verified module-local sources, never find_library().
-# Supported recipe ports: desktop Darwin/Linux ARM64 and x86_64.
-if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$")
-    message(FATAL_ERROR "Codec recipes currently support desktop Darwin/Linux only")
+# Supported recipe ports: desktop Darwin/Linux/Windows ARM64 and x86_64.
+# Windows (win32-x86-64, the publication plan): the same hand-listed C sources
+# compile under MSVC — the x64 target has SSSE3/SSE4.1/SSE4.2/PCLMUL intrinsics
+# unconditionally, so the GNU-only per-file arch flags below are guarded off and
+# no vendored source or define changes (TURBO_FOR_WINDOWS and X86_NOT_WINDOWS
+# are the recipes' own Windows-awareness). Toolchain-layer adaptation only.
+if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux|Windows)$")
+    message(FATAL_ERROR "Codec recipes currently support desktop Darwin/Linux/Windows only")
 endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
     set(CODEC_ARM64 TRUE)
@@ -41,9 +46,13 @@ else()
     list(APPEND zlib_sources ${ZLIB_CRC_X86_SOURCES})
     list(APPEND zlib_defines ADLER32_SIMD_SSSE3 X86_NOT_WINDOWS INFLATE_CHUNK_SIMD_SSE2
         CRC32_SIMD_SSE42_PCLMUL DEFLATE_SLIDE_HASH_SSE2)
-    set_source_files_properties("${CODEC_DEPS}/zlib/adler32_simd.c" PROPERTIES COMPILE_OPTIONS "-mssse3")
-    set_source_files_properties("${CODEC_DEPS}/zlib/crc32_simd.c" "${CODEC_DEPS}/zlib/crc_folding.c"
-        PROPERTIES COMPILE_OPTIONS "-msse4.2;-mpclmul")
+    # GNU/Clang need the arch flags for these intrinsics; x64 MSVC has them
+    # unconditionally (the defines above are compiler-neutral).
+    if(NOT MSVC)
+        set_source_files_properties("${CODEC_DEPS}/zlib/adler32_simd.c" PROPERTIES COMPILE_OPTIONS "-mssse3")
+        set_source_files_properties("${CODEC_DEPS}/zlib/crc32_simd.c" "${CODEC_DEPS}/zlib/crc_folding.c"
+            PROPERTIES COMPILE_OPTIONS "-msse4.2;-mpclmul")
+    endif()
 endif()
 codec_library(codec_zlib zlib ${zlib_sources})
 target_compile_definitions(codec_zlib PRIVATE ${zlib_defines})
@@ -109,7 +118,9 @@ foreach(target IN ITEMS codec_webp codec_webp_sse41)
     target_compile_definitions(${target} PRIVATE WEBP_SWAP_16BIT_CSP)
 endforeach()
 if(CODEC_X64)
-    target_compile_options(codec_webp_sse41 PRIVATE -msse4.1)
+    if(NOT MSVC)
+        target_compile_options(codec_webp_sse41 PRIVATE -msse4.1)
+    endif()
 endif()
 target_link_libraries(codec_webp PUBLIC codec_webp_sse41)
 # Match the actually observed original codec release commands. These flags are
@@ -119,7 +130,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(${target} PRIVATE -O3 -g -gdwarf-4 -ffp-contract=off -fstrict-aliasing)
     endforeach()
 endif()
-if(NOT APPLE)
+if(NOT APPLE AND NOT WIN32)
     # libwebp/libpng use the C math runtime on Linux, no system codec libraries.
     target_link_libraries(codec_webp PUBLIC m)
     target_link_libraries(codec_png PUBLIC m)
