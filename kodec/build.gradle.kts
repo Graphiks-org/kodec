@@ -100,10 +100,15 @@ tasks.withType<org.gradle.api.publish.maven.tasks.AbstractPublishToMaven>().conf
 val verifySingleMavenArtifact = tasks.register("verifySingleMavenArtifact") {
     doLast {
         val publications = publishing.publications.withType<MavenPublication>().toList()
+        // The ruled single-artifact surface: BOTH known publications carry the one
+        // unsuffixed coordinate `kodec` (the jvm publication ships it; the multiplatform
+        // root stays excluded from publish by the onlyIf guard below). Any suffixed or
+        // third coordinate is a design change.
         val artifactIds = publications.map { it.artifactId }.sorted()
-        check(artifactIds == listOf("kodec", "kodec-jvm")) {
+        check(artifactIds == listOf("kodec", "kodec")) {
             "the publication set drifted from §6.10's one-artifact contract: $artifactIds " +
-                "(kodec ships, kodec-jvm stays unpublished; anything else is a design change)"
+                "(exactly one coordinate 'kodec' — the jvm publication ships it; the " +
+                "multiplatform root stays excluded by the onlyIf guard below)"
         }
     }
 }
