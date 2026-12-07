@@ -3,6 +3,7 @@ package org.graphiks.kodec.internal.jvm
 import kotlinx.io.Buffer
 import kotlinx.io.RawSource
 import kotlinx.io.readByteArray
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import org.graphiks.kodec.AlphaMode
 import org.graphiks.kodec.Blend
@@ -351,7 +352,7 @@ internal object PublicSessionAdapter {
                 val size = engine.frameSize(index)
                 FrameInfo(
                     index = index,
-                    duration = 0.milliseconds,
+                    duration = engine.frameDuration(index),
                     bounds = IntRect(0, 0, size.width, size.height),
                     disposal = Disposal.NONE,
                     blend = Blend.SOURCE,

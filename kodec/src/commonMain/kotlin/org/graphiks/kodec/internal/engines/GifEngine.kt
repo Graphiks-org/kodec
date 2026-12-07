@@ -79,6 +79,10 @@ internal class GifEngine private constructor(
     override val repetitionCount: Int,
 ) : ImageEngine {
 
+    /** The GCE delay (centiseconds × 10 = ms) for each frame. */
+    override fun frameDuration(frame: Int): Duration =
+        frames.getOrNull(frame)?.duration ?: Duration.ZERO
+
     /** One parsed image: geometry, palette, GCE facts and the LZW data extent. */
     private class FrameTable(
         val left: Int,
