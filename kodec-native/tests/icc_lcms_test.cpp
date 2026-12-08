@@ -9,13 +9,19 @@
  * IccProfile.srgb / displayP3 / adobeRgb and pins them byte-for-byte against
  * the compiler, and test-data/inventory.sha256 pins the files themselves).
  * This test closes the loop with an independent C++ implementation of the
- * Bradford-adapted gamut math: each golden file must
+ * Bradford-adapted gamut math and the tone responses: each golden file must
  *   1. open through cmsOpenProfileFromMem as a valid profile,
  *   2. carry the nine expected tags,
  *   3. describe itself correctly (the 'desc' text through lcms2's reader),
  *   4. hold rXYZ/gXYZ/bXYZ/wtpt equal to the independently computed values,
- *   5. transform the three primaries and white from RGB to the PCS at
- *      ±0.001 through cmsCreateTransform (16-bit pixel path).
+ *   5. carry a structurally sound TRC — the declared payload size and
+ *      function type must match the ICC parametric type's parameter count
+ *      (type 4 = seven parameters / 40 bytes; type 0 = one / 16 bytes),
+ *   6. transform the three primaries, white AND a known grey from RGB to
+ *      the PCS at ±0.001 (the grey exercises the curve's interior, not just
+ *      the endpoints),
+ *   7. fail to pass this gate unchanged if a TRC parameter is mutated: the
+ *      copy's transform output must move, or the curves are not guarded.
  */
 
 #include "lcms2.h"
@@ -98,9 +104,8 @@ Mat3 bradfordToD50(const Vec3& sourceWhiteXyz) {
     return mul(coneInverse, mul(scale, cone));
 }
 
-/* The gamut matrix column for one primary: adapted to D50, then scaled so
- * the whole matrix maps RGB white to the adapted white exactly. */
-/* The three gamut-matrix columns (rXYZ, gXYZ, bXYZ) for a space. */
+/* The three gamut-matrix columns (rXYZ, gXYZ, bXYZ) for a space: adapted,
+ * then scaled so the matrix maps RGB white onto the adapted white exactly. */
 std::vector<Vec3> expectedColumns(double redX, double redY, double greenX, double greenY,
                                   double blueX, double blueY, double whiteX, double whiteY) {
     const Vec3 whiteXyz = xyToXyz(whiteX, whiteY);
@@ -129,6 +134,16 @@ std::vector<Vec3> expectedColumns(double redX, double redY, double greenX, doubl
     return out;
 }
 
+/* The two tone responses the constants pin, evaluated independently: the
+ * standard piecewise sRGB decode, and Adobe RGB 98's exact 563/256 gamma. */
+double toneResponse(double x, bool piecewise) {
+    if (piecewise) {
+        const double g = 2.4, a = 1.0 / 1.055, b = 0.055 / 1.055, c = 1.0 / 12.92, d = 0.04045;
+        return x >= d ? std::pow(a * x + b, g) : c * x;
+    }
+    return std::pow(x, 563.0 / 256.0);
+}
+
 /* ── ICC byte readers ──────────────────────────────────────────────────────── */
 
 uint32_t readU32(const std::vector<uint8_t>& bytes, size_t offset) {
@@ -140,13 +155,23 @@ std::string readSignature(const std::vector<uint8_t>& bytes, size_t offset) {
     return std::string(reinterpret_cast<const char*>(bytes.data()) + offset, 4);
 }
 
-size_t tagOffset(const std::vector<uint8_t>& bytes, const char* signature) {
+size_t tagEntry(const std::vector<uint8_t>& bytes, const char* signature) {
     const uint32_t count = readU32(bytes, 128);
     for (uint32_t i = 0; i < count; ++i) {
         const size_t base = 132 + 12 * i;
-        if (readSignature(bytes, base) == signature) return readU32(bytes, base + 4);
+        if (readSignature(bytes, base) == signature) return base;
     }
     return 0;
+}
+
+size_t tagOffset(const std::vector<uint8_t>& bytes, const char* signature) {
+    const size_t base = tagEntry(bytes, signature);
+    return base == 0 ? 0 : readU32(bytes, base + 4);
+}
+
+uint32_t tagSize(const std::vector<uint8_t>& bytes, const char* signature) {
+    const size_t base = tagEntry(bytes, signature);
+    return base == 0 ? 0 : readU32(bytes, base + 8);
 }
 
 bool closeTo(double actual, double expected, double tolerance) {
@@ -155,7 +180,7 @@ bool closeTo(double actual, double expected, double tolerance) {
 
 /* ── the per-profile gate ──────────────────────────────────────────────────── */
 
-void checkProfile(const std::string& name, const std::vector<uint8_t>& bytes,
+void checkProfile(const std::string& name, const std::vector<uint8_t>& bytes, bool piecewise,
                   double redX, double redY, double greenX, double greenY,
                   double blueX, double blueY, double whiteX, double whiteY) {
     std::fprintf(stderr, "icc_lcms: %s (%zu bytes)\n", name.c_str(), bytes.size());
@@ -176,6 +201,31 @@ void checkProfile(const std::string& name, const std::vector<uint8_t>& bytes,
         layoutOk = readSignature(bytes, 132 + 12 * i) == expected[i];
     }
     CHECK(layoutOk);
+
+    /* 5: the TRC structure — the declared payload size must match the
+     * function type's parameter count (type 4 = 7 parameters = 40 bytes;
+     * type 0 = 1 parameter = 16 bytes). A short tag makes a strict reader
+     * (ColorSync, skcms) reject the profile even when lcms2 reads on. */
+    {
+        const size_t trcOffset = tagOffset(bytes, "rTRC");
+        const uint32_t functype = readU32(bytes, trcOffset + 8) >> 16;
+        if (piecewise) {
+            CHECK(readSignature(bytes, trcOffset) == "para");
+            CHECK(tagSize(bytes, "rTRC") == 40);
+            CHECK(functype == 4);
+            CHECK(readU32(bytes, trcOffset + 12) == 0x00026666); /* g = 2.4 */
+            CHECK(readU32(bytes, trcOffset + 36) == 0);          /* f = 0, the seventh word */
+        } else {
+            CHECK(readSignature(bytes, trcOffset) == "para");
+            CHECK(tagSize(bytes, "rTRC") == 16);
+            CHECK(functype == 0);
+            CHECK(readU32(bytes, trcOffset + 12) == 0x00023300); /* g = 563/256 */
+        }
+        CHECK(tagSize(bytes, "gTRC") == tagSize(bytes, "rTRC"));
+        CHECK(tagSize(bytes, "bTRC") == tagSize(bytes, "rTRC"));
+        CHECK(tagOffset(bytes, "gTRC") == trcOffset); /* the shared TRC blob */
+        CHECK(tagOffset(bytes, "bTRC") == trcOffset);
+    }
 
     /* 1/3: open through lcms2 and read the description back. */
     cmsHPROFILE profile = cmsOpenProfileFromMem(bytes.data(), uint32_t(bytes.size()));
@@ -214,10 +264,11 @@ void checkProfile(const std::string& name, const std::vector<uint8_t>& bytes,
         CHECK(closeTo(mediaWhite->Z, white.v[2], 0.001));
     }
 
-    /* 5: the transform — primaries and white through RGB→PCS. The pixel
-     * formats are the lcms2 testbed's own proven pairing (float32 RGB in,
-     * float64 XYZ out); a virtual XYZ output profile combined with the 16-bit
-     * XYZ pixel format evaluates to garbage, so the testbed never pairs them. */
+    /* 6: the transform — primaries, white AND a known grey (a real interior
+     * point of the tone response) through RGB→PCS. The pixel formats are the
+     * lcms2 testbed's own proven pairing (float32 RGB in, float64 XYZ out);
+     * a virtual XYZ output profile combined with the 16-bit XYZ pixel format
+     * evaluates to garbage, so the testbed never pairs them. */
     cmsHPROFILE xyz = cmsCreateXYZProfile();
     CHECK(xyz != nullptr);
     cmsHTRANSFORM transform = cmsCreateTransform(profile, TYPE_RGB_FLT, xyz, TYPE_XYZ_DBL,
@@ -225,12 +276,15 @@ void checkProfile(const std::string& name, const std::vector<uint8_t>& bytes,
     CHECK(transform != nullptr);
     if (transform != nullptr) {
         struct Primary { cmsFloat32Number in[3]; const char* name; };
+        const double grey = 128.0 / 255.0;
+        const double greyLinear = toneResponse(grey, piecewise);
         const Primary probes[] = {
             {{1.0f, 0.0f, 0.0f}, "red"}, {{0.0f, 1.0f, 0.0f}, "green"}, {{0.0f, 0.0f, 1.0f}, "blue"},
-            {{1.0f, 1.0f, 1.0f}, "white"},
+            {{1.0f, 1.0f, 1.0f}, "white"}, {{cmsFloat32Number(grey), cmsFloat32Number(grey), cmsFloat32Number(grey)}, "grey"},
         };
-        const Vec3* expectedValues[4] = {&columns[0], &columns[1], &columns[2], &white};
-        for (size_t i = 0; i < 4; ++i) {
+        const Vec3 greyXyz{{white.v[0] * greyLinear, white.v[1] * greyLinear, white.v[2] * greyLinear}};
+        const Vec3* expectedValues[5] = {&columns[0], &columns[1], &columns[2], &white, &greyXyz};
+        for (size_t i = 0; i < 5; ++i) {
             cmsFloat64Number out[3];
             cmsDoTransform(transform, probes[i].in, out, 1); /* input first, output second */
             const Vec3& want = *expectedValues[i];
@@ -243,6 +297,43 @@ void checkProfile(const std::string& name, const std::vector<uint8_t>& bytes,
             }
             CHECK(okX); CHECK(okY); CHECK(okZ);
         }
+
+        /* 7: the mutation check — a copied golden with one flipped TRC
+         * parameter byte must transform DIFFERENTLY, else this gate does not
+         * actually guard the curves. */
+        std::vector<uint8_t> mutated = bytes;
+        const size_t mutatedTrc = tagOffset(mutated, "rTRC");
+        mutated[mutatedTrc + 13] ^= 0x40; /* a bit in the g word's exponent */
+        cmsHPROFILE mutatedProfile = cmsOpenProfileFromMem(mutated.data(), uint32_t(mutated.size()));
+        CHECK(mutatedProfile != nullptr);
+        if (mutatedProfile != nullptr) {
+            cmsHTRANSFORM mutatedTransform = cmsCreateTransform(mutatedProfile, TYPE_RGB_FLT, xyz, TYPE_XYZ_DBL,
+                                                                INTENT_RELATIVE_COLORIMETRIC, 0);
+            CHECK(mutatedTransform != nullptr);
+            if (mutatedTransform != nullptr) {
+                /* The probe input must be a curve INTERIOR point: white is
+                 * invariant under any gamma (1^g = 1 for every g), so the
+                 * mutation check uses the grey. */
+                const cmsFloat32Number greyIn[3] = {cmsFloat32Number(128.0 / 255.0),
+                                                    cmsFloat32Number(128.0 / 255.0),
+                                                    cmsFloat32Number(128.0 / 255.0)};
+                cmsFloat64Number pristine[3];
+                cmsFloat64Number moved[3];
+                cmsDoTransform(transform, greyIn, pristine, 1);
+                cmsDoTransform(mutatedTransform, greyIn, moved, 1);
+                const bool detected = !closeTo(moved[0], pristine[0], 0.001) ||
+                                      !closeTo(moved[1], pristine[1], 0.001) ||
+                                      !closeTo(moved[2], pristine[2], 0.001);
+                if (!detected) {
+                    std::fprintf(stderr, "icc_lcms: %s TRC mutation was NOT detected by the transform "
+                                         "(got (%.6f, %.6f, %.6f), pristine (%.6f, %.6f, %.6f)) — the gate does not guard the curves\n",
+                                 name.c_str(), moved[0], moved[1], moved[2], pristine[0], pristine[1], pristine[2]);
+                }
+                CHECK(detected);
+                cmsDeleteTransform(mutatedTransform);
+            }
+            cmsCloseProfile(mutatedProfile);
+        }
         cmsDeleteTransform(transform);
     }
     if (xyz != nullptr) cmsCloseProfile(xyz);
@@ -251,6 +342,7 @@ void checkProfile(const std::string& name, const std::vector<uint8_t>& bytes,
 
 struct Space {
     const char* file;
+    bool piecewise;
     double redX, redY, greenX, greenY, blueX, blueY, whiteX, whiteY;
 };
 
@@ -265,15 +357,15 @@ int main(int argc, char** argv) {
     /* The pinned primaries: exactly the values IccProfileTest pins for the
      * three constants (sRGB, Display P3, Adobe RGB 98; D65 white). */
     const Space spaces[] = {
-        {"srgb.icc", 0.640, 0.330, 0.300, 0.600, 0.150, 0.060, 0.3127, 0.3290},
-        {"display-p3.icc", 0.680, 0.320, 0.265, 0.690, 0.150, 0.060, 0.3127, 0.3290},
-        {"adobe-rgb.icc", 0.640, 0.330, 0.210, 0.710, 0.150, 0.060, 0.3127, 0.3290},
+        {"srgb.icc", true, 0.640, 0.330, 0.300, 0.600, 0.150, 0.060, 0.3127, 0.3290},
+        {"display-p3.icc", true, 0.680, 0.320, 0.265, 0.690, 0.150, 0.060, 0.3127, 0.3290},
+        {"adobe-rgb.icc", false, 0.640, 0.330, 0.210, 0.710, 0.150, 0.060, 0.3127, 0.3290},
     };
     for (const Space& space : spaces) {
         const std::vector<uint8_t> bytes = read_file((dir + "/" + space.file).c_str());
         CHECK(!bytes.empty());
         if (bytes.empty()) continue;
-        checkProfile(space.file, bytes, space.redX, space.redY, space.greenX, space.greenY,
+        checkProfile(space.file, bytes, space.piecewise, space.redX, space.redY, space.greenX, space.greenY,
                      space.blueX, space.blueY, space.whiteX, space.whiteY);
     }
     if (failures != 0) std::fprintf(stderr, "icc_lcms: %d failure(s)\n", failures);
