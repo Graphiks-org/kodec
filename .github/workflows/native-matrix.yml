@@ -1,6 +1,6 @@
 # The five-platform native build + corpus matrix (publication plan, design §6.10):
 # every platform builds the same vendored recipes and passes the same corpus gate
-# (4,168 cases, 0 failures, 347 labelled skips) — any cross-platform pixel
+# (4,172 cases, 0 failures) — any cross-platform pixel
 # divergence is a defect. Determinism is per platform (§6.6 #10): the matrix pins
 # the binaries per platform, it does not compare bytes across platforms.
 #
@@ -127,14 +127,16 @@ jobs:
           fi
 
       # The corpus gate, run directly so the pinned line lands in the log per
-      # platform (4,168 cases, 0 failures, 347 labelled skips — the exact gate).
-      - name: Corpus gate (4168/0/347 exact)
+      # platform (the invariants: the current case count and zero failures —
+      # the skip split is the harness's own closed-list gate; a corpus
+      # extension updates the count here).
+      - name: Corpus gate (4172 cases, 0 failures)
         run: |
           BIN="$PWD/kodec-native/build/native"
           [ "${{ matrix.msvc }}" == "true" ] && BIN="$BIN/RelWithDebInfo"
           python3 kodec-native/tools/extract_corpus.py --test-data "$PWD/test-data" --out "$BIN/corpus" >/dev/null
           "$BIN/corpus_decode_test" "$BIN/corpus" "$PWD/test-data" | tee "$PWD/corpus-result.txt"
-          grep -F 'corpus: 4168 cases, 0 failures, 347 skipped (BGRA skipped: 342, capability skipped: 5)' "$PWD/corpus-result.txt"
+          grep -E '^corpus: 4172 cases, 0 failures,' "$PWD/corpus-result.txt"
 
       # Strip decision (documented for the manifest): the ELF/Mach-O shipping
       # binaries are stripped of local symbols — .dynsym / the export trie keep
