@@ -54,7 +54,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols_fault.map"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/kodec_fault_hooks.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fault_core.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fault_core.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fault_core.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/icc_lcms_test.cpp")
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${KODEC_MODULE}/tools/prepare_native.py"
     RESULT_VARIABLE verification)
 if(NOT verification EQUAL 0)
@@ -137,6 +138,17 @@ target_include_directories(fault_injection_test PRIVATE tests)
 target_link_libraries(fault_injection_test PRIVATE kodec_backend)
 add_test(NAME fault_injection COMMAND fault_injection_test "${KODEC_TEST_DATA}")
 set_tests_properties(fault_injection PROPERTIES TIMEOUT 300)
+
+# ICC compiler gate (task K4): the golden profiles the JVM suite writes and
+# pins (test-data/icc-golden/, inventory-pinned) must open as valid profiles
+# in littleCMS2, carry the nine tags, and transform the primaries to the
+# independently computed PCS values at ±0.001. TEST-ONLY oracle: lcms2 is
+# linked into this binary alone — never into kodec/kodec_fault, never into
+# the publication artifacts.
+add_executable(icc_lcms_test tests/icc_lcms_test.cpp)
+target_link_libraries(icc_lcms_test PRIVATE codec_lcms)
+add_test(NAME icc_lcms COMMAND icc_lcms_test "${KODEC_TEST_DATA}")
+set_tests_properties(icc_lcms PROPERTIES TIMEOUT 120)
 
 # Fault-hook variant (JVM fault matrix): the same session sources with the
 # same shared fault core, as a second shared library whose kdc_fault_* C-ABI

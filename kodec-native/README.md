@@ -215,3 +215,17 @@ into the same process would leave `kdc_*` symbol resolution ambiguous for
 `SymbolLookup.loaderLookup()`. The JVM side keeps the two apart by running
 the fault matrix in a dedicated Gradle test JVM
 (`:kodec:jvmFaultTest`, `KODEC_NATIVE_LIB` pointed at the variant).
+
+## The lcms2 oracle (test-only)
+
+littleCMS2 (lcms2, release 2.16) is a fifth pinned dependency in
+`dependencies.lock.json`, fetched and verified by the same
+`prepare_native.py` mechanism — but it is a TEST-ONLY oracle for the owned
+ICC profile compiler: the `icc_lcms` ctest (`tests/icc_lcms_test.cpp`)
+reads the JVM suite's golden profiles (`../test-data/icc-golden/`) through
+lcms2 and checks them against independently computed primaries. The
+`codec_lcms` static library is linked into that test binary alone — never
+into `kodec` or `kodec_fault` — so it stays out of the export allowlists,
+the publication artifacts and the runtime POM attribution. The third
+reader, `scripts/icc_pillow_check.py`, is a manual developer script (Pillow
+and its bundled lcms2), not a CI requirement.

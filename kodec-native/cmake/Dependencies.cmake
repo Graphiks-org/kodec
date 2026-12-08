@@ -146,6 +146,20 @@ if(CODEC_X64)
     endif()
 endif()
 target_link_libraries(codec_webp PUBLIC codec_webp_sse41)
+# littleCMS2 (lcms2): a TEST-ONLY oracle for the owned ICC compiler (the
+# icc_lcms_test gate). Never linked into kodec or kodec_fault, never part of
+# the export allowlist, the publication gates or the runtime POM attribution
+# — this static library has exactly one consumer, the test binary below.
+# Sources hand-listed in SourceManifest.cmake (no globbing), pinned in
+# dependencies.lock.json like every other vendored dependency. lcms2's own
+# CMake/config headers are unused: the plain sources compile against its
+# include/ as-is on every supported toolchain.
+codec_library(codec_lcms lcms2 ${LCMS_SOURCES})
+target_include_directories(codec_lcms PUBLIC "${CODEC_DEPS}/lcms2/include")
+if(NOT APPLE AND NOT WIN32)
+    # lcms2 pulls the C math runtime on Linux (the parametric curves use pow).
+    target_link_libraries(codec_lcms PUBLIC m)
+endif()
 # Match the actually observed original codec release commands. These flags are
 # module-local; production never loads an oracle manifest or links Skia.
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")

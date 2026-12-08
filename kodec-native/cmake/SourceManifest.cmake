@@ -84,3 +84,14 @@ set(ZLIB_CHUNK_SOURCES contrib/optimizations/inffast_chunk.c contrib/optimizatio
 set(ZLIB_ADLER_SOURCES adler32_simd.c)
 set(ZLIB_CRC_ARM_SOURCES crc32_simd.c)
 set(ZLIB_CRC_X86_SOURCES crc32_simd.c crc_folding.c)
+
+# littleCMS2 (lcms2): TEST-ONLY oracle for the ICC compiler gate. Not a Skia
+# recipe — hand-listed from the pinned upstream release (dependencies.lock.json),
+# the src/ translation units verbatim. No globbing, same discipline as above.
+set(LCMS_SOURCES
+    src/cmsalpha.c src/cmscam02.c src/cmscgats.c src/cmscnvrt.c src/cmserr.c
+    src/cmsgamma.c src/cmsgmt.c src/cmshalf.c src/cmsintrp.c src/cmsio0.c
+    src/cmsio1.c src/cmslut.c src/cmsmd5.c src/cmsmtrx.c src/cmsnamed.c
+    src/cmsopt.c src/cmspack.c src/cmspcs.c src/cmsplugin.c src/cmsps2.c
+    src/cmssamp.c src/cmssm.c src/cmstypes.c src/cmsvirt.c src/cmswtpnt.c
+    src/cmsxform.c)
