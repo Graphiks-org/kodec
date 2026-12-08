@@ -259,7 +259,7 @@ goldens are therefore platform-scoped.
 
 | Format | Decode | Encode | Engine | Notes |
 |---|---|---|---|---|
-| PNG | ✅ | ✅ | native (libpng) | animated PNG (acTL/fcTL/fdAT) decodes through the frame surface: the header facts at the first IDAT (withheld — NEED_INPUT — until the first fcTL or end of stream when the frame-0 declaration is still pending, which the spec's second layout makes legal), the fcTL frame table, an animation's frame settling at end of stream, every frame's raw rect pixels (the compositor is the consumer's job); an interlaced animation refuses `UNSUPPORTED_FEATURE` |
+| PNG | ✅ | ✅ | native (libpng) | animated PNG (acTL/fcTL/fdAT) decodes through the frame surface: the header facts at the first IDAT (withheld entirely — NEED_INPUT — while the frame-0 declaration is still pending, which the spec's second layout makes legal; the determination — the frame table, or CORRUPT for a lying count — lands at end of stream), the fcTL frame table, an animation's frame settling at end of stream, every frame's raw rect pixels (the compositor is the consumer's job); an interlaced animation refuses `UNSUPPORTED_FEATURE` |
 | JPEG | ✅ | ✅ | native (libjpeg) | n/8 native scaling |
 | WebP | ✅ | ✅ | native (libwebp) | animated frames on one canvas |
 | GIF | ✅ | — | pure Kotlin | whole-file-at-open (D6: the frame table and the NETSCAPE loop are only known at the trailer); every frame composites onto one canvas, readable in any order |

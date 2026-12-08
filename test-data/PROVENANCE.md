@@ -183,10 +183,15 @@ above:
   and the verdict throws through it). `png.anim.hugeframes` (num_frames
   above the spec's unsigned-int range) refuses at the acTL scan, before
   any READY — a different class (the range refusal), so both rows are
-  carried beside each other. The malformed shapes whose verdicts surface
-  mid-container (the sequence gap, the acTL lies provable from the chunks
-  themselves) are corpus rows too; the remaining engine-fixture pins are
-  the interlaced and truncated shapes.
+  carried beside each other. The corpus carries six `png.anim.*` rows in
+  total: the three valid animations (`two`, `three`, `plays7`), the
+  truncated container, the no-fcTL shape, and the huge count — each with
+  its truthful open/decode cells. The malformed shapes whose verdicts
+  surface mid-container or only at end of stream (the datastream sequence
+  gap, the acTL lying about `num_frames` in either direction) are
+  native-session pins (kodec_api_test / ApngPublicTest), not corpus rows;
+  the remaining engine-fixture pins are the static twin and the
+  interlaced shape.
 - More fix-round fixtures (same generator, same pin discipline):
   `png.anim.palette.png` and `png.anim.trns.png` (a valid animation over an
   8-bpp palette base, the latter with per-entry tRNS alphas — the fdAT

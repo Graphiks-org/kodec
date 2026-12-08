@@ -82,8 +82,9 @@ mapped repetition). An animation whose frame-0 declaration is still
 pending — no fcTL at the IDAT header, which the spec's second layout (the
 default image not part of the animation) makes legal — is legally
 indeterminate: the info does not report (the session stays suspended,
-NEED_INPUT) until the first fcTL arrives or end of stream, so a READY can
-never be retracted by the remaining stream. The frame TABLE itself is
+NEED_INPUT) entirely while undetermined — the determination (the frame
+table, or CORRUPT for a lying count) lands at end of stream, so a READY
+can never be retracted by the remaining stream. The frame TABLE itself is
 end-of-stream gated (kodec.h). WebP keeps the whole-input path (GIF, a
 later plan's format, would do the same) and reports the info only at EOF.
 A definitive pre-EOF header verdict (a corrupt header, a malformed
