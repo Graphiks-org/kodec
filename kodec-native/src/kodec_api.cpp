@@ -194,7 +194,13 @@ struct kdc_decoder {
     // moves into the engine seat at the end-of-stream open (png releases)
     // and stays valid until the decoder is freed; the streaming regime
     // drives it through that handover.
-    kodec::PngStream* png_live = nullptr;
+    // The session's PNG stream, from sniff to free. Non-owning: the object
+    // moves into the engine seat at the end-of-stream open (png releases)
+    // and stays valid until the decoder is freed; the streaming regime
+    // drives it through that handover, and a failed open nulls it (the
+    // stream dies with its failed open — never a dangling seat). Mutable
+    // like the engine seat itself: the lazy open runs on a const decoder.
+    mutable kodec::PngStream* png_live = nullptr;
     bool eof = false;
     mutable bool opened = false;
     mutable kdc_status open_status = KDC_NEED_INPUT;
@@ -261,6 +267,7 @@ kdc_status ensure_open(const kdc_decoder* decoder) {
             decoder->open_status = KDC_INFO_READY;
         } else {
             decoder->png.reset();
+            decoder->png_live = nullptr;  // the stream died with its failed open: no dangling seat
             decoder->open_status = map_open(verdict);
         }
         decoder->opened = true;
@@ -381,6 +388,16 @@ kdc_status read_streaming(kdc_decoder* decoder, uint8_t* dst, size_t size, size_
             verdict = map_decode(drive);
         }
     } else if (decoder->png_live != nullptr) {
+        if (!decoder->png_live->frame0_is_default_image()) {
+            /* The live decode is the default image, and this animation's
+             * frames live entirely in fdAT chunks (the spec's "default
+             * image not part of the animation" layout): the canvas rows
+             * are NOT the configured frame's pixels — the streaming
+             * regime has nothing truthful to deliver. The read stays
+             * suspended (nothing written) until end of stream, where the
+             * whole-frame path decodes the frame for real. */
+            return KDC_NEED_INPUT;
+        }
         kodec::PngStream* png = decoder->png_live;
         if (!png->staging_ready()) png->arm_canvas();  // deferred canvas (limits first)
         png->progress();  // feeds; cheap once the tail is in
@@ -575,13 +592,15 @@ kdc_status kdc_decoder_frame(const kdc_decoder* decoder, int32_t index, kdc_fram
         const auto& engine = *decoder->engine;
         if (index < 0 || index >= engine.frame_count()) return KDC_INVALID_ARGUMENT;
         kodec::FrameMeta meta{};
-        // The frame table: engines with a real table describe every
-        // declared frame (WebP, animated PNG); a static image (or an
-        // engine without a table) gets a single synthesized frame over the
-        // encoded size. A count the table cannot describe is a TRUNCATED
-        // animation — the container ended before the frame's fcTL arrived;
-        // never a synthesized frame for a declared one.
-        if (engine.frame_count() > 1 && engine.frame_info(index, &meta)) {
+        // The frame table: an engine that describes the frame maps it
+        // (animated WebP, animated PNG — a single-fdAT-frame animation
+        // included, whose table is real even though the count is 1); a
+        // static image (or an engine without a table) gets a single
+        // synthesized frame over the encoded size. A count the table
+        // cannot describe is a TRUNCATED animation — the container ended
+        // before the frame's fcTL arrived; never a synthesized frame for
+        // a declared one.
+        if (engine.frame_info(index, &meta)) {
             // disposal 1/2/3 -> NONE/BACKGROUND/PREVIOUS ; blend 0/1 -> OVER/SOURCE.
             *out = kdc_frame{meta.x, meta.y, meta.w, meta.h, meta.duration_ms,
                              static_cast<int32_t>(meta.disposal) - 1,
@@ -811,9 +830,17 @@ kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, siz
         }
         const kdc_status status = ensure_open(decoder);
         if (!decoder->engine) return status;
-        if (decoder->streaming && decoder->png_live != nullptr) {
-            /* The PNG stream became the engine above (armed and settled):
-             * the regime serves the remaining canvas rows. */
+        /* The streaming regime continues through end of stream ONLY for
+         * the frame whose pixels the live decode actually produces: the
+         * default image, when the animation declared it as frame 0 (a
+         * static image included). Any other configured frame — frame ≥ 1
+         * of an animation, or frame 0 of an animation whose frames live
+         * entirely in fdAT chunks — decodes through the whole-frame path
+         * below (I-1: the regime never re-serves the base image for
+         * another frame, and never reports a frame complete that the
+         * regime cannot decode). */
+        if (decoder->streaming && decoder->png_live != nullptr &&
+            decoder->output.frame == 0 && decoder->png_live->frame0_is_default_image()) {
             if (!decoder->configured) return KDC_INVALID_ARGUMENT;
             return read_streaming(decoder, dst, size, stride, max_rows, rows);
         }
@@ -858,13 +885,20 @@ kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, siz
         const size_t tight = static_cast<size_t>(out_w) * 4u;
         std::vector<uint8_t> temp(tight * static_cast<size_t>(out_h), 0);
         const bool scaled = decoder->scale_den != 1;
+        // Frame 0 is the default image (its pixels ARE the base decode)
+        // unless the animation's frames live entirely in fdAT chunks —
+        // then even frame 0 decodes through the frame path (the frame-0
+        // dispatch must never serve the default image as a frame that is
+        // not it). JPEG/WebP/static PNG: always true.
+        const bool frame0_default = decoder->png_live == nullptr ||
+                                    decoder->png_live->frame0_is_default_image();
         const kodec::Status engine_status =
             webp && decoder->output.premultiplied == 1
                 ? scaled ? decoder->engine->decode_scaled_premul(temp.data(), temp.size(), tight,
                                                                   decoder->scale_num, decoder->scale_den,
                                                                   out_w, out_h)
                          : decoder->engine->decode_premul(temp.data(), temp.size(), tight)
-                : decoder->output.frame == 0
+                : (decoder->output.frame == 0 && frame0_default)
                     ? scaled ? decoder->engine->decode_scaled_rgba(temp.data(), temp.size(), tight,
                                                                    decoder->scale_num, decoder->scale_den,
                                                                    out_w, out_h)

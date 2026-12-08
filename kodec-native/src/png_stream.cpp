@@ -373,6 +373,7 @@ Status PngStream::decode_rgba(uint8_t* dst, size_t size, size_t stride) {
      * the whole canvas: zeros and opaque alpha beyond the decoded
      * pixels, partial Adam7 pixels in every touched row — the facade
      * copies all height rows for a PNG regardless of the verdict. */
+    last_decode_rows_ = 0;
     const int width = metadata_.width, height = metadata_.height;
     const size_t row = size_t(width) * 4;
     if (!dst || stride < row || size < row || size_t(height - 1) > (size - row) / stride)
@@ -392,18 +393,20 @@ Status PngStream::decode_rgba(uint8_t* dst, size_t size, size_t stride) {
 
 /* One frame's RAW rect pixels at the rect position of the canvas-size dst
  * (the compositor is the consumer's job — Phase B). Frame 0 IS the base
- * image: the ordinary canvas decode above. Every later frame inflates its
- * own fdAT datastream (the shared apng_decode_frame — read_pixels' policy
- * over a synthetic single-image PNG, so every pixel format converts
- * exactly like the base image's) and its rows land in the rect; the rest
- * of dst stays untouched (the facade's zero fill). */
+ * image when the animation declared it (an fcTL before IDAT): the
+ * ordinary canvas decode above. Otherwise every frame — frame 0 included
+ * — inflates its own fdAT datastream (the shared apng_decode_frame,
+ * carrying the base image's PLTE/tRNS, through a synthetic single-image
+ * PNG, so every pixel format converts exactly like the base image's) and
+ * its rows land in the rect; the rest of dst stays untouched (the
+ * facade's zero fill). */
 Status PngStream::decode_frame_rgba(uint8_t* dst, size_t size, size_t stride, int index) {
+    last_decode_rows_ = 0;  // every outcome below reports a fresh row count (never a stale one)
     if (!anim_.active || index < 0 || index >= frame_count())
         return index == 0 ? decode_rgba(dst, size, stride) : Status::InvalidParameters;
     if (index >= int(anim_.frames.size())) return Status::IncompleteInput;  // declared, never delivered (truncated container)
-    if (index == 0) return decode_rgba(dst, size, stride);
+    if (index == 0 && anim_.default_image_is_frame0) return decode_rgba(dst, size, stride);
     const FrameMeta& meta = anim_.frames[index];
-    last_decode_rows_ = 0;
     const int width = metadata_.width, height = metadata_.height;
     const size_t row = size_t(width) * 4;
     if (!dst || stride < row || size < row || size_t(height - 1) > (size - row) / stride)
@@ -414,7 +417,8 @@ Status PngStream::decode_frame_rgba(uint8_t* dst, size_t size, size_t stride, in
     const Status status = apng_decode_frame(anim_.data.data() + span.data_begin,
                                             span.data_end - span.data_begin,
                                             meta.w, meta.h, dims_depth_, dims_color_type_,
-                                            metadata_.opaque != 0, tight, &decoded);
+                                            metadata_.opaque != 0, &anim_.plte, &anim_.trns,
+                                            tight, &decoded);
     if (status == Status::OutOfMemory) return status;  // transient: the caller retries
     const size_t cell = size_t(meta.w) * 4;
     for (int r = 0; r < meta.h; ++r)

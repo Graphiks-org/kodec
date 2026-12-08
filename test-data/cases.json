@@ -517,8 +517,8 @@
       "unsupportedRequest": null
     },
     {
-      "file": "images/png.anim.nofctl.png",
-      "id": "png.anim.nofctl",
+      "file": "images/png.anim.hugeframes.png",
+      "id": "png.anim.hugeframes",
       "rawContainer": {
         "animated": true,
         "icc": null,
@@ -526,7 +526,7 @@
         "srgb": false
       },
       "rowPadding": 3,
-      "sha256": "6d2bc06d1f0c69418e18fb05adbb7f078e8a98156c7753205b16a9f85a26e45e",
+      "sha256": "b076c2b54e49da155eeac78e49ab6c72f642e5c333eb7bc1c88ec09ac9e59522",
       "source": "independent-constructed-container-kodec-verdict-pin",
       "unsupportedRequest": null
     }

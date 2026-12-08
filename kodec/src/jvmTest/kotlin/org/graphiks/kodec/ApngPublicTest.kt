@@ -6,6 +6,7 @@ import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertContentEquals
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import org.graphiks.kodec.internal.jvm.KodecLibrary
 
@@ -24,7 +25,9 @@ import org.graphiks.kodec.internal.jvm.KodecLibrary
  * SAME image without the animation chunks keeps every static verdict, and
  * the animation's frame 0 is byte-identical to it (which is also the
  * original-oracle `png.animated` golden — the oracle's whole-animation view
- * is kodec's base frame).
+ * is kodec's base frame). Repetition: num_plays is the TOTAL play count,
+ * and the public value is EXTRA loop iterations (0 → REPEAT_FOREVER,
+ * N → N−1) — the WebP sibling's semantics.
  */
 class ApngPublicTest {
 
@@ -48,7 +51,7 @@ class ApngPublicTest {
         ImageDecoder.open(bufferOf(fixture("png.anim.three.png"))).use { session ->
             assertEquals(3, session.info.frameCount)
             assertEquals(3, session.frames.size)
-            assertEquals(2, session.repetitionCount, "num_plays 2 → 2")
+            assertEquals(1, session.repetitionCount, "num_plays 2 → one EXTRA loop (total plays − 1)")
             val expected = listOf(
                 100.milliseconds to IntRect(0, 0, 12, 12) to (Disposal.NONE to Blend.SOURCE),
                 10.milliseconds to IntRect(0, 0, 12, 6) to (Disposal.TO_BACKGROUND to Blend.OVER),
@@ -71,11 +74,15 @@ class ApngPublicTest {
     @Test
     fun repetitionMapsNumPlays() {
         assumeLibrary()
-        assertEquals(-1, ImageDecoder.open(bufferOf(fixture("png.anim.two.png"))).use { it.repetitionCount },
+        // num_plays is the TOTAL play count (the APNG spec); the public
+        // repetition is EXTRA loop iterations, the WebP sibling's
+        // semantics (the controller ruling): 0 → REPEAT_FOREVER, N → N−1.
+        assertEquals(REPEAT_FOREVER, ImageDecoder.open(bufferOf(fixture("png.anim.two.png"))).use { it.repetitionCount },
             "num_plays 0 → REPEAT_FOREVER")
-        assertEquals(2, ImageDecoder.open(bufferOf(fixture("png.anim.three.png"))).use { it.repetitionCount })
-        assertEquals(7, ImageDecoder.open(bufferOf(fixture("png.anim.plays7.png"))).use { it.repetitionCount },
-            "num_plays 7 → 7")
+        assertEquals(1, ImageDecoder.open(bufferOf(fixture("png.anim.three.png"))).use { it.repetitionCount },
+            "num_plays 2 → one extra loop")
+        assertEquals(6, ImageDecoder.open(bufferOf(fixture("png.anim.plays7.png"))).use { it.repetitionCount },
+            "num_plays 7 → six extra loops")
     }
 
     @Test
@@ -167,11 +174,13 @@ class ApngPublicTest {
     @Test
     fun malformedShapesRefuseWithCorrupt() {
         assumeLibrary()
+        // These refuse AT THE HEADERS (before any READY): a count above the
+        // spec's unsigned-int range, a sequence gap, an acTL lying in a
+        // direction provable from the chunks themselves.
         for (name in listOf(
-            "png.anim.nofctl.png",      // an acTL, no fcTL anywhere
+            "png.anim.hugeframes.png",  // num_frames 2^32-1: outside the spec's range
             "png.anim.seqgap.png",      // the fdAT sequence gap
             "png.anim.lying.more.png",  // num_frames 2, three fcTLs
-            "png.anim.lying.fewer.png", // num_frames 3, two fcTLs, complete file
         )) {
             try {
                 ImageDecoder.probe(bufferOf(fixture(name)))
@@ -179,6 +188,34 @@ class ApngPublicTest {
             } catch (expected: ImageDecodingException) {
                 assertEquals(DecodeError.CORRUPT, expected.reason, "$name must refuse as corrupt")
             }
+        }
+    }
+
+    @Test
+    fun declaredAnimationWithoutFramesSurfacesAtEndOfStream() {
+        assumeLibrary()
+        // png.anim.nofctl.png: an acTL (num_frames 1) with no fcTL anywhere.
+        // The spec's second layout makes "no fcTL yet" legal at the headers
+        // (the default image need not be a frame), so the headers open and
+        // frame 0 — the default image, complete mid-stream — decodes: the
+        // spec's own error discipline ("revert to displaying the default
+        // image"). The lie (the declared frame never arrived) is provable
+        // only at end of stream; the session-level CORRUPT verdict is
+        // pinned by the native suite (apng_malformed_shapes_refuse), and
+        // the public read that drives past the frame surfaces it too.
+        val options = DecodeOptions(incomplete = IncompletePolicy.ACCEPT_PARTIAL)
+        ImageDecoder.open(bufferOf(fixture("png.anim.nofctl.png")), options).use { session ->
+            assertEquals(1, session.info.frameCount, "the declared count (a header fact)")
+            val buffer = ImageBuffer(session.outputSize(0))
+            var settled: ReadResult? = null
+            while (settled == null) {
+                when (val result = session.read(buffer, 0)) {
+                    is ReadResult.Rows -> {}
+                    else -> settled = result
+                }
+            }
+            assertTrue(settled is ReadResult.Complete || settled is ReadResult.Incomplete,
+                "frame 0 (the default image) still displays")
         }
     }
 

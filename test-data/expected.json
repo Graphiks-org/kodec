@@ -920,7 +920,7 @@
       "decodeResult": null,
       "format": null,
       "frameCount": null,
-      "id": "png.anim.nofctl",
+      "id": "png.anim.hugeframes",
       "info": null,
       "openResult": "InvalidInput",
       "origin": null,

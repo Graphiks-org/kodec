@@ -173,3 +173,26 @@ above:
   refusal it recorded is the behaviour this round replaces; its pixel
   expectations (captured with the original import) are unchanged and now
   arbitrated as frame 0.
+- Fix round (still 2026-12-08): the corpus row `png.anim.nofctl` was
+  replaced 1-for-1 by `png.anim.hugeframes` (same disposition class, all
+  counts identical). The fix round accepts the spec's second layout (the
+  default image not part of the animation — every fcTL after IDAT), so an
+  acTL with no fcTL is only provably malformed at end of stream; the
+  headers-only public probe answers Success for `png.anim.nofctl`'s
+  headers, and the row's open cell no longer described the public route.
+  `png.anim.hugeframes` (num_frames above the spec's unsigned-int range)
+  refuses at the acTL scan, before any READY — the same harness-clean,
+  public-clean disposition. The `png.anim.nofctl` fixture stays, pinned by
+  the engine/session tests; the malformed shapes whose verdicts only
+  surface at end of stream stay engine-fixture pins (not corpus rows) by
+  the same discipline.
+- More fix-round fixtures (same generator, same pin discipline):
+  `png.anim.palette.png` and `png.anim.trns.png` (a valid animation over an
+  8-bpp palette base, the latter with per-entry tRNS alphas — the fdAT
+  frames inherit PLTE/tRNS per the spec), `png.anim.stillonly.png`
+  (num_frames 1 with the default image as the sole frame, its fcTL carrying
+  dispose_op PREVIOUS — the spec's first-fcTL normalization pin),
+  `png.anim.staticnotframe.png` (the default image NOT part of the
+  animation — the spec's second layout — whose sole frame is an fdAT
+  frame), and `png.anim.hugeframes.png` (num_frames above the spec's
+  unsigned-int range, refused as malformed).

@@ -46,6 +46,25 @@ Writes under test-data/images/ (the committed bytes are the pin):
                               base image: outside the managed decode scope
                               (the decoder refuses it up front, never
                               decodes it).
+  png.anim.palette.png        a valid animation over an 8-bpp PALETTE base
+                              image (PLTE before IDAT): the frames'
+                              datastreams inherit the palette, so every
+                              frame decodes through palette_to_rgb.
+  png.anim.trns.png           the same palette animation with a tRNS chunk
+                              (per-entry alpha 0/128/255/255): pins the
+                              alpha the fdAT frames must carry.
+  png.anim.stillonly.png      num_frames 1 with the default image as the
+                              sole frame (fcTL 0 before IDAT, no fdAT): a
+                              valid single-frame APNG. The fcTL carries
+                              dispose_op PREVIOUS — the spec normalizes
+                              the first fcTL's PREVIOUS to BACKGROUND,
+                              which the decoder pins.
+  png.anim.staticnotframe.png the default image NOT part of the animation
+                              (the spec's second layout): acTL, IDAT,
+                              then fcTL 0 + one fdAT for the sole frame.
+  png.anim.hugeframes.png     num_frames = 2^32-1: above the spec's
+                              unsigned-int range (0..2^31-1) and beyond
+                              the ABI's int32 — refused as malformed.
 
 Rerun writes byte-identical files (the zlib output is pinned by the
 committed bytes, exactly like every other generated fixture here).
@@ -61,8 +80,10 @@ DEST = Path(__file__).resolve().parents[1] / "test-data" / "images"
 SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 # Per-frame tint added to the deterministic noise, so every frame's pixels
-# differ from the base image and from each other.
-TINTS = {1: (60, 20, 200), 2: (200, 40, 30)}
+# differ from the base image and from each other. Index 0 is only used by
+# the default-not-frame layout (its fdAT frame must be distinguishable
+# from the default image).
+TINTS = {0: (90, 150, 30), 1: (60, 20, 200), 2: (200, 40, 30)}
 
 
 def o32(v: int) -> bytes:
@@ -106,8 +127,38 @@ def rect_rows(x: int, y: int, w: int, h: int, tint: tuple[int, int, int]) -> byt
     return bytes(rows)
 
 
-def ihdr(w: int, h: int, interlace: int = 0) -> bytes:
-    return o32(w) + o32(h) + bytes([8, 6, 0, 0, interlace])
+def ihdr(w: int, h: int, interlace: int = 0, color: int = 6, depth: int = 8) -> bytes:
+    return o32(w) + o32(h) + bytes([depth, color, 0, 0, interlace])
+
+
+# The 4-entry palette of the palette fixtures: distinct, recognizable RGBs.
+PALETTE = [(250, 0, 0), (0, 250, 0), (0, 0, 250), (250, 250, 0)]
+# Per-entry alpha of the tRNS fixture: index 0 is fully transparent, index 1
+# half — the alpha pin.
+TRNS_ALPHA = bytes([0, 128, 255, 255])
+
+
+def palette_index(x: int, y: int) -> int:
+    """The deterministic index rule of the palette fixtures."""
+    return (x + y) % len(PALETTE)
+
+
+def palette_rows(x0: int, y0: int, w: int, h: int) -> bytes:
+    """Filtered 8-bpp index rows for the rect at (x0, y0) size w×h (the
+    indices are computed in absolute canvas coordinates)."""
+    rows = bytearray()
+    for row in range(h):
+        rows.append(0)
+        for col in range(w):
+            rows.append(palette_index(x0 + col, y0 + row))
+    return bytes(rows)
+
+
+def plte() -> bytes:
+    out = bytearray()
+    for r, g, b in PALETTE:
+        out += bytes([r, g, b])
+    return bytes(out)
 
 
 def fctl(seq: int, x: int, y: int, w: int, h: int,
@@ -124,7 +175,8 @@ PLAYS7 = [(0, 0, 12, 12, 30, 100, 0, 0), (2, 3, 6, 6, 5, 100, 1, 1)]
 
 
 def build(canvas, frames=None, num_plays=0, interlace=0, declare_frames=None,
-          declare_actl=False, frame1_seq=None, cut_frame1_data_at=None) -> bytes:
+          declare_actl=False, frame1_seq=None, cut_frame1_data_at=None,
+          palette=False, trns=False, default_not_frame=False) -> bytes:
     """Assemble one file.
 
     frames: the frame spec list, or None for a plain PNG (or, with
@@ -133,28 +185,45 @@ def build(canvas, frames=None, num_plays=0, interlace=0, declare_frames=None,
     frame1_seq: rewrite frame 1's fdAT sequence number (the gap shape).
     cut_frame1_data_at: keep only the first N bytes of frame 1's compressed
       datastream and end the file there (the truncated-mid-fdAT shape).
+    palette/trns: an 8-bpp palette base (PLTE, optionally tRNS) whose
+      frames carry index rows.
+    default_not_frame: the default image is NOT part of the animation (the
+      spec's second layout): the IDAT comes before every fcTL, and the
+      sole frame is an fdAT frame (num_frames forced to 1).
     """
     w, h = canvas
+    color = 3 if palette else 6
     out = bytearray(SIGNATURE)
-    out += chunk(b"IHDR", ihdr(w, h, interlace))
+    out += chunk(b"IHDR", ihdr(w, h, interlace, color=color))
+    if palette:
+        out += chunk(b"PLTE", plte())
+        if trns:
+            out += chunk(b"tRNS", TRNS_ALPHA)
     if frames is not None or declare_actl:
         declared = len(frames) if frames is not None else 1
         if declare_frames is not None:
             declared = declare_frames
         out += chunk(b"acTL", o32(declared) + o32(num_plays))
-    base = bytearray()
-    for row in noise_rows(w, h, (0, 0, 0)):
-        base.extend(row)
-    if frames:
+    if palette:
+        base = bytearray(palette_rows(0, 0, w, h))
+    else:
+        base = bytearray()
+        for row in noise_rows(w, h, (0, 0, 0)):
+            base.extend(row)
+    seq = 0
+    if frames and not default_not_frame:
         f0 = frames[0]
         out += chunk(b"fcTL", fctl(0, f0[0], f0[1], f0[2], f0[3], f0[4], f0[5], f0[6], f0[7]))
+        seq = 1
     out += chunk(b"IDAT", zlib.compress(bytes(base), 9))
-    seq = 1
     for index, spec in enumerate(frames or []):
-        if index == 0:
+        if index == 0 and not default_not_frame:
             continue  # frame 0's fcTL and IDAT are written above
         x, y, fw, fh, dnum, dden, dispose, blend = spec
-        data = zlib.compress(rect_rows(x, y, fw, fh, TINTS.get(index, (0, 0, 0))), 9)
+        if palette:
+            data = zlib.compress(palette_rows(x, y, fw, fh), 9)
+        else:
+            data = zlib.compress(rect_rows(x, y, fw, fh, TINTS.get(index, (0, 0, 0))), 9)
         if cut_frame1_data_at is not None and index == 1:
             data = data[:cut_frame1_data_at]
         out += chunk(b"fcTL", fctl(seq, x, y, fw, fh, dnum, dden, dispose, blend))
@@ -183,6 +252,24 @@ def main() -> None:
         # The base image Adam7-interlaced: a valid animation outside the
         # managed pixel-format scope (the decoder refuses it up front).
         "png.anim.interlaced.png": build((12, 12), TWO, num_plays=0, interlace=1),
+        # The palette and tRNS fixtures: a valid animation over an 8-bpp
+        # palette base (PLTE inherited by every frame; tRNS pins the alpha).
+        "png.anim.palette.png": build((12, 12), TWO, num_plays=1, palette=True),
+        "png.anim.trns.png": build((12, 12), TWO, num_plays=1, palette=True, trns=True),
+        # num_frames 1 with the default image as the sole frame (fcTL 0
+        # before IDAT, no fdAT): a valid single-frame APNG. The fcTL
+        # carries dispose_op PREVIOUS — the spec normalizes the first
+        # fcTL's PREVIOUS to BACKGROUND, which the decoder pins.
+        "png.anim.stillonly.png": build((12, 12), [(0, 0, 12, 12, 0, 0, 2, 0)], num_plays=1),
+        # The default image NOT part of the animation (the spec's second
+        # layout): IDAT first, then fcTL 0 + one fdAT for the sole frame.
+        "png.anim.staticnotframe.png": build(
+            (12, 12), [(0, 0, 12, 6, 10, 100, 0, 0)],
+            num_plays=1, default_not_frame=True),
+        # num_frames above the spec's unsigned-int range (0..2^31-1) and
+        # beyond the ABI's int32: refused as malformed.
+        "png.anim.hugeframes.png": build((12, 12), declare_actl=True,
+                                         declare_frames=0xFFFFFFFF),
     }
     # The truncated shape: find the cut of frame 1's compressed datastream
     # that inflates to exactly 3 of its 8 rows (a deterministic pin).

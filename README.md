@@ -280,8 +280,9 @@ own per-frame metadata beyond the duration (`disposal`/`blend`) stays
 `NONE`/`SOURCE` for now — the values are parsed engine-side and the axis
 is a small SPI addition queued after this plan. Animation repetition
 counts come from the NETSCAPE block for GIF (loop `N` → `N` additional
-plays, current-Skia parity) and from the acTL for PNG (`num_plays` 0 →
-infinite, N → N).
+plays, current-Skia parity) and from the acTL for PNG (`num_plays` is the
+TOTAL play count per the APNG spec, and the public value is EXTRA loop
+iterations: 0 → infinite, N → N−1 — the WebP sibling's semantics).
 
 ## 📐 The resampler (pure-Kotlin formats, public contract)
 

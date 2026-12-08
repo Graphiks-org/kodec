@@ -116,19 +116,24 @@ std::vector<uint8_t> raw_icc(const uint8_t* data, size_t size);
  * settles the animation's malformed-shape verdicts. The rules follow the
  * APNG specification:
  *   - the acTL must be complete, after IHDR and before IDAT, exactly 8
- *     payload bytes, at most once, and never declare zero frames;
+ *     payload bytes, at most once; num_frames is 0-invalid and the spec
+ *     caps its "unsigned int" at 2^31-1, so a count outside that range
+ *     (or beyond the ABI's int32) refuses the file as malformed;
  *   - fcTL/fdAT sequence numbers are consecutive from 0 (the fdAT gap is
- *     the malformed shape), a second fcTL before IDAT is a lie about the
- *     base frame, an fcTL carrying a frame beyond num_frames proves the
+     the malformed shape), a second fcTL before IDAT is a lie about the
+     base frame, an fcTL carrying a frame beyond num_frames proves the
  *     acTL lies (the violating chunk settles the verdict);
  *   - every frame must lie within the IHDR canvas with a positive size,
- *     dispose_op ≤ 2 and blend_op ≤ 1;
- *   - the first fcTL must precede IDAT (an acTL without a frame-0 fcTL is
- *     an animation without its base frame — settled when IDAT is reached,
- *     before any READY);
+ *     dispose_op ≤ 2 and blend_op ≤ 1; the default image's fcTL (the one
+ *     before IDAT) must cover the whole canvas at (0,0); the first fcTL's
+ *     dispose_op PREVIOUS is treated as BACKGROUND;
+ *   - the default image MAY or MAY NOT be part of the animation: an fcTL
+ *     before IDAT makes it frame 0 (its datastream is the IDAT); an
+ *     animation whose first fcTL comes after the IDAT chunks has all its
+ *     frames in fdAT chunks, and the default image belongs to no frame;
  *   - a COMPLETE container (IEND reached) carrying fewer frames than
- *     declared settles the remaining lie; a truncated container stays a
- *     truncation (the base frame still decodes).
+ *     declared settles the lie; a truncated container stays a truncation
+ *     (the frames it delivered still decode).
  * The verdicts are Status values the caller latches as its definitive
  * verdicts: InvalidInput (malformed, KDC_CORRUPT) and Unimplemented (a
  * valid animation over an interlaced base image — outside the managed
@@ -141,11 +146,17 @@ std::vector<uint8_t> raw_icc(const uint8_t* data, size_t size);
  * PREVIOUS and blend_op 0/1 → KDC_BLEND_SOURCE/OVER hold numerically.
  * duration_ms = delay_num·1000 / (delay_den ? delay_den : 100), plain
  * integer division (the GIF GCE delay mapping's exact-integer style),
- * clamped to INT32_MAX. num_plays 0 → repetition −1, N ≥ 1 → N (clamped
- * to INT32_MAX). Every frame is independent: required_frame −1.
+ * clamped to INT32_MAX. num_plays counts TOTAL plays per the spec; kodec's
+ * repetition is EXTRA loop iterations (the WebP sibling's semantics):
+ * num_plays 0 → −1, N ≥ 1 → N−1 (clamped to INT32_MAX). Every frame is
+ * independent: required_frame −1.
  *
  * The fdAT payloads (sequence numbers stripped) accumulate into one
- * buffer; each frame's datastream is the span [data_begin, data_end). */
+ * buffer; each frame's datastream is the span [data_begin, data_end).
+ * The base image's PLTE and tRNS payloads are captured verbatim: each
+ * frame "inherits every property specified by any critical or ancillary
+ * chunk before the first IDAT" (the APNG spec), and the synthetic
+ * single-image stream a frame decodes through carries them. */
 struct ApngFrame {
     size_t data_begin = 0, data_end = 0;  // the frame's zlib stream in ApngScan::data
 };
@@ -156,15 +167,22 @@ struct ApngScan {
     uint32_t num_plays = 0;
     uint32_t expected_seq = 0;    // the next fcTL/fdAT sequence number
     bool saw_idat = false;        // frame 0's fcTL must precede it
+    bool default_image_is_frame0 = true;  // an fcTL before IDAT makes the default image frame 0
     int canvas_width = 0, canvas_height = 0;  // the IHDR canvas (set at IHDR)
     std::vector<ApngFrame> frame_data;
     std::vector<FrameMeta> frames;
     std::vector<uint8_t> data;    // concatenated fdAT payloads, sequence numbers stripped
+    std::vector<uint8_t> plte;    // the base image's PLTE payload (captured verbatim)
+    std::vector<uint8_t> trns;    // the base image's tRNS payload (captured verbatim)
 
-    int repetition() const {  // num_plays 0 → −1, N ≥ 1 → N (int32 cap)
+    /* num_plays is the TOTAL play count; repetition is EXTRA loops (the
+     * WebP sibling's semantics — the controller ruling): 0 → −1, N ≥ 1 →
+     * N−1, clamped to the int32 the ABI carries. */
+    int repetition() const {
         if (num_plays == 0) return -1;
-        return num_plays > uint32_t(std::numeric_limits<int32_t>::max())
-                   ? std::numeric_limits<int32_t>::max() : int(num_plays);
+        const uint64_t extra = uint64_t(num_plays) - 1;
+        return extra > uint64_t(std::numeric_limits<int32_t>::max())
+                   ? std::numeric_limits<int32_t>::max() : int(extra);
     }
 
     /* Feed one COMPLETE chunk of the walked container. Returns Success
@@ -176,9 +194,12 @@ struct ApngScan {
     Status feed(const Chunk& chunk, const uint8_t* data_bytes);
 };
 
-/* The animation verdict at the IDAT transition: an active scan must carry
- * frame 0's fcTL already (an acTL without it is an animation without its
- * base frame), and an interlaced base image is outside the managed scope.
+/* The animation verdict at the IDAT transition: an active scan over an
+ * interlaced base image is outside the managed pixel-format scope (a
+ * valid animation, so the unmanaged-feature verdict, not a data error).
+ * Whether the base frame's fcTL has arrived is NOT checked here — the
+ * spec's second layout puts every fcTL after the IDAT chunks; the
+ * declared-vs-delivered count settles at the complete container.
  * Success continues the open. */
 Status apng_at_idat(const ApngScan& scan, int interlace_type);
 
@@ -202,7 +223,8 @@ Status apng_settled(const ApngScan& scan);
  * both engines (PngDecoder and PngStream) serve their frame reads through
  * it. */
 Status apng_decode_frame(const uint8_t* zdata, size_t size, int frame_width, int frame_height,
-                         int depth, int color_type, bool opaque, std::vector<uint8_t>& dst,
+                         int depth, int color_type, bool opaque, const std::vector<uint8_t>* plte,
+                         const std::vector<uint8_t>* trns, std::vector<uint8_t>& dst,
                          int* decoded_rows);
 
 /* Origin of the first valid eXIf chunk after IHDR within the given span:
@@ -324,9 +346,18 @@ public:
     }
     /* One frame's RAW rect pixels at the rect position of the canvas-size
        dst (the compositor is the consumer's job — Phase B). Frame 0 is
-       the base canvas; every later frame inflates its fdAT datastream
-       through the shared apng_decode_frame. */
+       the default image when the animation declared it (an fcTL before
+       IDAT); otherwise every frame — frame 0 included — inflates its own
+       fdAT datastream through the shared apng_decode_frame. */
     Status decode_frame_rgba(uint8_t* dst, size_t size, size_t stride, int index) override;
+
+    /* Whether frame 0's pixels are the default image (the base decode).
+       False only for an animation whose frames are entirely fdAT frames
+       (the spec's "default image not part of the animation" layout) —
+       the facade routes frame reads by it, and the streaming regime (the
+       live base decode) has nothing truthful to deliver for such a
+       frame before end of stream. */
+    bool frame0_is_default_image() const { return !anim_.active || anim_.default_image_is_frame0; }
 
     struct PngOwner;  // libpng read struct; defined in png_stream.cpp
 

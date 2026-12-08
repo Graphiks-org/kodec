@@ -177,15 +177,34 @@ Status ApngScan::feed(const Chunk& chunk, const uint8_t* data_bytes) {
     const uint8_t* payload = data_bytes + chunk.offset + 8;
     const uint32_t length = chunk.length;
     if (chunk.after_ihdr && chunk.before_idat && chunk.is("acTL")) {
-        // Exactly one, complete and exactly 8 bytes; a lie about the frame
-        // count (zero) refuses up front. A partial acTL never reaches here
-        // (the caller feeds complete chunks only — a truncated container
-        // stays a truncation, the caller's settled verdict).
+        // Exactly one, complete and exactly 8 bytes; the spec's "unsigned
+        // int" runs 0..2^31-1, so a count of zero — or one beyond the
+        // range, which the ABI's int32 frame_count could not represent
+        // truthfully either — refuses the file as malformed. A partial
+        // acTL never reaches here (the caller feeds complete chunks only
+        // — a truncated container stays a truncation, the caller's
+        // settled verdict).
         if (active || length != 8) return Status::InvalidInput;
         num_frames = be32(payload);
         num_plays = be32(payload + 4);
-        if (num_frames == 0) return Status::InvalidInput;
+        if (num_frames == 0 || num_frames > uint32_t(std::numeric_limits<int32_t>::max()))
+            return Status::InvalidInput;
         active = true;
+        return Status::Success;
+    }
+    if (chunk.is("PLTE")) {
+        // The palette the frames inherit ("each frame inherits every
+        // property specified by any critical or ancillary chunk before
+        // the first IDAT"). Captured verbatim for the synthetic frame
+        // streams — captured whether or not the acTL has been seen yet
+        // (the chunk order between PLTE and acTL is unspecified). A
+        // duplicate PLTE is a broken file the base decode refuses
+        // through libpng regardless.
+        if (plte.empty()) plte.assign(payload, payload + length);
+        return Status::Success;
+    }
+    if (chunk.is("tRNS")) {
+        if (trns.empty()) trns.assign(payload, payload + length);
         return Status::Success;
     }
     if (!active) return Status::Success;  // fcTL/fdAT without acTL: unknown ancillary chunks
@@ -204,24 +223,32 @@ Status ApngScan::feed(const Chunk& chunk, const uint8_t* data_bytes) {
             return Status::InvalidInput;  // every frame must lie within the canvas
         if (dispose > 2 || blend > 1) return Status::InvalidInput;
         if (chunk.before_idat) {
-            // Frame 0's declaration: exactly one fcTL may precede IDAT,
-            // and the animation may not already carry a later frame.
+            // The default image's fcTL: exactly one may precede IDAT, the
+            // animation may not already carry a later frame, and the spec
+            // pins it to the whole canvas at (0,0).
             if (!frame_data.empty()) return Status::InvalidInput;
+            if (x != 0 || y != 0 || w != uint32_t(canvas_width) || h != uint32_t(canvas_height))
+                return Status::InvalidInput;
+            default_image_is_frame0 = true;
         } else {
             if (frame_data.size() >= num_frames) return Status::InvalidInput;  // more frames than declared
+            if (frame_data.empty()) default_image_is_frame0 = false;  // the default image is no frame's datastream
         }
+        // The spec's normalization: the first fcTL's dispose_op PREVIOUS
+        // is treated as BACKGROUND.
+        const uint8_t effective_dispose = frame_data.empty() && dispose == 2 ? 1 : dispose;
         FrameMeta meta{};
         meta.x = int(x); meta.y = int(y); meta.w = int(w); meta.h = int(h);
         meta.duration_ms = apng_duration(delay_num, delay_den);
         // The internal convention (codec_backend.h: disposal 1/2/3,
         // blend 0=srcOver 1=src); the facade's kdc_frame mapping turns
         // this back into dispose_op/blend_op exactly.
-        meta.disposal = int(dispose) + 1;
+        meta.disposal = int(effective_dispose) + 1;
         meta.blend = 1 - int(blend);
         meta.required_frame = -1;  // APNG frames are independent
         meta.fully_received = true;
         ApngFrame span;
-        span.data_begin = span.data_end = data.size();  // frame 0: its data is the IDAT, never assembled here
+        span.data_begin = span.data_end = data.size();  // the default image's frame: its data is the IDAT, never assembled here
         frames.push_back(meta);
         frame_data.push_back(span);
         expected_seq = seq + 1;
@@ -246,11 +273,11 @@ Status apng_at_idat(const ApngScan& scan, int interlace_type) {
     if (!scan.active) return Status::Success;
     // An interlaced base image puts every frame under Adam7 in its own
     // rect — outside the managed pixel-format scope (a valid animation,
-    // so the unmanaged-feature verdict, not a data error).
+    // so the unmanaged-feature verdict, not a data error). Whether the
+    // base frame's fcTL has arrived is NOT checked: the spec's second
+    // layout legitimately puts every fcTL after the IDAT chunks, and the
+    // declared-vs-delivered count settles at the complete container.
     if (interlace_type != 0) return Status::Unimplemented;
-    // The base frame must be declared before the pixels: an animation
-    // without its frame-0 fcTL carries no frames at all (the acTL lies).
-    if (scan.frames.empty()) return Status::InvalidInput;
     return Status::Success;
 }
 
@@ -267,7 +294,8 @@ Status apng_settled(const ApngScan& scan) {
  * corpus-pinned conversion set converts every pixel format identically,
  * and the truncated-data discipline (rows decide, not IEND) comes free. */
 Status apng_decode_frame(const uint8_t* zdata, size_t size, int frame_width, int frame_height,
-                         int depth, int color_type, bool opaque, std::vector<uint8_t>& dst,
+                         int depth, int color_type, bool opaque, const std::vector<uint8_t>* plte,
+                         const std::vector<uint8_t>* trns, std::vector<uint8_t>& dst,
                          int* decoded_rows) {
     // The frame geometry is the IHDR truth of the synthetic image; the
     // pixel format is the base image's. An interlaced base never reaches
@@ -301,6 +329,13 @@ Status apng_decode_frame(const uint8_t* zdata, size_t size, int frame_width, int
                         uint8_t(frame_height >> 8), uint8_t(frame_height),
                         uint8_t(depth), uint8_t(color_type), 0, 0, 0};
     append_chunk("IHDR", ihdr, 13);
+    // The frame inherits the base image's PLTE and tRNS ("each frame
+    // inherits every property ... before the first IDAT" — the APNG
+    // spec): the chunks go in verbatim, before the IDAT, palette first.
+    if (plte != nullptr && !plte->empty())
+        append_chunk("PLTE", plte->data(), static_cast<uint32_t>(plte->size()));
+    if (trns != nullptr && !trns->empty())
+        append_chunk("tRNS", trns->data(), static_cast<uint32_t>(trns->size()));
     // IDAT chunks of at most 1<<30 payload bytes (the PNG length field is
     // 32-bit); libpng concatenates them.
     for (size_t off = 0; off < size || off == 0; off += uint32_t(1) << 30) {
@@ -421,16 +456,18 @@ public:
     /* One frame's RAW rect pixels at the rect position of the canvas-size
      * dst — the compositor is the consumer's job (disposal/blend are
      * metadata the facade already serves). Frame 0 is the base image's
-     * ordinary decode; every later frame inflates its own datastream
-     * (read_pixels' policy over a synthetic single-image PNG) and its
-     * rows land in the rect. */
+     * ordinary decode when the animation declared the default image
+     * (an fcTL before IDAT); otherwise every frame — frame 0 included —
+     * inflates its own datastream (read_pixels' policy over a synthetic
+     * single-image PNG carrying the base image's PLTE/tRNS) and its rows
+     * land in the rect. */
     Status decode_frame_rgba(uint8_t* dst, size_t size, size_t stride, int index) override {
+        last_rows_ = 0;  // every outcome below reports a fresh row count (never a stale one)
         if (!anim_.active || index < 0 || index >= frame_count())
             return index == 0 ? decode_rgba(dst, size, stride) : Status::InvalidParameters;
         if (index >= int(anim_.frames.size())) return Status::IncompleteInput;  // declared, never delivered (truncated container)
-        if (index == 0) return decode_rgba(dst, size, stride);
+        if (index == 0 && anim_.default_image_is_frame0) return decode_rgba(dst, size, stride);
         const FrameMeta& meta = anim_.frames[index];
-        last_rows_ = 0;
         const size_t row = size_t(m_.width) * 4;
         if (!dst || stride < row || size < row || size_t(m_.height - 1) > (size - row) / stride)
             return Status::InvalidParameters;
@@ -440,7 +477,7 @@ public:
         const Status status = apng_decode_frame(anim_.data.data() + span.data_begin,
                                                 span.data_end - span.data_begin,
                                                 meta.w, meta.h, depth_, color_type_, m_.opaque != 0,
-                                                tight, &decoded);
+                                                &anim_.plte, &anim_.trns, tight, &decoded);
         if (status == Status::OutOfMemory) return Status::OutOfMemory;  // transient, retried
         const size_t cell = size_t(meta.w) * 4;
         for (int r = 0; r < meta.h; ++r)
