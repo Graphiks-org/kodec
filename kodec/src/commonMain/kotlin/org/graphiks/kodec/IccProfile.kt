@@ -1,5 +1,6 @@
 package org.graphiks.kodec
 
+import kotlin.math.abs
 import kotlin.math.floor
 
 /**
@@ -17,19 +18,22 @@ public class Xy(public val x: Double, public val y: Double)
 public sealed interface TransferFunction
 
 /**
- * The ICC parametric curve, function type 4 — the most general six-parameter
- * form the ICC 'para' tag family spells (the same function type the frozen v4
- * sRGB profile in the JPEG encoder carries; littleCMS2 evaluates it as its
- * internal type 5):
+ * The ICC parametric curve. The constructor spells the parameters the brief
+ * pins — g, a, b, c, d, e with the neutral defaults; the seventh ICC
+ * parameter f is always compiled as 0. The compiler picks the smallest tag
+ * spelling that represents the parameters exactly: a neutral curve (a = 1,
+ * b = c = d = e = 0 — `Y = X^g`) compiles as function type 0 (one
+ * parameter), everything else compiles as function type 4, the most general
+ * form:
  *
  * ```
  * Y = (a·X + b)^g + e   for X ≥ d
- * Y = c·X               for X < d
+ * Y = c·X + f           for X < d     (f is always 0 here)
  * ```
  *
- * The defaults spell the neutral curve (a = 1, everything else 0), which
- * collapses to `Y = X^g` on the [0, 1] domain: [IccProfile.Companion.srgb]
- * is exactly `Parametric(g = 2.2)`.
+ * The standard sRGB piecewise response is therefore
+ * `Parametric(g = 2.4, a = 1 / 1.055, b = 0.055 / 1.055, c = 1 / 12.92,
+ * d = 0.04045)`.
  */
 public class Parametric(
     public val g: Double,
@@ -71,7 +75,9 @@ public class Table(samples: DoubleArray) : TransferFunction {
  * after the header with 4-byte alignment. v2 is chosen for the widest
  * readership (littleCMS2 and Pillow both open it); the tag discipline follows
  * the frozen v4 sRGB profile the JPEG encoder emits, and the TRC is a `para`
- * tag for a [Parametric] transfer and a 256-point `curv` tag for a [Table].
+ * tag for a [Parametric] transfer — function type 0 (16-byte payload) for a
+ * neutral curve, function type 4 (40-byte payload, all seven parameters) for
+ * anything else — and a 256-point `curv` tag for a [Table].
  * The primaries are adapted to the D50 PCS with the standard published
  * Bradford cone matrix (R. Lam's chromatic adaptation, ICC v4 §A.1); the
  * white point maps to the D50 PCS illuminant exactly, so the matrix columns
@@ -98,10 +104,15 @@ public class IccProfile private constructor(private val stored: ByteArray) {
         /**
          * Compiles a colour-space description into a minimal ICC v2 profile.
          *
-         * Refusals ([IllegalArgumentException], the message naming the bound):
-         * a chromaticity outside the open (0, 1) plane bounds, a chromaticity
-         * with x + y > 1 (no colour — the z coordinate would be negative), a
-         * [Parametric] with g ≤ 0, a [Table] with fewer than two samples.
+         * Refusals ([IllegalArgumentException], the message naming the bound
+         * or the parameter): a chromaticity outside the open (0, 1) plane
+         * bounds, a chromaticity with x + y > 1 (no colour — the z coordinate
+         * would be negative), a [Parametric] parameter that is NaN or
+         * infinite, a [Parametric] magnitude outside the s15Fixed16 range
+         * (|v| < 32768 — nothing is silently saturated), a [Parametric] with
+         * g ≤ 0, a [Table] with fewer than two samples. [Table] samples
+         * outside [0, 1] saturate into the tag's u16 range by contract (a
+         * u16 tag cannot represent them; the clamp is deterministic).
          */
         public fun forSpace(
             red: Xy,
@@ -115,8 +126,16 @@ public class IccProfile private constructor(private val stored: ByteArray) {
             validateChromaticity("blue", blue)
             validateChromaticity("whitePoint", whitePoint)
             when (transfer) {
-                is Parametric -> require(transfer.g > 0) {
-                    "parametric gamma g must be > 0: ${transfer.g}"
+                is Parametric -> {
+                    validateParameter("g", transfer.g)
+                    require(transfer.g > 0) {
+                        "parametric gamma g must be > 0: ${transfer.g}"
+                    }
+                    validateParameter("a", transfer.a)
+                    validateParameter("b", transfer.b)
+                    validateParameter("c", transfer.c)
+                    validateParameter("d", transfer.d)
+                    validateParameter("e", transfer.e)
                 }
                 is Table -> require(transfer.samples.size >= 2) {
                     "table transfer needs at least 2 samples: ${transfer.samples.size}"
@@ -125,22 +144,31 @@ public class IccProfile private constructor(private val stored: ByteArray) {
             return IccProfile(compile(red, green, blue, whitePoint, transfer))
         }
 
-        /** sRGB: primaries (0.640, 0.330), (0.300, 0.600), (0.150, 0.060), D65 white, gamma 2.2. */
+        /** sRGB: primaries (0.640, 0.330), (0.300, 0.600), (0.150, 0.060), D65 white, the standard piecewise sRGB response. */
         public val srgb: IccProfile by lazy {
-            forSpace(Xy(0.640, 0.330), Xy(0.300, 0.600), Xy(0.150, 0.060), D65, Parametric(g = 2.2))
+            forSpace(Xy(0.640, 0.330), Xy(0.300, 0.600), Xy(0.150, 0.060), D65, SRGB_PIECEWISE)
         }
 
-        /** Display P3: primaries (0.680, 0.320), (0.265, 0.690), (0.150, 0.060), D65 white, gamma 2.2. */
+        /** Display P3: primaries (0.680, 0.320), (0.265, 0.690), (0.150, 0.060), D65 white, the same piecewise sRGB response. */
         public val displayP3: IccProfile by lazy {
-            forSpace(Xy(0.680, 0.320), Xy(0.265, 0.690), Xy(0.150, 0.060), D65, Parametric(g = 2.2))
+            forSpace(Xy(0.680, 0.320), Xy(0.265, 0.690), Xy(0.150, 0.060), D65, SRGB_PIECEWISE)
         }
 
-        /** Adobe RGB 98: primaries (0.640, 0.330), (0.210, 0.710), (0.150, 0.060), D65 white, gamma 2.2. */
+        /** Adobe RGB 98: primaries (0.640, 0.330), (0.210, 0.710), (0.150, 0.060), D65 white, exact gamma 563/256. */
         public val adobeRgb: IccProfile by lazy {
-            forSpace(Xy(0.640, 0.330), Xy(0.210, 0.710), Xy(0.150, 0.060), D65, Parametric(g = 2.2))
+            forSpace(Xy(0.640, 0.330), Xy(0.210, 0.710), Xy(0.150, 0.060), D65, Parametric(g = 563.0 / 256.0))
         }
 
         private val D65: Xy = Xy(0.3127, 0.3290)
+
+        /** The standard piecewise sRGB tone response (the ICC type 4 spelling of it). */
+        private val SRGB_PIECEWISE: TransferFunction = Parametric(
+            g = 2.4,
+            a = 1.0 / 1.055,
+            b = 0.055 / 1.055,
+            c = 1.0 / 12.92,
+            d = 0.04045,
+        )
     }
 }
 
@@ -155,6 +183,16 @@ private fun validateChromaticity(name: String, chromaticity: Xy) {
     }
     require(chromaticity.x + chromaticity.y <= 1) {
         "$name must leave a non-negative z: x + y <= 1 (${chromaticity.x} + ${chromaticity.y})"
+    }
+}
+
+/** Every [Parametric] parameter must be finite and s15Fixed16-representable; nothing saturates or wraps silently. */
+private fun validateParameter(name: String, value: Double) {
+    require(value.isFinite()) {
+        "parametric $name must be finite: $value"
+    }
+    require(abs(value) < 32768.0) {
+        "parametric $name must be within the s15Fixed16 range (|v| < 32768): $value"
     }
 }
 
@@ -316,19 +354,35 @@ private fun xyzTag(signature: String, xyz: DoubleArray): Tag {
 }
 
 /**
- * The tone response as a tag payload: a `para` tag, function type 4 (the
- * g, a, b, c, d, e spelling — see [Parametric]) for a parametric transfer,
- * a `curv` tag with u16 samples for a [Table].
+ * The tone response as a tag payload. A parametric transfer picks the
+ * smallest ICC 'para' spelling that represents it exactly: a neutral curve
+ * (a = 1, b = c = d = e = 0) is function type 0 — one parameter, a 16-byte
+ * payload; anything else is function type 4 — the seven-parameter spelling
+ * (g, a, b, c, d, e, f), a 40-byte payload. The API has no seventh
+ * parameter, so f always compiles as 0; writing all seven keeps the tag
+ * within its declared size (strict parsers such as ColorSync and skcms
+ * reject a type 4 tag that stops after e).
  */
 private fun trcPayload(transfer: TransferFunction): ByteArray = when (transfer) {
     is Parametric -> {
-        val payload = ByteArray(36)
-        putSignature(payload, 0, "para")
-        putU16(payload, 8, 4) // function type 4
-        for ((index, value) in listOf(transfer.g, transfer.a, transfer.b, transfer.c, transfer.d, transfer.e).withIndex()) {
-            putU32(payload, 12 + 4 * index, s15Fixed16(value))
+        val pureGamma = transfer.a == 1.0 && transfer.b == 0.0 && transfer.c == 0.0 &&
+            transfer.d == 0.0 && transfer.e == 0.0
+        if (pureGamma) {
+            val payload = ByteArray(16)
+            putSignature(payload, 0, "para")
+            putU16(payload, 8, 0) // function type 0: Y = X^g
+            putU32(payload, 12, s15Fixed16(transfer.g))
+            payload
+        } else {
+            val payload = ByteArray(40)
+            putSignature(payload, 0, "para")
+            putU16(payload, 8, 4) // function type 4: (aX+b)^g + e above d, cX below
+            val parameters = listOf(transfer.g, transfer.a, transfer.b, transfer.c, transfer.d, transfer.e, 0.0)
+            for ((index, value) in parameters.withIndex()) {
+                putU32(payload, 12 + 4 * index, s15Fixed16(value))
+            }
+            payload
         }
-        payload
     }
     is Table -> {
         val samples = transfer.samples
@@ -336,7 +390,7 @@ private fun trcPayload(transfer: TransferFunction): ByteArray = when (transfer) 
         putSignature(payload, 0, "curv")
         putU32(payload, 8, samples.size)
         for ((index, value) in samples.withIndex()) {
-            val clamped = value.coerceIn(0.0, 1.0)
+            val clamped = value.coerceIn(0.0, 1.0) // saturation by contract; see [Table]
             putU16(payload, 12 + 2 * index, floor(clamped * 65535.0 + 0.5).toInt())
         }
         payload

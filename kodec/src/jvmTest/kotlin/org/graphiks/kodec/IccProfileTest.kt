@@ -49,8 +49,19 @@ class IccProfileTest {
 
     @Test
     fun srgbBytesAreStable() {
-        // Same space → byte-identical output; and bytes() hands out copies, so
-        // a caller mutating the returned array cannot corrupt the profile.
+        // Same space → byte-identical output: two INDEPENDENT forSpace
+        // compilations must agree byte-for-byte (determinism of the
+        // compiler, not of a cached singleton), and the constants with them.
+        val built = IccProfile.forSpace(
+            Xy(0.640, 0.330), Xy(0.300, 0.600), Xy(0.150, 0.060), Xy(0.3127, 0.3290),
+            Parametric(g = 2.4, a = 1.0 / 1.055, b = 0.055 / 1.055, c = 1.0 / 12.92, d = 0.04045),
+        )
+        val builtAgain = IccProfile.forSpace(
+            Xy(0.640, 0.330), Xy(0.300, 0.600), Xy(0.150, 0.060), Xy(0.3127, 0.3290),
+            Parametric(g = 2.4, a = 1.0 / 1.055, b = 0.055 / 1.055, c = 1.0 / 12.92, d = 0.04045),
+        )
+        assertContentEquals(built.bytes(), builtAgain.bytes(), "independent compilations are byte-identical")
+        assertContentEquals(built.bytes(), IccProfile.srgb.bytes(), "the srgb constant is this compilation")
         for (profile in listOf(IccProfile.srgb, IccProfile.displayP3, IccProfile.adobeRgb)) {
             val first = profile.bytes()
             val second = profile.bytes()
@@ -103,7 +114,7 @@ class IccProfileTest {
     @Test
     fun invalidGammaAndTableRefused() {
         // g <= 0 is refused, naming the bound.
-        for (g in listOf(0.0, -2.2)) {
+        for (g in listOf(0.0, -2.4)) {
             val error = assertFailsWith<IllegalArgumentException>("g=$g") {
                 IccProfile.forSpace(
                     Xy(0.640, 0.330), Xy(0.300, 0.600), Xy(0.150, 0.060), Xy(0.3127, 0.3290),
@@ -111,6 +122,36 @@ class IccProfileTest {
                 )
             }
             assertTrue(error.message!!.contains("> 0"), "message names the bound: ${error.message}")
+        }
+        // Every parameter refuses NaN and the two infinities, naming the parameter.
+        for (value in listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+            for (parameter in listOf("g", "a", "b", "c", "d", "e")) {
+                val transfer = when (parameter) {
+                    "g" -> Parametric(g = value)
+                    "a" -> Parametric(g = 2.4, a = value)
+                    "b" -> Parametric(g = 2.4, b = value)
+                    "c" -> Parametric(g = 2.4, c = value)
+                    "d" -> Parametric(g = 2.4, d = value)
+                    else -> Parametric(g = 2.4, e = value)
+                }
+                val error = assertFailsWith<IllegalArgumentException>("$parameter=$value") {
+                    IccProfile.forSpace(
+                        Xy(0.640, 0.330), Xy(0.300, 0.600), Xy(0.150, 0.060), Xy(0.3127, 0.3290),
+                        transfer,
+                    )
+                }
+                assertTrue(error.message!!.contains("parametric $parameter"), "message names the parameter: ${error.message}")
+            }
+        }
+        // Magnitudes beyond the s15Fixed16 range refuse (never saturate or wrap).
+        for (value in listOf(32768.0, -32768.0, 40000.0, Double.MAX_VALUE)) {
+            val error = assertFailsWith<IllegalArgumentException>("a=$value") {
+                IccProfile.forSpace(
+                    Xy(0.640, 0.330), Xy(0.300, 0.600), Xy(0.150, 0.060), Xy(0.3127, 0.3290),
+                    Parametric(g = 2.4, a = value),
+                )
+            }
+            assertTrue(error.message!!.contains("s15Fixed16"), "message names the bound: ${error.message}")
         }
         // A table shorter than two points cannot interpolate: refused, naming the bound.
         for (size in listOf(0, 1)) {
@@ -134,6 +175,15 @@ class IccProfileTest {
         val table = Table(doubleArrayOf(0.0, 1.0))
         table.samples[0] = 0.7
         assertEquals(0.0, table.samples[0], "the accessor returns a copy")
+        // The saturation contract: an out-of-range sample saturates into the
+        // u16 range deterministically (never refuses, never wraps).
+        val clamped = IccProfile.forSpace(
+            Xy(0.640, 0.330), Xy(0.300, 0.600), Xy(0.150, 0.060), Xy(0.3127, 0.3290),
+            Table(doubleArrayOf(-4.0, 0.5, 7.0)),
+        )
+        val curv = tagOffset(clamped.bytes(), "rTRC")
+        assertEquals(0, readU16(clamped.bytes(), curv + 12), "-4 saturates to 0")
+        assertEquals(65535, readU16(clamped.bytes(), curv + 12 + 2 * 2), "7 saturates to 65535")
     }
 
     // ── Step 3: the byte-level layout ────────────────────────────────────────
@@ -239,23 +289,49 @@ class IccProfileTest {
     }
 
     @Test
-    fun trcTagsAreParametricTypeFour() {
-        // The pinned sRGB transfer: a parametric curve, function type 4
-        // (g, a, b, c, d, e), gamma 2.2 with the neutral parameters — the
-        // same function type the frozen v4 sRGB profile in the JPEG encoder
-        // carries, for readability.
+    fun srgbAndDisplayP3TrcIsThePiecewiseParametric() {
+        // The pinned sRGB piecewise response, in the ICC type 4 spelling:
+        // SEVEN parameters (g, a, b, c, d, e, f) — a type 4 tag that stops
+        // after e is structurally malformed (40 bytes declared payload, not
+        // 36; the seventh word is f, here 0). g/a/b/c/d land on the frozen
+        // v4 sRGB profile's own words.
         val bytes = IccProfile.srgb.bytes()
         for (tag in listOf("rTRC", "gTRC", "bTRC")) {
             val offset = tagOffset(bytes, tag)
             assertEquals("para", readSignature(bytes, offset))
+            assertEquals(40, tagSize(bytes, tag), "the declared type 4 payload size")
             assertEquals(4, readU32(bytes, offset + 8) shr 16, "function type 4")
-            assertEquals(0x00023333, readS15(bytes, offset + 12), "g = 2.2")
-            assertEquals(0x00010000, readS15(bytes, offset + 16), "a = 1")
-            for (k in 0..3) assertEquals(0, readS15(bytes, offset + 20 + 4 * k), "b/c/d/e neutral")
+            assertEquals(0x00026666, readS15(bytes, offset + 12), "g = 2.4")
+            assertEquals(0x0000f2a7, readS15(bytes, offset + 16), "a = 1/1.055")
+            assertEquals(0x00000d59, readS15(bytes, offset + 20), "b = 0.055/1.055")
+            assertEquals(0x000013d0, readS15(bytes, offset + 24), "c = 1/12.92")
+            assertEquals(0x00000a5b, readS15(bytes, offset + 28), "d = 0.04045")
+            assertEquals(0, readS15(bytes, offset + 32), "e = 0")
+            assertEquals(0, readS15(bytes, offset + 36), "f = 0 (the seventh word)")
             // The three channels share one curve (offset equality), the way
             // minimal matrix/TRC profiles have always been written.
             assertEquals(tagOffset(bytes, "rTRC"), tagOffset(bytes, tag), "shared TRC tag offset")
         }
+        assertContentEquals(
+            bytes.sliceArray(tagOffset(bytes, "rTRC") until tagOffset(bytes, "rTRC") + 40),
+            IccProfile.displayP3.bytes().sliceArray(
+                tagOffset(IccProfile.displayP3.bytes(), "rTRC") until
+                    tagOffset(IccProfile.displayP3.bytes(), "rTRC") + 40),
+            "displayP3 carries the same piecewise curve as srgb",
+        )
+    }
+
+    @Test
+    fun adobeRgbTrcIsPureGammaTypeZero() {
+        // Adobe RGB 98's exact gamma 563/256 compiles as the neutral curve —
+        // function type 0, one parameter, a 16-byte payload.
+        val bytes = IccProfile.adobeRgb.bytes()
+        val offset = tagOffset(bytes, "rTRC")
+        assertEquals("para", readSignature(bytes, offset))
+        assertEquals(16, tagSize(bytes, "rTRC"), "the declared type 0 payload size")
+        assertEquals(0, readU32(bytes, offset + 8) shr 16, "function type 0")
+        assertEquals(0x00023300, readS15(bytes, offset + 12), "g = 563/256 = 2.19921875")
+        for (tag in listOf("gTRC", "bTRC")) assertEquals(tagOffset(bytes, "rTRC"), tagOffset(bytes, tag))
     }
 
     @Test
@@ -328,6 +404,15 @@ class IccProfileTest {
         for (i in 0 until count) {
             val base = 132 + 12 * i
             if (readSignature(bytes, base) == signature) return readU32(bytes, base + 4)
+        }
+        fail("tag $signature not found")
+    }
+
+    private fun tagSize(bytes: ByteArray, signature: String): Int {
+        val count = readU32(bytes, 128)
+        for (i in 0 until count) {
+            val base = 132 + 12 * i
+            if (readSignature(bytes, base) == signature) return readU32(bytes, base + 8)
         }
         fail("tag $signature not found")
     }

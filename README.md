@@ -201,6 +201,49 @@ plain JFIF JPEG; nothing for WebP — the container has no sRGB chunk);
 `ColorProfile.Untagged` writes no profile at all. kodec never infers a
 profile.
 
+### 🎨 Compiling your own profile: `IccProfile`
+
+When you need an embedded profile for a space kodec doesn't hardcode,
+`IccProfile.forSpace` compiles one in pure Kotlin (commonMain, no third-party
+bytes) — a minimal, deterministic ICC v2 matrix/TRC display profile ready for
+`ColorProfile.Icc`:
+
+```kotlin
+// The three pinned constants: sRGB and Display P3 share the standard
+// piecewise sRGB response; Adobe RGB 98 uses its exact 563/256 gamma.
+val srgb: ByteArray = IccProfile.srgb.bytes()
+val p3: ByteArray = IccProfile.displayP3.bytes()
+val adobe: ByteArray = IccProfile.adobeRgb.bytes()
+
+// Any space: primaries + white point (CIE xy), transfer function.
+val proPhoto = IccProfile.forSpace(
+    red = Xy(0.7346, 0.2653), green = Xy(0.1596, 0.8404), blue = Xy(0.0366, 0.0001),
+    whitePoint = Xy(0.3457, 0.3585),
+    transfer = Parametric(g = 1.8),
+)
+val png: ByteArray = ImageEncoder.encode(
+    Image(image.size, image.pixelFormat, image.alphaMode, ColorProfile.Icc(proPhoto.bytes()),
+        image.orientation, image.isComplete, image.pixels),
+    ImageFormat.PNG)
+```
+
+The gamut matrix is Bradford-adapted to the D50 PCS (the columns always sum
+to the PCS illuminant), the TRC compiles as an ICC `para` tag — function
+type 0 for a neutral curve like `Parametric(g = 1.8)`, function type 4 with
+all seven parameters for a general response such as the piecewise sRGB one —
+or as a 256-point `curv` for `Table`. Compilation is deterministic (same
+description → byte-identical bytes) and refuses, naming the bound or
+parameter, whatever it cannot represent truthfully: chromaticity coordinates
+outside the open (0, 1), x + y > 1 (a negative z — the spectral locus itself
+is accepted, where Display P3's red primary sits), NaN/infinite or
+out-of-s15Fixed16-range `Parametric` parameters, g ≤ 0, tables shorter than
+two samples; `Table` samples outside [0, 1] saturate into the tag's u16
+range by contract. The bytes are pinned by golden files
+(`test-data/icc-golden/`) and proven through littleCMS2 (the native
+`icc_lcms` gate, test-only), Pillow (the manual
+`scripts/icc_pillow_check.py`) and Apple ColorSync (measured in the task
+report).
+
 Encoded bytes deliberately differ from the predecessor capture (decision D7):
 the predecessor wrote **"Skia"** as the iCCP profile name and embedded its
 skcms-serialized sRGB profile as a blob; kodec's outputs carry no Skia trace —
