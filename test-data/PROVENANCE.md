@@ -78,6 +78,16 @@ decode oracles — not part of the as-is import above:
 - `images/webp.20x20.webp`: the same solid colour as a lossless WebP
   (libwebp): exact colour at every scale.
 
+Generated for the owned ICC profile compiler (task K4, 2026-12-08) —
+`icc-golden/` is not part of the as-is import either:
+
+- `icc-golden/{srgb,display-p3,adobe-rgb}.icc`: the minimal ICC v2 profiles
+  the owned compiler emits (`IccProfile.srgb` / `displayP3` / `adobeRgb`,
+  568 bytes each). Written and byte-pinned by the JVM suite
+  (`IccProfileTest.goldenFilesMatchCompilerOutput`); this inventory pins
+  their bytes, and the native littleCMS2 oracle (`icc_lcms_test`, TEST-only)
+  reads them through lcms2 against independently computed primaries.
+
 Generated for the final-review fix wave (2026-12-01), as the lossless-JPEG
 scale-refusal oracle — not part of the as-is import above:
 
