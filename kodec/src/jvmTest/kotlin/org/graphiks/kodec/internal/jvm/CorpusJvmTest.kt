@@ -8,10 +8,10 @@ import kotlin.test.assertTrue
 import org.junit.Assume
 
 /**
- * Replays the frozen decode corpus (4178 cases, `decode.tsv` extracted by
+ * Replays the frozen decode corpus (4179 cases, `decode.tsv` extracted by
  * `kodec-native/tools/extract_corpus.py`) through [KodecSession] — the same cases, call
  * order and comparisons as the C harness `corpus_decode_test.cpp`, plus its exact
- * accounting gate: 4178 cases, 0 failures, 346 skipped (342 BGRA Kotlin-layer outputs +
+ * accounting gate: 4179 cases, 0 failures, 346 skipped (342 BGRA Kotlin-layer outputs +
  * 3 spec-§2 non-goals + 1 Kotlin-route id), every skip labelled.
  *
  * Replay order per case (mirrors `run_pass`): pushes (512-byte chunks — every case, so the
@@ -145,7 +145,7 @@ class CorpusJvmTest {
                 "Success decodes with rows == height asserted: $successDecodes",
         )
         // The corpus is a frozen capture: any drift is an unexamined change.
-        assertEquals(4178, cases.size, "case count drifted")
+        assertEquals(4179, cases.size, "case count drifted")
         assertEquals(342, bgraSkipped, "BGRA skip count drifted")
         assertEquals(3, capabilitySkipped, "capability skip count drifted")
         assertEquals(1, kotlinSkipped, "kotlin-route skip count drifted")

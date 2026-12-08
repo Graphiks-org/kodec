@@ -3088,6 +3088,138 @@ static void apng_huge_frame_count_refused(const char* test_data) {
     kdc_decoder_free(d);
 }
 
+/* FIX ROUND 2 — the three re-review findings, pinned at the session level.
+
+ * I-4 RESIDUE: the static-image-as-frame-0 animation (stillonly) must not
+ * settle its frame pre-EOF — the spec's determination (num_frames vs the
+ * final fcTL count) lands at stream end. Pre-EOF reads deliver canvas rows
+ * but stay NEED_INPUT; FRAME_DONE lands at EOF.
+ * N-1: a fcTL-designated frame 0 whose data is pending (layout 2, the fcTL
+ * after IDAT) must never stream the default image as its pixels — pre-EOF
+ * reads stay NEED_INPUT until the whole-frame path decodes the frame at
+ * end of stream; every readFrame(0) call delivers identical true pixels.
+ * N-2: an acTL with no fcTL (num_frames >= 1) is legally indeterminate
+ * pre-EOF (the info stays unreported — NEED_INPUT) and CORRUPT at end of
+ * stream — never "complete then corrupt". */
+static void apng_fix_round2_eof_truthfulness(const char* test_data) {
+    const size_t stride = 48, size = stride * 12;
+    int32_t rows = -1;
+    // I-4 residue: stillonly pre-EOF — rows stream, the frame never
+    // settles before end of stream.
+    {
+        const std::vector<uint8_t> file =
+            read_file((std::string(test_data) + "/images/png.anim.stillonly.png").c_str());
+        kdc_decoder* d = kdc_decoder_new();
+        CHECK(d != nullptr);
+        const kdc_output f0{0, 0, 0, 0};
+        kdc_info info{};
+        bool ready = false;
+        size_t i = 0;
+        for (; i < file.size() && !ready; ++i) {
+            CHECK(kdc_decoder_push(d, file.data() + i, 1) == KDC_NEED_INPUT);
+            if (kdc_decoder_info(d, &info) == KDC_INFO_READY) ready = true;
+        }
+        CHECK(ready);  // the layout-1 fcTL precedes IDAT: the headers are complete
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+        std::vector<uint8_t> all(size, 0);
+        // Push the rest chunk-wise, reading between pushes: every pre-EOF
+        // read must stay NEED_INPUT (or deliver rows under KDC_ROWS) —
+        // never FRAME_DONE, never a settled verdict. The streaming
+        // contract: each read writes THIS call's rows at dst[0..rows) —
+        // the caller advances the window (offset = delivered × stride).
+        bool saw_rows = false;
+        bool settled_pre_eof = false;
+        int32_t delivered = 0;
+        while (i < file.size()) {
+            size_t chunk = 64;
+            if (chunk > file.size() - i) chunk = file.size() - i;
+            CHECK(kdc_decoder_push(d, file.data() + i, chunk) == KDC_NEED_INPUT);
+            i += chunk;
+            if (delivered < 12) {
+                const kdc_status st = kdc_decoder_read(
+                    d, all.data() + static_cast<size_t>(delivered) * stride,
+                    size - static_cast<size_t>(delivered) * stride, stride, 12 - delivered, &rows);
+                if (st == KDC_ROWS) { saw_rows = true; delivered += rows; }
+                if (st == KDC_FRAME_DONE) settled_pre_eof = true;
+                CHECK(st == KDC_NEED_INPUT || st == KDC_ROWS);
+            }
+        }
+        CHECK(saw_rows);  // canvas rows streamed
+        CHECK(!settled_pre_eof);  // the acceptance never lands before EOF
+        CHECK(delivered == 12);  // every row crossed (truthful streaming rows)
+        kdc_decoder_eof(d);
+        // The acceptance lands at EOF only: the verdict settles over the
+        // rows that already crossed (the EOF read itself writes no new
+        // rows — the frame was fully delivered pre-EOF).
+        CHECK(kdc_decoder_read(d, all.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+        CHECK(rows == 0);
+        const std::vector<uint8_t> base_first_row = hex_pixels(kBaseFirstRowPixels);
+        CHECK(std::memcmp(all.data(), base_first_row.data(), base_first_row.size()) == 0);
+        kdc_decoder_free(d);
+    }
+    // N-1: layout 2 pre-EOF — the fcTL-designated frame 0 has no pixels to
+    // stream; the read stays NEED_INPUT (never the default image), and at
+    // EOF the whole-frame path decodes the frame's own pixels.
+    {
+        const std::vector<uint8_t> file =
+            read_file((std::string(test_data) + "/images/png.anim.staticnotframe.png").c_str());
+        kdc_decoder* d = kdc_decoder_new();
+        CHECK(d != nullptr);
+        const kdc_output f0{0, 0, 0, 0};
+        kdc_info info{};
+        bool ready = false;
+        size_t i = 0;
+        for (; i < file.size(); ++i) {
+            CHECK(kdc_decoder_push(d, file.data() + i, 1) == KDC_NEED_INPUT);
+            if (kdc_decoder_info(d, &info) == KDC_INFO_READY) { ready = true; break; }
+        }
+        CHECK(!ready);  // the frame-0 declaration is pending: no READY yet
+        // The suspended session: the info does not report and a read
+        // answers NEED_INPUT without a configure (nothing delivered,
+        // nothing written).
+        std::vector<uint8_t> nothing(size, 0x5a);
+        const std::vector<uint8_t> intact(nothing);
+        CHECK(kdc_decoder_read(d, nothing.data(), size, stride, 12, &rows) == KDC_NEED_INPUT);
+        CHECK(rows == 0 && nothing == intact);  // suspended: nothing delivered, nothing written
+        kdc_decoder_eof(d);
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+        CHECK(kdc_decoder_read(d, nothing.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+        CHECK(rows == 12);
+        // The frame's own pixels: the tinted rect rows — NOT the default image.
+        CHECK(nothing[0] == 0x9a && nothing[1] == 0x2f && nothing[2] == 0xcf);
+        for (int x = 0; x < 12; ++x)
+            CHECK(nothing[6 * stride + x * 4 + 3] == 0);  // outside the rect: zero fill
+        kdc_decoder_free(d);
+    }
+    // N-2: an acTL with no fcTL — legally indeterminate pre-EOF (the info
+    // stays unreported), CORRUPT at end of stream. One verdict, never
+    // "complete then corrupt".
+    {
+        const std::vector<uint8_t> file =
+            read_file((std::string(test_data) + "/images/png.anim.nofctl.png").c_str());
+        kdc_decoder* d = kdc_decoder_new();
+        CHECK(d != nullptr);
+        const kdc_output f0{0, 0, 0, 0};
+        kdc_info info{};
+        bool ready = false;
+        for (size_t i = 0; i < file.size(); ++i) {
+            CHECK(kdc_decoder_push(d, file.data() + i, 1) == KDC_NEED_INPUT);
+            if (kdc_decoder_info(d, &info) == KDC_INFO_READY) ready = true;
+        }
+        CHECK(!ready);  // "no fcTL yet" is legally indeterminate: no READY pre-EOF
+        std::vector<uint8_t> buf(size, 0x5a);
+        const std::vector<uint8_t> intact(buf);
+        CHECK(kdc_decoder_read(d, buf.data(), size, stride, 12, &rows) == KDC_NEED_INPUT);
+        CHECK(buf == intact);  // nothing delivered pre-EOF
+        kdc_decoder_eof(d);
+        CHECK(kdc_decoder_info(d, &info) == KDC_CORRUPT);
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_CORRUPT);   // sticky
+        CHECK(kdc_decoder_read(d, buf.data(), size, stride, 12, &rows) == KDC_CORRUPT);
+        kdc_decoder_free(d);
+    }
+}
+
 int main(int argc, char** argv) {
     const char* test_data = argc > 1 ? argv[1] : ".";    lifetime_is_safe();
     arguments_are_validated();
@@ -3138,6 +3270,7 @@ int main(int argc, char** argv) {
     apng_palette_and_trns_frames(test_data);
     apng_default_image_layouts(test_data);
     apng_huge_frame_count_refused(test_data);
+    apng_fix_round2_eof_truthfulness(test_data);
     if (failures) std::printf("kodec_api: %d failure(s)\n", failures);
     else std::printf("kodec_api: OK\n");
     return failures ? 1 : 0;

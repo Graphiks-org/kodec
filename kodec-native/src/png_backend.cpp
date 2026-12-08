@@ -232,7 +232,8 @@ Status ApngScan::feed(const Chunk& chunk, const uint8_t* data_bytes) {
             default_image_is_frame0 = true;
         } else {
             if (frame_data.size() >= num_frames) return Status::InvalidInput;  // more frames than declared
-            if (frame_data.empty()) default_image_is_frame0 = false;  // the default image is no frame's datastream
+            // The flag stays FALSE: a fdAT frame's datastream is never the
+            // default image (for layout 2 this is even frame 0).
         }
         // The spec's normalization: the first fcTL's dispose_op PREVIOUS
         // is treated as BACKGROUND.

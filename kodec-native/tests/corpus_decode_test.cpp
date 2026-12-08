@@ -881,7 +881,7 @@ int main(int argc, char** argv) {
        The skipped count can only GO DOWN: a regression adds failures,
        never new skips (the two skip lists above are closed). The split is
        printed to make drift visible. */
-    constexpr size_t kExpectedCases = 4178;
+    constexpr size_t kExpectedCases = 4179;
     constexpr size_t kExpectedSkipped = 346;
     if (cases.size() != kExpectedCases || skipped != kExpectedSkipped) {
         std::printf("FAIL totals: expected %zu cases / %zu skipped, got %zu cases / %zu skipped\n",

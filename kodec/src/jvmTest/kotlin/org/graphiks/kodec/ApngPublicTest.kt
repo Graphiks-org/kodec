@@ -174,13 +174,19 @@ class ApngPublicTest {
     @Test
     fun malformedShapesRefuseWithCorrupt() {
         assumeLibrary()
-        // These refuse AT THE HEADERS (before any READY): a count above the
-        // spec's unsigned-int range, a sequence gap, an acTL lying in a
-        // direction provable from the chunks themselves.
+        // These refuse through the probe (which drives to end of stream for
+        // a shape whose verdict only settles there — the session-level
+        // discipline: an acTL whose declared frame never arrived is
+        // legally indeterminate pre-EOF and CORRUPT at the settled check):
+        // a count above the spec's unsigned-int range, a sequence gap, an
+        // acTL lying in a direction provable from the chunks themselves,
+        // and Review Focus 3's first shape (an acTL, no fcTL anywhere).
         for (name in listOf(
             "png.anim.hugeframes.png",  // num_frames 2^32-1: outside the spec's range
+            "png.anim.nofctl.png",      // an acTL, no fcTL anywhere
             "png.anim.seqgap.png",      // the fdAT sequence gap
             "png.anim.lying.more.png",  // num_frames 2, three fcTLs
+            "png.anim.lying.fewer.png", // num_frames 3, two fcTLs, complete file
         )) {
             try {
                 ImageDecoder.probe(bufferOf(fixture(name)))
@@ -192,30 +198,26 @@ class ApngPublicTest {
     }
 
     @Test
-    fun declaredAnimationWithoutFramesSurfacesAtEndOfStream() {
+    fun layout2Frame0ReadsIdenticallyOnEveryCall() {
         assumeLibrary()
-        // png.anim.nofctl.png: an acTL (num_frames 1) with no fcTL anywhere.
-        // The spec's second layout makes "no fcTL yet" legal at the headers
-        // (the default image need not be a frame), so the headers open and
-        // frame 0 — the default image, complete mid-stream — decodes: the
-        // spec's own error discipline ("revert to displaying the default
-        // image"). The lie (the declared frame never arrived) is provable
-        // only at end of stream; the session-level CORRUPT verdict is
-        // pinned by the native suite (apng_malformed_shapes_refuse), and
-        // the public read that drives past the frame surfaces it too.
-        val options = DecodeOptions(incomplete = IncompletePolicy.ACCEPT_PARTIAL)
-        ImageDecoder.open(bufferOf(fixture("png.anim.nofctl.png")), options).use { session ->
-            assertEquals(1, session.info.frameCount, "the declared count (a header fact)")
-            val buffer = ImageBuffer(session.outputSize(0))
-            var settled: ReadResult? = null
-            while (settled == null) {
-                when (val result = session.read(buffer, 0)) {
-                    is ReadResult.Rows -> {}
-                    else -> settled = result
-                }
+        // png.anim.staticnotframe.png (the spec's second layout): the sole
+        // frame is an fdAT frame — NEVER the default image. Every
+        // readFrame(0) call — first, second, after other frames — delivers
+        // the frame's own pixels, identical (the N-1 pin).
+        ImageDecoder.open(bufferOf(fixture("png.anim.staticnotframe.png"))).use { session ->
+            assertEquals(1, session.info.frameCount)
+            val first = session.readFrame(0)
+            assertEquals(ImageSize(12, 12), first.size)
+            // The generator pin: the frame's tinted first row (never the
+            // default image's 4099b1ff…).
+            assertEquals(0x9a, first.pixels[0].toInt() and 0xFF)
+            assertEquals(0x2f, first.pixels[1].toInt() and 0xFF)
+            assertEquals(0xcf, first.pixels[2].toInt() and 0xFF)
+            assertEquals(0, first.pixels[6 * 12 * 4], "row 6 is outside the frame rect: the zero fill")
+            for (pass in 0 until 3) {
+                val again = session.readFrame(0)
+                assertContentEquals(first.pixels, again.pixels, "readFrame(0) call ${pass + 2} must be identical")
             }
-            assertTrue(settled is ReadResult.Complete || settled is ReadResult.Incomplete,
-                "frame 0 (the default image) still displays")
         }
     }
 

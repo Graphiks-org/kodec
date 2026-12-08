@@ -256,7 +256,12 @@ kdc_status ensure_open(const kdc_decoder* decoder) {
          * is released (the canvas and metadata own what read needs, and
          * a settled stream is never driven again). */
         decoder->png->progress();
-        if (!decoder->png->staging_ready() && decoder->png->status() == kodec::Status::Success) {
+        if (!decoder->png->staging_ready() && decoder->png->header_seen()) {
+            // Arm the deferred canvas from the walked IDAT header —
+            // whether or not the animation's readiness has settled: the
+            // resumed walk feeds the remaining chunks (the fcTL that
+            // settles an undetermined frame-0 identity included) and the
+            // settled verdict lands here, at end of stream.
             decoder->png->arm_canvas();
             decoder->png->progress();
         }
@@ -389,13 +394,13 @@ kdc_status read_streaming(kdc_decoder* decoder, uint8_t* dst, size_t size, size_
         }
     } else if (decoder->png_live != nullptr) {
         if (!decoder->png_live->frame0_is_default_image()) {
-            /* The live decode is the default image, and this animation's
-             * frames live entirely in fdAT chunks (the spec's "default
-             * image not part of the animation" layout): the canvas rows
-             * are NOT the configured frame's pixels — the streaming
-             * regime has nothing truthful to deliver. The read stays
-             * suspended (nothing written) until end of stream, where the
-             * whole-frame path decodes the frame for real. */
+            /* The canvas rows are not the configured frame's pixels: the
+             * frame-0 identity is undetermined (no fcTL yet) or the
+             * animation's frames live in fdAT chunks — either way the
+             * streaming regime has nothing truthful to deliver. The read
+             * stays suspended (nothing written) until end of stream,
+             * where the whole-frame path decodes the frame for real or
+             * the animation's verdict settles. */
             return KDC_NEED_INPUT;
         }
         kodec::PngStream* png = decoder->png_live;
@@ -406,7 +411,13 @@ kdc_status read_streaming(kdc_decoder* decoder, uint8_t* dst, size_t size, size_
         source = png->canvas().data();
         source_stride = static_cast<size_t>(out_w) * 4u;
         const kodec::Status s = png->settled_status();
-        frame_complete = s == kodec::Status::Success;
+        /* An animation's frame completes at END OF STREAM only: the
+         * num_frames-vs-fcTL-count determination is a whole-stream
+         * property, so a pre-EOF completion could be retracted by the
+         * remaining chunks (the I-4 residue). A static image's rows
+         * decide as they stand — the corpus-pinned behaviour. */
+        frame_complete = s == kodec::Status::Success &&
+                         (!decoder->png_live->animated() || decoder->eof);
         if (s == kodec::Status::ErrorInInput) {
             settled = true;        // the pixel phase died: no more rows will come
             verdict = KDC_CORRUPT;

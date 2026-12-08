@@ -934,6 +934,25 @@
       },
       "requestedColor": null,
       "rowBytes": 0
+    },
+    {
+      "decodeResult": null,
+      "format": null,
+      "frameCount": null,
+      "id": "png.anim.nofctl",
+      "info": null,
+      "openResult": "InvalidInput",
+      "origin": null,
+      "originalAlpha": null,
+      "pixels": null,
+      "rawContainer": {
+        "animated": true,
+        "icc": null,
+        "iccStatus": "absent",
+        "srgb": false
+      },
+      "requestedColor": null,
+      "rowBytes": 0
     }
   ],
   "encode": [

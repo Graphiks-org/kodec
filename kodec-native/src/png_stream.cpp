@@ -146,11 +146,15 @@ bool PngStream::begin_idat(const uint8_t* data, size_t idat) {
         return false;
     }
     /* The animation's verdict at the IDAT transition (mirrors the engine's
-     * open_png): the base frame must be declared (an acTL without its
-     * frame-0 fcTL is an animation without frames), and an interlaced base
-     * image is outside the managed pixel-format scope. Both settle HERE —
-     * before any READY — so a session never reports info these bytes would
-     * retract at end of stream. */
+     * open_png): an interlaced base image is outside the managed
+     * pixel-format scope. For the frame-0 identity the spec needs the
+     * first fcTL: a pre-IDAT fcTL settles it here (the animation's
+     * headers are complete — the info reports READY at the IDAT header,
+     * D6); with no fcTL yet the identity is legally undetermined (the
+     * spec's second layout declares frames after IDAT) and the session
+     * stays SUSPENDED — the info does not report, the reads stay
+     * NEED_INPUT — until the first fcTL arrives or the stream ends. */
+    bool animation_ready = true;
     if (anim_.active) {
         const Status animation = apng_at_idat(anim_, dims_interlace_);
         if (animation != Status::Success) {
@@ -158,6 +162,7 @@ bool PngStream::begin_idat(const uint8_t* data, size_t idat) {
             status_ = animation;
             return false;
         }
+        animation_ready = !anim_.frames.empty();
     }
     /* Metadata: the engine's open_png fields from the same prefix. The
      * libpng queries read the pre-IDAT chunk state (IHDR through the last
@@ -176,7 +181,11 @@ bool PngStream::begin_idat(const uint8_t* data, size_t idat) {
     const std::vector<uint8_t> icc = raw_icc(data, idat_offset_);
     metadata_.icc = icc;
     metadata_.color_kind = !icc.empty() ? 2 : (png_get_valid(png, info, PNG_INFO_sRGB) ? 1 : 0);
-    status_ = Status::Success;
+    // The verdict settles READY only when the animation's headers are
+    // complete; an undetermined frame-0 identity keeps the session
+    // suspended (IncompleteInput → NEED_INPUT) until the first fcTL or
+    // end of stream — never a READY the remaining stream could retract.
+    status_ = animation_ready ? Status::Success : Status::IncompleteInput;
     return true;
 }
 
@@ -208,8 +217,12 @@ Status PngStream::settled_status() const {
 
 bool PngStream::progress() {
     if (definitive_) return false;      // settled verdict: sticky
-    if (feeding_done_ || aborted_) return header_ok_;  // nothing more to feed
-    if (header_ok_ && !staging_ready_) return true;    // canvas deferred: stop at the IDAT header until arm_canvas()
+    // "Headers complete" = READY: for an animation whose frame-0 identity
+    // is still undetermined the session stays suspended (FALSE — the info
+    // does not report until the first fcTL or end of stream), so neither
+    // early return can promise a READY the remaining stream could retract.
+    if (feeding_done_ || aborted_) return header_ok_ && status_ == Status::Success;
+    if (header_ok_ && !staging_ready_) return status_ == Status::Success;  // canvas deferred: stop at the IDAT header until arm_canvas()
     const uint8_t* data = nullptr;
     size_t size = 0;
     ring_.whole(&data, &size);
@@ -302,6 +315,12 @@ bool PngStream::progress() {
                     status_ = animation;
                     return false;
                 }
+                // The first fcTL completes the animation's headers: the
+                // suspended session settles READY here (the frame-0
+                // identity is known — the default image's frame or an
+                // fdAT frame).
+                if (header_ok_ && status_ != Status::Success && anim_.active && !anim_.frames.empty())
+                    status_ = Status::Success;
             }
             const size_t header_end = chunk.offset + 8;
             const size_t chunk_end = chunk.complete ? header_end + chunk.length + 4 : size;
@@ -358,7 +377,11 @@ bool PngStream::progress() {
                 return false;
             }
         }
-        return header_ok_;  // status_ was set to Success by begin_idat
+        // The streaming contract's "headers complete": for an animation
+        // whose frame-0 identity is still undetermined the session stays
+        // suspended (NEED_INPUT — the info does not report until the
+        // first fcTL or end of stream), so a READY can never be retracted.
+        return header_ok_ && status_ == Status::Success;
     } catch (const std::bad_alloc&) {
         /* A prefix scan or the staging canvas ran out of memory:
          * transient by contract, the replay starts from byte 0. */

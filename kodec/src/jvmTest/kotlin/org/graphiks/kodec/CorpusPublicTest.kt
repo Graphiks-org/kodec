@@ -17,7 +17,7 @@ import org.graphiks.kodec.internal.jvm.KodecLibrary
  * verdict mapping: native Success → `Complete`, IncompleteInput → `TRUNCATED`,
  * InvalidInput/ErrorInInput → `CORRUPT`, Unimplemented/Unsupported → `UNSUPPORTED_FEATURE`.
  *
- * Same accounting discipline, hard-gated: 4178 cases, 0 failures, 345 skipped (342 BGRA
+ * Same accounting discipline, hard-gated: 4179 cases, 0 failures, 345 skipped (342 BGRA
  * rows replayed for the OPEN verdict only — their decode is the Kotlin `toPixelFormat`
  * layer, spec §2; 3 capability ids not executed at all), 2656 golden
  * comparisons (2137 rows against their own golden + 514 re-comparisons against the
@@ -164,7 +164,7 @@ class CorpusPublicTest {
         // The stride-artifact class is a property of the frozen capture: gate it.
         assertEquals(514, strideResolved, "unaligned-stride sibling-resolved count drifted")
         // The frozen-corpus gates — any drift is an unexamined change.
-        assertEquals(4178, cases.size, "case count drifted")
+        assertEquals(4179, cases.size, "case count drifted")
         assertEquals(342, bgraSkipped, "BGRA skip count drifted")
         assertEquals(3, capabilitySkipped, "capability skip count drifted")
         // The non-native disposition is gone (the T7 flip): every format decodes
@@ -187,8 +187,8 @@ class CorpusPublicTest {
         assertEquals(778, completeDecodes, "Complete-decode count drifted")
         // 3831 replayed rows + 342 BGRA rows: every case's open verdict goes
         // through the public mapping exactly once.
-        assertEquals(4175, openVerdictsAsserted, "open-verdict count drifted")
-        assertEquals(1201, failedOpenProbes, "failed-open probe count drifted")
+        assertEquals(4176, openVerdictsAsserted, "open-verdict count drifted")
+        assertEquals(1202, failedOpenProbes, "failed-open probe count drifted")
         val dashRows = cases.count { it.decode == "-" }
         val failedOpens = cases.count { it.open != "Success" }
         println(

@@ -167,7 +167,13 @@ struct ApngScan {
     uint32_t num_plays = 0;
     uint32_t expected_seq = 0;    // the next fcTL/fdAT sequence number
     bool saw_idat = false;        // frame 0's fcTL must precede it
-    bool default_image_is_frame0 = true;  // an fcTL before IDAT makes the default image frame 0
+    /* TRUE only once an fcTL BEFORE IDAT has been fed: the default image
+     * is that fcTL's frame 0. FALSE while the frame-0 identity is
+     * undetermined (no fcTL yet — the spec's second layout legitimately
+     * declares every frame after the IDAT chunks) and for every frame the
+     * default image does not carry. The streaming regime gates on it:
+     * until TRUE, the canvas rows are nobody's frame pixels. */
+    bool default_image_is_frame0 = false;
     int canvas_width = 0, canvas_height = 0;  // the IHDR canvas (set at IHDR)
     std::vector<ApngFrame> frame_data;
     std::vector<FrameMeta> frames;
@@ -352,12 +358,28 @@ public:
     Status decode_frame_rgba(uint8_t* dst, size_t size, size_t stride, int index) override;
 
     /* Whether frame 0's pixels are the default image (the base decode).
-       False only for an animation whose frames are entirely fdAT frames
-       (the spec's "default image not part of the animation" layout) —
-       the facade routes frame reads by it, and the streaming regime (the
-       live base decode) has nothing truthful to deliver for such a
-       frame before end of stream. */
+       TRUE for a static image and for an animation that declared the
+       default image as frame 0 (an fcTL before IDAT — fed before the IDAT
+       header, so the answer is settled at regime entry). FALSE while the
+       frame-0 identity is undetermined (no fcTL yet) and for an animation
+       whose frames live entirely in fdAT chunks (the spec's "default
+       image not part of the animation" layout) — the facade gates the
+       streaming regime on it: until TRUE, the canvas rows are nobody's
+       frame pixels, and a frame whose data is pending stays suspended
+       until the whole-frame path decodes it at end of stream. */
     bool frame0_is_default_image() const { return !anim_.active || anim_.default_image_is_frame0; }
+
+    /* Whether an acTL made this an animated PNG session (the streaming
+       regime's completion rule: an animation's frame settles at end of
+       stream — the num_frames-vs-fcTL-count determination is a
+       whole-stream property — while a static image's rows decide, as the
+       corpus pins). */
+    bool animated() const { return anim_.active; }
+
+    /* The IDAT header was walked (the canvas geometry is known): the
+       end-of-stream open arms the deferred canvas from it, whether or
+       not the animation's readiness has settled. */
+    bool header_seen() const { return header_ok_; }
 
     struct PngOwner;  // libpng read struct; defined in png_stream.cpp
 
