@@ -42,7 +42,7 @@ index the decode test replays):
   decode) against `test-data` images.
 - `malformed_input` — replays truncated and corrupted inputs at the backend
   layer; every failure must be a clean rejected status, never a crash.
-- `corpus_decode` — replays the 4,178 decode observations of `test-data`:
+- `corpus_decode` — replays the 4,179 decode observations of `test-data`:
   each case twice in the whole-file feeding mode, then once under each
   alternative feeding mode, then the truncation sweep (see Streaming
   below). Statuses, `kdc_info` fields and pixel bytes are compared between
@@ -75,17 +75,24 @@ call may be retried).
 Info readiness (decision D6) is per format: JPEG and PNG parse their
 headers as the bytes arrive, so `kdc_decoder_info` may return
 `KDC_INFO_READY` before EOF — JPEG once the headers through SOS are
-parsed, PNG at the first IDAT header — and for an animated PNG that info
-already carries the animation's header facts (the acTL's frame count and
-the mapped repetition: the acTL precedes IDAT). The frame TABLE itself is
+parsed, PNG at the first IDAT header — and for an animated PNG whose
+default image is declared frame 0 (an fcTL before IDAT) that info already
+carries the animation's header facts (the acTL's frame count and the
+mapped repetition). An animation whose frame-0 declaration is still
+pending — no fcTL at the IDAT header, which the spec's second layout (the
+default image not part of the animation) makes legal — is legally
+indeterminate: the info does not report (the session stays suspended,
+NEED_INPUT) until the first fcTL arrives or end of stream, so a READY can
+never be retracted by the remaining stream. The frame TABLE itself is
 end-of-stream gated (kodec.h). WebP keeps the whole-input path (GIF, a
 later plan's format, would do the same) and reports the info only at EOF.
 A definitive pre-EOF header verdict (a corrupt header, a malformed
 animation — an acTL lie about its frames, a datastream sequence gap, an
-animation without its base frame — an out-of-envelope or over-limit
-dimension) is sticky and matches the end-of-stream verdict: the same
-bytes decide both. A truncated header, by contrast, is a suspension, not
-a verdict.
+out-of-envelope or over-limit dimension) is sticky and matches the
+end-of-stream verdict: the same bytes decide both. An acTL whose declared
+frame never arrived is indeterminate pre-EOF and settles CORRUPT at end of
+stream (the lie is only provable once the stream ends). A truncated
+header, by contrast, is a suspension, not a verdict.
 
 Rows also stream before EOF for the true streaming formats (spec §6.2):
 once the info is READY and a configure succeeded, a JPEG/PNG session
@@ -94,6 +101,10 @@ rows as they are produced, at most `max_rows` per read, resuming after
 the previous read (`KDC_ROWS` while rows flow, `KDC_NEED_INPUT` when the
 ring is exhausted and the decode suspended, `KDC_FRAME_DONE` once the
 frame is complete and fully delivered; a frame may complete before EOF).
+An ANIMATED PNG's frame completes at end of stream only — the
+num_frames-vs-fcTL-count determination is a whole-stream property, so the
+rows flow but the acceptance never lands before EOF (a static image keeps
+the rows-decide rule).
 `kdc_decoder_profile` is stream metadata too: served pre-EOF once the
 JPEG APP2 set (at SOS) or the PNG iCCP (before the first IDAT) is
 complete. The PNG staging canvas — the one w×4×h allocation — is
@@ -101,7 +112,7 @@ deferred to the first read or end of stream, so a pre-EOF info poll
 never allocates it. WebP reads stay one-shot at EOF (whole file at open,
 D6).
 
-Feeding-mode invariants, enforced by `corpus_decode` over all 4,178
+Feeding-mode invariants, enforced by `corpus_decode` over all 4,179
 corpus cases: every pass polls `kdc_info` after every push (driving the
 streaming adapters for real), and whatever the feeding mode — whole file
 (twice), 1 byte, 64 KiB chunks, or seeded pseudo-random chunks of 1..64

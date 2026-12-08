@@ -173,19 +173,20 @@ above:
   refusal it recorded is the behaviour this round replaces; its pixel
   expectations (captured with the original import) are unchanged and now
   arbitrated as frame 0.
-- Fix round (still 2026-12-08): the corpus row `png.anim.nofctl` was
-  replaced 1-for-1 by `png.anim.hugeframes` (same disposition class, all
-  counts identical). The fix round accepts the spec's second layout (the
-  default image not part of the animation — every fcTL after IDAT), so an
-  acTL with no fcTL is only provably malformed at end of stream; the
-  headers-only public probe answers Success for `png.anim.nofctl`'s
-  headers, and the row's open cell no longer described the public route.
-  `png.anim.hugeframes` (num_frames above the spec's unsigned-int range)
-  refuses at the acTL scan, before any READY — the same harness-clean,
-  public-clean disposition. The `png.anim.nofctl` fixture stays, pinned by
-  the engine/session tests; the malformed shapes whose verdicts only
-  surface at end of stream stay engine-fixture pins (not corpus rows) by
-  the same discipline.
+- Fix rounds (still 2026-12-08): the corpus row `png.anim.nofctl` —
+  Review Focus 3's first shape (an acTL, no fcTL anywhere) — carries its
+  truthful open cell, `InvalidInput`: the spec's second layout (the
+  default image not part of the animation — every fcTL after IDAT) makes
+  "no fcTL yet" legally indeterminate at the headers, so the session
+  withholds its info pre-EOF and the declared frame's absence settles
+  CORRUPT at end of stream (the probe drives the suspended session to EOF
+  and the verdict throws through it). `png.anim.hugeframes` (num_frames
+  above the spec's unsigned-int range) refuses at the acTL scan, before
+  any READY — a different class (the range refusal), so both rows are
+  carried beside each other. The malformed shapes whose verdicts surface
+  mid-container (the sequence gap, the acTL lies provable from the chunks
+  themselves) are corpus rows too; the remaining engine-fixture pins are
+  the interlaced and truncated shapes.
 - More fix-round fixtures (same generator, same pin discipline):
   `png.anim.palette.png` and `png.anim.trns.png` (a valid animation over an
   8-bpp palette base, the latter with per-entry tRNS alphas — the fdAT
