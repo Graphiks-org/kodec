@@ -52,7 +52,7 @@ internal class PullReader(private val source: RawSource, private val scratch: Bu
      *  (mandrill.wbmp), `81 02` is 130; SkWbmpCodec.cpp:56-73 (`n = (n << 7) |
      *  (data & 0x7F)`) and the predecessor's WBMP reader agree. (The original
      *  lowest-first reading decoded every real WBMP with a side ≥ 128 as garbage —
-     *  mandrill 4×4 instead of 512×512, the T3 review's B1.) */
+     *  mandrill 4×4 instead of 512×512.) */
     fun uintvar(): Long? {
         var value = 0L
         var groups = 0

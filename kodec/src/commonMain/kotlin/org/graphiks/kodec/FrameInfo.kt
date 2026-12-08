@@ -35,9 +35,11 @@ public class FrameInfo internal constructor(
     /**
      * How long the frame is displayed, in [kotlin.time.Duration] units.
      *
-     * Engine-routed formats (GIF/BMP/ICO/WBMP) report `0` here today: the
-     * timing/disposal/blend axis is not on the engine SPI yet — a documented
-     * v0.1 gap (the README carries the same note).
+     * GIF carries the file's real GCE delay here (engine → SPI → public);
+     * the other engine-routed formats (BMP/ICO/WBMP) and the native-routed
+     * ones report `0` — no per-frame timing on those paths. The remaining
+     * per-frame metadata (disposal/blend) is a small SPI addition queued
+     * after this plan (the README carries the same note).
      */
     public val duration: kotlin.time.Duration,
 
