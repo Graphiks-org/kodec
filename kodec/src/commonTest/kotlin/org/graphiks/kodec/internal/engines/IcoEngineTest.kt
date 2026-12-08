@@ -311,8 +311,10 @@ class IcoEngineTest {
     @Test
     fun mixedSizesAndFormatsDecodeAnyOrder() {
         // M6b: three sizes and three formats (8-bpp palette, 24-bpp truecolour,
-        // 32-bpp alpha) in one directory — the SPI facts name the first entry, each
-        // frame decodes at its own DIB geometry.
+        // 32-bpp alpha) in one directory — the FRAME ORDER is the largest area
+        // first (the SkCodec-compatible policy, SkIcoCodec.cpp:202-206): frame 0 =
+        // the 4×2 wide entry, then the two 2×2 (ties keep the file order), each
+        // frame decoding at its own DIB geometry.
         val small = IcoEntry(
             2, 2,
             icoBmpEntry(2, 2, 8, xor8(2, 2, listOf(intArrayOf(1, 1), intArrayOf(1, 1))), palette = greyPalette(2)),
@@ -327,18 +329,43 @@ class IcoEngineTest {
         )
         val engine = icoOpen(icoFile(listOf(small, wide, alpha)))
         assertEquals(3, engine.frameCount)
-        assertEquals(2, engine.width, "the SPI facts = the FIRST entry")
+        assertEquals(4, engine.width, "the SPI facts = the LARGEST entry (the SkCodec policy)")
         assertEquals(2, engine.height)
         val wideBuffer = ByteArray(4 * 4 * 2)
-        assertEquals(EngineStatus.Done, engine.read(1, wideBuffer, 0, 16, 2).status)
+        assertEquals(EngineStatus.Done, engine.read(0, wideBuffer, 0, 16, 2).status)
         assertEquals(listOf(10, 11, 12, 255), pixel(wideBuffer, 4, 0, 0), "24-bpp truecolour (R, G, B, opaque)")
         assertEquals(listOf(13, 14, 15, 255), pixel(wideBuffer, 4, 1, 3), "24-bpp image row 1")
         val alphaBuffer = ByteArray(2 * 4 * 2)
         assertEquals(EngineStatus.Done, engine.read(2, alphaBuffer, 0, 8, 2).status)
         assertEquals(listOf(12, 11, 10, 128), pixel(alphaBuffer, 2, 0, 0), "32-bpp alpha stands")
         val smallBuffer = ByteArray(2 * 4 * 2)
-        assertEquals(EngineStatus.Done, engine.read(0, smallBuffer, 0, 8, 2).status)
+        assertEquals(EngineStatus.Done, engine.read(1, smallBuffer, 0, 8, 2).status)
         assertEquals(1, pixel(smallBuffer, 2, 0, 0)[0], "8-bpp palette frame")
+        engine.close()
+    }
+
+    @Test
+    fun frameOrderIsLargestEntryFirst() {
+        // B2 (the T3 review): the frame order = the LARGEST area first — the
+        // SkCodec-compatible policy (SkIcoCodec.cpp:202-206 « the largest candidate
+        // image by default »), ties keeping the file order. The canonical icon
+        // layout 16/32/48/64/128 must serve 128×128 as frame 0 — the original
+        // file-order policy served the first (16×16) entry.
+        val e16 = IcoEntry(16, 16, icoBmpEntry(16, 16, 32, xor32(16, 16, List(16) { IntArray(16) { 0xFF000000.toInt() } })))
+        val e128 = IcoEntry(128, 128, icoBmpEntry(128, 128, 32, xor32(128, 128, List(128) { IntArray(128) { 0xFF00FF00.toInt() } })))
+        val e48 = IcoEntry(48, 48, icoBmpEntry(48, 48, 32, xor32(48, 48, List(48) { IntArray(48) { 0xFF0000FF.toInt() } })))
+        val engine = icoOpen(icoFile(listOf(e16, e128, e48)))
+        assertEquals(3, engine.frameCount)
+        assertEquals(128, engine.width, "frame 0 = the largest entry (128×128)")
+        assertEquals(128, engine.height)
+        // the file order inside the ties: not exercised here (all areas distinct),
+        // the frame list by area desc = [128, 48, 16]
+        val buffer = ByteArray(48 * 48 * 4)
+        assertEquals(EngineStatus.Done, engine.read(1, buffer, 0, 48 * 4, 48).status)
+        assertEquals(listOf(255, 0, 0, 255), pixel(buffer, 48, 0, 0),
+            "frame 1 = the 48×48 entry (the 0xFF0000FF corner pixel: A=FF, B=00, G=00, R=FF — red)")
+        val b16 = ByteArray(16 * 16 * 4)
+        assertEquals(EngineStatus.Done, engine.read(2, b16, 0, 16 * 4, 16).status)
         engine.close()
     }
 

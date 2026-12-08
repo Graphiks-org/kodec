@@ -12,6 +12,16 @@ import org.graphiks.kodec.ImageSize
  * frame ([frameCount] = the entry count, any-order reads, out-of-range →
  * [EngineStatus.InvalidArgument]).
  *
+ * **Frame order = the LARGEST area first** (the SkCodec-compatible policy,
+ * SkIcoCodec.cpp:202-206 « the largest candidate image by default »): the entries are
+ * re-ordered by declared area descending at open, ties keeping the file order. Frame
+ * 0 is therefore the largest entry — what codec/, SkCodec and Pillow serve as the
+ * icon's primary image — and the other entries remain accessible by index in that
+ * order. (The original file-order policy served frame 0 = the first, usually 16×16,
+ * entry — the T3 review's B2: the canonical Windows icon layout 16…256 regressed to
+ * its smallest entry.) Every entry stays decoded by index exactly as stored; only the
+ * FRAME ORDER changes, not the pixels.
+ *
  * **What is read when.** The native session seeks, so its D6 reads every entry header
  * at open; a pull [RawSource] is forward-only, so this mirror parses the directory at
  * open and then streams the body region into a cache — a read of frame k pulls the
@@ -465,6 +475,12 @@ internal class IcoEngine private constructor(
                 val imageOffset = (at(12)) or (at(13) shl 8) or (at(14) shl 16) or (at(15) shl 24)
                 entries.add(Entry(width, height, bytesInRes.toLong() and 0xFFFFFFFFL, imageOffset.toLong() and 0xFFFFFFFFL))
             }
+            // Frame order = the largest area first (the SkCodec-compatible policy —
+            // SkIcoCodec serves the largest candidate by default; the predecessor
+            // parity contract), ties keeping the file order (sortByDescending is
+            // stable). The per-entry decode is untouched: only the frame indexing
+            // changes.
+            entries.sortByDescending { it.width.toLong() * it.height }
             return EngineOpen.Ready(IcoEngine(source, scratch, entries))
         }
     }

@@ -7,9 +7,9 @@ import kotlinx.io.RawSource
  * A minimal pull-reader over an engine's [RawSource]: bytes arrive through [Buffer]
  * scratch (refilled with the at-most-one-segment loop kotlinx-io requires) and the
  * little-endian integer reads cover the DIB header fields, while [uintvar] covers the
- * WBMP multi-byte rule (7 bits per byte, lowest group first, bit 7 = continuation).
- * Multi-byte accumulations saturate instead of wrapping negative: an absurd field is
- * the caller's limit verdict, never a negative dimension (design §6.6 #11).
+ * WBMP multi-byte rule (7 bits per byte, MOST-significant group first, bit 7 =
+ * continuation). Multi-byte accumulations saturate instead of wrapping negative: an
+ * absurd field is the caller's limit verdict, never a negative dimension (design §6.6 #11).
  */
 internal class PullReader(private val source: RawSource, private val scratch: Buffer) {
 
@@ -47,24 +47,35 @@ internal class PullReader(private val source: RawSource, private val scratch: Bu
         return out
     }
 
-    /** The WBMP multi-byte integer (7-bit groups, lowest first, bit 7 = continuation). */
+    /** The WBMP multi-byte integer (7-bit groups, MOST-significant group first, bit 7
+     *  = continuation): the first octet carries the highest group — `84 00` is 512
+     *  (mandrill.wbmp), `81 02` is 130; SkWbmpCodec.cpp:56-73 (`n = (n << 7) |
+     *  (data & 0x7F)`) and the predecessor's WBMP reader agree. (The original
+     *  lowest-first reading decoded every real WBMP with a side ≥ 128 as garbage —
+     *  mandrill 4×4 instead of 512×512, the T3 review's B1.) */
     fun uintvar(): Long? {
         var value = 0L
-        var shift = 0L
+        var groups = 0
         while (true) {
-            if (shift >= 63L) {
+            val b = byte() ?: return null
+            if (groups == 9) {
                 // A tenth group would land at (or past) bit 63 — saturate, but still
-                // consume the group so the stream stays aligned (R2: `80×9 01` must
-                // yield the Limit verdict, not a wrapped 0×1 or a shifted stream).
-                var tail = byte() ?: return null
+                // consume the group so the stream stays aligned (the caller's Limit
+                // verdict, never a wrapped value or a shifted stream).
+                var tail = b
                 while (tail.toInt() and 0x80 != 0) tail = byte() ?: return null
                 return Long.MAX_VALUE
             }
-            val b = byte() ?: return null
-            value += (b.toLong() and 0x7F) shl shift.toInt()
+            value = (value shl 7) or (b.toLong() and 0x7F)
+            groups++
             if (b.toInt() and 0x80 == 0) return value
-            shift += 7
-            if (value < 0) return Long.MAX_VALUE // saturate: the caller's limit verdict
+            if (value < 0) {
+                // The shift overflowed 63 bits (a ≥ 10-group value): saturate into the
+                // caller's Limit verdict, consuming the rest of the group run.
+                var tail = byte() ?: return Long.MAX_VALUE
+                while (tail.toInt() and 0x80 != 0) tail = byte() ?: return null
+                return Long.MAX_VALUE
+            }
         }
     }
 
