@@ -70,6 +70,16 @@ const std::set<std::string> kCapabilitySkips = {
     "common/webp.icc.to-srgb",
 };
 
+/* Kotlin-route rows: formats whose decode is the pure-Kotlin engines' domain
+   since the T7 flip (ICO among them). The native session does not serve them —
+   the corpus row's cells (the oracle truth these rows freeze) describe the
+   route the PUBLIC API replays; the native harness asserts its own routing
+   invariant instead: the session must refuse the file. Counted in their own
+   skip bucket, each id matching exactly one TSV row (the closed-list rule). */
+const std::set<std::string> kKotlinRouteSkips = {
+    "common/ico.mixed",
+};
+
 /* Pass/mismatch evidence, printed at the end: the totals guard pins the
    corpus shape, these counters pin what the invariants actually ran. */
 size_t g_passes = 0;         // decoder passes run, all feeding modes together
@@ -782,7 +792,9 @@ int main(int argc, char** argv) {
     size_t skipped = 0;
     size_t bgra_skipped = 0;
     size_t capability_skipped = 0;
+    size_t kotlin_skipped = 0;
     std::map<std::string, size_t> capability_matches;  // occurrences per id in the TSV
+    std::map<std::string, size_t> kotlin_matches;
     for (const Case& c : cases) {
         if (c.color == "BGRA") {
             /* BGRA first: the C contract is RGBA by design, BGRA output is
@@ -803,6 +815,39 @@ int main(int argc, char** argv) {
             ++capability_matches[c.id];
             continue;
         }
+        if (kKotlinRouteSkips.count(c.id) != 0) {
+            /* The Kotlin engines' format: the native session must refuse it —
+               the routing invariant (the format decodes through the public
+               adapter's Kotlin route, never through libkodec). The refusal is
+               the check; the row's oracle truth is arbitrated by the public
+               replay (CorpusPublicTest). */
+            std::vector<uint8_t> encoded;
+            if (!read_bytes(test_data / c.file, encoded)) {
+                std::printf("FAIL %s: unreadable image: %s\n", c.id.c_str(), c.file.c_str());
+                ++failures;
+                continue;
+            }
+            kdc_decoder* d = kdc_decoder_new();
+            kdc_status pushed = d ? kdc_decoder_push(d, encoded.data(), (int32_t)encoded.size())
+                                  : KDC_INTERNAL;
+            kdc_decoder_eof(d);
+            kdc_info info{};
+            const kdc_status open = d ? kdc_decoder_info(d, &info) : KDC_INTERNAL;
+            kdc_decoder_free(d);
+            if (open != KDC_UNSUPPORTED) {
+                std::printf("FAIL %s: the native session must refuse a Kotlin-route format, got %s\n",
+                            c.id.c_str(), map_open(open));
+                ++failures;
+                continue;
+            }
+            (void)pushed;
+            std::printf("SKIPPED %s (Kotlin-engine format: the native session refuses it — asserted)\n",
+                        c.id.c_str());
+            ++skipped;
+            ++kotlin_skipped;
+            ++kotlin_matches[c.id];
+            continue;
+        }
         if (case_fails(c, corpus_dir, test_data)) ++failures;
     }
     /* The capability list must actually have matched: each id must
@@ -817,6 +862,14 @@ int main(int argc, char** argv) {
             ++failures;
         }
     }
+    for (const std::string& id : kKotlinRouteSkips) {
+        const size_t matched = kotlin_matches[id];
+        if (matched != 1) {
+            std::printf("FAIL kotlin-route list: %s found %zu times in the TSV (expected 1)\n",
+                        id.c_str(), matched);
+            ++failures;
+        }
+    }
     /* Truncation sweep (no-crash, statuses bounded, monotone rows): its
        failures count in the same total as the per-case ones. */
     failures += truncation_sweep_fails(cases, test_data);
@@ -825,15 +878,16 @@ int main(int argc, char** argv) {
        The skipped count can only GO DOWN: a regression adds failures,
        never new skips (the two skip lists above are closed). The split is
        printed to make drift visible. */
-    constexpr size_t kExpectedCases = 4172;
-    constexpr size_t kExpectedSkipped = 346;
+    constexpr size_t kExpectedCases = 4173;
+    constexpr size_t kExpectedSkipped = 347;
     if (cases.size() != kExpectedCases || skipped != kExpectedSkipped) {
         std::printf("FAIL totals: expected %zu cases / %zu skipped, got %zu cases / %zu skipped\n",
                     kExpectedCases, kExpectedSkipped, cases.size(), skipped);
         ++failures;
     }
-    std::printf("corpus: %zu cases, %zu failures, %zu skipped (BGRA skipped: %zu, capability skipped: %zu)\n",
-                cases.size(), failures, skipped, bgra_skipped, capability_skipped);
+    std::printf("corpus: %zu cases, %zu failures, %zu skipped (BGRA skipped: %zu, capability skipped: %zu, "
+                "kotlin-route skipped: %zu)\n",
+                cases.size(), failures, skipped, bgra_skipped, capability_skipped, kotlin_skipped);
     std::printf("invariants: %zu decoder passes (whole ×2 + 1-byte/64KiB/random-1-64 ×1 per case), "
                 "%zu feeding-mode mismatches\n", g_passes, g_mode_mismatches);
     return failures ? 1 : 0;

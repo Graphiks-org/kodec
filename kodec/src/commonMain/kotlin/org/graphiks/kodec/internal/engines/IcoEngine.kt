@@ -34,9 +34,13 @@ import org.graphiks.kodec.ImageSize
  * XOR rows plus the 1-bit AND-mask rows; it is decoded through
  * [BmpEngine.openEmbeddedDib] over a random-access sub-view of the cached body that
  * cannot leak outside the entry's window. Each engine owns its own [Buffer] scratch
- * (the single-owner discipline). PNG-type payloads and RLE payloads are refused per
- * entry (`Unsupported` — see the task-3 report for the scoping decision and its
- * test-data evidence).
+ * (the single-owner discipline). **Embedded PNG entries** (the K2 round) decode
+ * through the injected [EmbeddedPngDecoder] over the entry's buffered window — the
+ * same native PNG route a top-level PNG streams through on the JVM adapter; with
+ * the hook absent (the pure-Kotlin default) the explicit PNG-typed refusal of the
+ * pre-K2 scoping decision stands per entry (`Unsupported`). RLE payloads are still
+ * refused per entry (`Unsupported` — see the task-3 report for the scoping decision
+ * and its test-data evidence).
  *
  * **AND-mask combination rule** (spec + common practice, verified in the task-3
  * report): a 32-bpp entry carries a real alpha channel and its AND mask is ignored
@@ -61,6 +65,7 @@ internal class IcoEngine private constructor(
     private val source: RawSource,
     private val scratch: Buffer,
     private val entries: List<Entry>,
+    private val pngDecoder: EmbeddedPngDecoder?,
 ) : ImageEngine {
 
     /** One ICONDIRENTRY: the declared canvas and the payload's extent. */
@@ -91,9 +96,12 @@ internal class IcoEngine private constructor(
      * dispatch, validation and refusal logic the decode will run — and cached per
      * frame: the parse happens LAZILY, on the first `frameSize` call for that frame
      * (never for every frame at once), and it READS the source forward (the body
-     * cache grows through the entry's DIB header — a read side-effect, bounded at
-     * 124 bytes, the V5 header maximum; the pixel payload is not pulled). When the
-     * DIB cannot be parsed (a truncated header) or is refused, the decode fails
+     * cache grows through the entry's header — a read side-effect, bounded at
+     * 124 bytes for a DIB and 24 for a PNG's IHDR dimensions; the pixel payload is
+     * not pulled). A PNG-typed entry answers the IHDR's truth the same way (the
+     * embedded header wins; [EmbeddedPngDecoder] is not consulted — the dimensions
+     * are plain bytes 16..24). When the header cannot be parsed (a truncated
+     * header) or is refused, the decode fails
      * truthfully with nothing written — a failed entry settles with the zero-filled
      * lift of the declared size — so the directory declaration is a safe fallback
      * for the caller's sizing.
@@ -114,11 +122,30 @@ internal class IcoEngine private constructor(
         // fallback here keeps `frameSize` exception-free (the wrapped path then
         // settles the identical refusal, the lift sized by the same `declared`).
         if (startsInsideDirectory(entry)) return declared
-        // G2: the DIB HEADER is all frameSize needs (124 = the V5 maximum) — the
-        // pixel payload is not pulled at plan time (the D6 read profile).
+        // G2: the HEADER is all frameSize needs — for a DIB payload 124 bytes (the
+        // V5 maximum), for a PNG payload the 24 bytes through the IHDR dimensions.
+        // The pixel payload is not pulled at plan time (the D6 read profile).
         ensureBodyThrough(entry.imageOffset + 124L) // EOF caps the cache
         val available = bodyFilled + bodyStart - entry.imageOffset
         if (available <= 0L) return declared
+        val off = (entry.imageOffset - bodyStart).toInt()
+        if (available >= 24L && bodyCache[off] == 0x89.toByte() && bodyCache[off + 1] == 0x50.toByte()) {
+            // A PNG-typed entry: the produced geometry is the IHDR's truth (the
+            // embedded header wins, the directory declaration is informational —
+            // the same rule the DIB path follows). The dimensions sit 16 bytes in:
+            // signature (8) + length (4) + "IHDR" (4).
+            fun be32(i: Int): Long =
+                (bodyCache[off + i].toLong() and 0xFF) shl 24 or
+                    ((bodyCache[off + i + 1].toLong() and 0xFF) shl 16) or
+                    ((bodyCache[off + i + 2].toLong() and 0xFF) shl 8) or
+                    (bodyCache[off + i + 3].toLong() and 0xFF)
+            val width = be32(16)
+            val height = be32(20)
+            if (width in 1..Int.MAX_VALUE.toLong() && height in 1..Int.MAX_VALUE.toLong()) {
+                return ImageSize(width.toInt(), height.toInt())
+            }
+            return declared // a malformed IHDR: the decode settles the truthful verdict
+        }
         val bounded = WindowSource(
             (entry.imageOffset - bodyStart),
             minOf(entry.bytesInRes, available),
@@ -258,16 +285,15 @@ internal class IcoEngine private constructor(
             return Triple(EngineStatus.InvalidInput, 0, 0)
         }
         val off = (entry.imageOffset - bodyStart).toInt()
-        if (available >= 4 &&
+        val isPngPayload = available >= 8 &&
             bodyCache[off] == 0x89.toByte() && bodyCache[off + 1] == 0x50.toByte() &&
-            bodyCache[off + 2] == 0x4E.toByte() && bodyCache[off + 3] == 0x47.toByte()
-        ) {
-            // The explicit scoping refusal (M4): the PNG magic at the entry offset.
-            entryVerdicts[index] = EngineStatus.Unsupported
-            entryDetails[index] =
-                "a PNG-typed ICO entry needs a PNG decoder (the scoping decision in the task-3 report)"
-            entryDecoded[index] = 0
-            return Triple(EngineStatus.Unsupported, 0, 0)
+            bodyCache[off + 2] == 0x4E.toByte() && bodyCache[off + 3] == 0x47.toByte() &&
+            bodyCache[off + 4] == 0x0D.toByte() && bodyCache[off + 5] == 0x0A.toByte() &&
+            bodyCache[off + 6] == 0x1A.toByte() && bodyCache[off + 7] == 0x0A.toByte()
+        if (isPngPayload) {
+            val decoder = pngDecoder
+                ?: return refusePngPayloadWithoutDecoder(index)
+            return decodePngEntry(index, entry, off, available, decoder)
         }
         // RR1: a window cut by EOF decodes the CACHED PREFIX — the inner engine
         // settles IncompleteInput with the truthful decoded-row count.
@@ -313,6 +339,104 @@ internal class IcoEngine private constructor(
     /** The decoded-canvas budget per entry (M1: products checked in Long → `Limit`). */
     private fun frameBudgetExceeded(width: Int, height: Int): Boolean =
         width.toLong() * 4L * height > MAX_FRAME_BYTES
+
+    /**
+     * The pre-K2 scoping verdict, kept for the pure-Kotlin default (the hook is
+     * null): the PNG magic at the entry offset is RECOGNIZED (a truthful refusal,
+     * not a nonsense DIB-size message); M5: the refusal writes nothing.
+     */
+    private fun refusePngPayloadWithoutDecoder(index: Int): Triple<EngineStatus, Int, Int> {
+        entryVerdicts[index] = EngineStatus.Unsupported
+        entryDetails[index] =
+            "a PNG-typed ICO entry needs a PNG decoder (the scoping decision in the task-3 report)"
+        entryDecoded[index] = 0
+        return Triple(EngineStatus.Unsupported, 0, 0)
+    }
+
+    /**
+     * Decodes a PNG-typed entry through the injected [EmbeddedPngDecoder] (the K2
+     * round): the entry's window is buffered (`[imageOffset, imageOffset +
+     * bytesInRes)`, bounded by the cached body and the [MAX_FRAME_BYTES] budget),
+     * handed to the hook, and the outcome takes the exact place the BmpEngine
+     * product takes for a DIB payload — the same staging, budget guard,
+     * overlap registration and truthful settled verdicts. Returns `(verdict,
+     * decodedRows, topRows)` when the entry itself failed, `null` on success.
+     */
+    private fun decodePngEntry(
+        index: Int,
+        entry: Entry,
+        off: Int,
+        available: Long,
+        decoder: EmbeddedPngDecoder,
+    ): Triple<EngineStatus, Int, Int>? {
+        val windowBytes = minOf(entry.bytesInRes, available)
+        if (windowBytes > MAX_FRAME_BYTES) {
+            entryVerdicts[index] = EngineStatus.Limit
+            entryDetails[index] =
+                "the PNG payload window ($windowBytes bytes) exceeds the frame budget " +
+                    "(${MAX_FRAME_BYTES / (1L shl 20)} MiB)"
+            entryDecoded[index] = 0
+            return Triple(EngineStatus.Limit, 0, 0)
+        }
+        val png = bodyCache.copyOfRange(off, (off + windowBytes).toInt())
+        val inner = when (val opened = decoder.open(png)) {
+            is EngineOpen.Ready -> opened.engine
+            is EngineOpen.Refused -> {
+                entryVerdicts[index] = opened.status
+                entryDetails[index] = opened.detail
+                entryDecoded[index] = 0
+                return Triple(opened.status, 0, 0)
+            }
+        }
+        val width = inner.width
+        val height = inner.height
+        // M1: the embedded geometry can be absurd (the IHDR's own declaration is
+        // the produced truth) — check the Long product BEFORE allocating.
+        val planeBytes = width.toLong() * 4L * height
+        if (frameBudgetExceeded(width, height)) {
+            inner.close()
+            entryVerdicts[index] = EngineStatus.Limit
+            entryDetails[index] =
+                "the decoded canvas $width×$height (${planeBytes / (1L shl 20)} MiB) exceeds the frame budget " +
+                    "(${MAX_FRAME_BYTES / (1L shl 20)} MiB)"
+            entryDecoded[index] = 0
+            return Triple(EngineStatus.Limit, 0, 0)
+        }
+        val plane = ByteArray(planeBytes.toInt())
+        // The inner engine streams rows (a top-down source: the decoded rows are a
+        // TOP prefix — the settled topRows refinement stays the default `rows`).
+        // A settled verdict's `rows` is the frame's DECODED count (the BMP inner's
+        // single-call contract, mirrored across the loop).
+        var delivered = 0
+        var outcome = inner.read(0, plane, 0, width * 4, height)
+        while (outcome.status == EngineStatus.Rows) {
+            val rows = outcome.rows ?: 0
+            if (rows <= 0) { // protocol stall guard: never produced
+                outcome = EngineRead(EngineStatus.Internal, delivered, delivered)
+                break
+            }
+            delivered += rows
+            outcome = inner.read(0, plane, delivered * width * 4, width * 4, height - delivered)
+            if (outcome.status != EngineStatus.Rows) {
+                outcome = outcome.copy(rows = delivered + (outcome.rows ?: 0), topRows = null)
+            }
+        }
+        if (outcome.status == EngineStatus.Done) outcome = outcome.copy(rows = delivered + (outcome.rows ?: 0))
+        inner.close()
+        // The window is spent either way (the BMP path registers after its read
+        // too): a later overlapping entry refuses `InvalidInput` against it.
+        decodedWindows.add(longArrayOf(entry.imageOffset, entry.imageOffset + entry.bytesInRes))
+        if (outcome.status != EngineStatus.Done) {
+            frames[index] = Frame(width, height, plane) // the lift zero-fills the gaps
+            entryVerdicts[index] = outcome.status
+            entryDecoded[index] = outcome.rows ?: 0
+            entryTop[index] = outcome.topRows ?: entryDecoded[index]
+            return Triple(outcome.status, entryDecoded[index], entryTop[index])
+        }
+        // PNG entries carry no AND mask — their own alpha channel is the truth.
+        frames[index] = Frame(width, height, plane)
+        return null
+    }
 
     /**
      * Caches the body region through absolute [end]; `false` when the stream ends
@@ -435,7 +559,11 @@ internal class IcoEngine private constructor(
             prefix.size >= 4 && prefix[0] == 0.toByte() && prefix[1] == 0.toByte() && prefix[3] == 0.toByte() &&
                 (prefix[2] == 1.toByte() || prefix[2] == 2.toByte())
 
-        fun open(source: RawSource, scratch: Buffer): EngineOpen {
+        fun open(
+            source: RawSource,
+            scratch: Buffer,
+            pngDecoder: EmbeddedPngDecoder? = null,
+        ): EngineOpen {
             val reader = PullReader(source, scratch)
 
             // ICONDIR: reserved u16 (= 0), type u16 (1 = icon, 2 = cursor), count u16.
@@ -480,7 +608,7 @@ internal class IcoEngine private constructor(
             // stable). The per-entry decode is untouched: only the frame indexing
             // changes.
             entries.sortByDescending { it.width.toLong() * it.height }
-            return EngineOpen.Ready(IcoEngine(source, scratch, entries))
+            return EngineOpen.Ready(IcoEngine(source, scratch, entries, pngDecoder))
         }
     }
 }

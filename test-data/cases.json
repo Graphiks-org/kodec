@@ -448,6 +448,20 @@
       "sha256": "9153d220949c56c91f0bfbf0832ad40521642444377effc8125094ba055a0964",
       "source": "independent-constructed-container-original-oracle-capture",
       "unsupportedRequest": null
+    },
+    {
+      "file": "images/ico.mixed.ico",
+      "id": "ico.mixed",
+      "rawContainer": {
+        "animated": false,
+        "icc": null,
+        "iccStatus": "absent",
+        "srgb": false
+      },
+      "rowPadding": 3,
+      "sha256": "9cb0e6e1b37c00597d81d1b08265d2692e80c22b41f5dbc4c507ac56c2d86e02",
+      "source": "independent-constructed-container-original-oracle-capture",
+      "unsupportedRequest": null
     }
   ],
   "encode": [

@@ -3,6 +3,7 @@ package org.graphiks.kodec.internal.engines
 import kotlinx.io.Buffer
 import org.graphiks.kodec.AlphaMode
 import org.graphiks.kodec.ImageFormat
+import org.graphiks.kodec.ImageSize
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -402,8 +403,10 @@ class IcoEngineTest {
 
     @Test
     fun pngTypedEntryRefusesUnsupportedWhileTheOthersDecode() {
-        // The scoping decision: PNG-typed payloads (the magic at the entry offset) →
-        // Unsupported, per entry; the BMP entries before and after still decode.
+        // The scoping decision, now the NULL-DEFAULT hook's verdict: without an
+        // injected [EmbeddedPngDecoder] (the pure-Kotlin default) the PNG-typed
+        // payload (the magic at the entry offset) refuses Unsupported, per entry;
+        // the BMP entries before and after still decode.
         val xor = xor8(2, 2, listOf(intArrayOf(0, 0), intArrayOf(1, 1)))
         val engine = icoOpen(
             icoFile(
@@ -420,6 +423,162 @@ class IcoEngineTest {
         assertEquals(EngineStatus.Unsupported, refused.status, "the PNG-typed payload refuses per entry")
         assertEquals(0, refused.rows)
         assertEquals(EngineStatus.Done, engine.read(2, buffer, 0, 8, 2).status, "a deeper frame still decodes")
+        engine.close()
+    }
+
+    // ── embedded PNG entries (the K2 route, fake-injected) ──────────────────
+
+    /** Opens with an injected decoder fake. */
+    private fun icoOpenWith(bytes: ByteArray, decoder: EmbeddedPngDecoder): IcoEngine =
+        when (val opened = IcoEngine.open(ChunkedSource(bytes), Buffer(), decoder)) {
+            is EngineOpen.Ready -> opened.engine as IcoEngine
+            is EngineOpen.Refused -> throw IllegalStateException("unexpected refusal: ${opened.status} ${opened.detail}")
+        }
+
+    /** A fake PNG frame: row 0 renders (y*10, x*3, 7, 255). */
+    private fun fakePngFrame(width: Int, height: Int, settledRows: Int = height): FakePngEngine =
+        FakePngEngine(
+            width,
+            height,
+            rowFill = { y ->
+                ByteArray(width * 4) { i -> when {
+                    i % 4 == 0 -> (y * 10).toByte()
+                    i % 4 == 1 -> ((i / 4) * 3).toByte()
+                    i % 4 == 2 -> 7
+                    else -> 255.toByte()
+                } }
+            },
+            settledRows = settledRows,
+        )
+
+    @Test
+    fun pngPayloadEntryDecodes() {
+        // The hook's Ready engine takes the DIB product's place: the PNG-typed
+        // entry decodes through the fake, the truthfully mapped surface.
+        val png = icoPngEntryBytes(2, 2)
+        val decoder = fakePngDecoder(fakePngFrame(2, 2))
+        val engine = icoOpenWith(icoFile(listOf(IcoEntry(2, 2, png))), decoder)
+        assertEquals(1, engine.frameCount)
+        assertEquals(ImageSize(2, 2), engine.frameSize(0), "the IHDR truth is the produced geometry")
+        val buffer = ByteArray(2 * 4 * 2)
+        assertEquals(EngineStatus.Done, engine.read(0, buffer, 0, 8, 2).status)
+        assertEquals(listOf(0, 0, 7, 255), pixel(buffer, 2, 0, 0), "the fake's row 0")
+        assertEquals(listOf(10, 3, 7, 255), pixel(buffer, 2, 1, 1), "the fake's row 1")
+        engine.close()
+    }
+
+    @Test
+    fun pngPayloadRefusedWritesNothingWithoutTheHook() {
+        // The null default keeps the refusal truthful AND inert: a PNG entry whose
+        // magic carries the full 8-byte signature refuses exactly like the 4-byte
+        // probe (the decode checks the whole signature now).
+        val engine = icoOpen(icoFile(listOf(IcoEntry(2, 2, icoPngEntryBytes(2, 2)))))
+        val buffer = ByteArray(2 * 4 * 2) { 0x5A.toByte() }
+        assertEquals(EngineStatus.Unsupported, engine.read(0, buffer, 0, 8, 2).status)
+        assertTrue(buffer.all { it == 0x5A.toByte() }, "a refusal writes nothing (kodec.h)")
+        assertTrue(engine.refusalDetail(0)!!.contains("PNG decoder"), "the explicit PNG-type refusal")
+        engine.close()
+    }
+
+    @Test
+    fun pngPayloadTruncatedTruthful() {
+        // The fake settles IncompleteInput after 1 of 2 rows: the entry settles
+        // IncompleteInput with the DECODED-row count, the decoded row at its
+        // position, the never-decoded row zero-filled.
+        val png = icoPngEntryBytes(2, 2)
+        val decoder = fakePngDecoder(fakePngFrame(2, 2, settledRows = 1))
+        val engine = icoOpenWith(icoFile(listOf(IcoEntry(2, 2, png))), decoder)
+        val buffer = ByteArray(2 * 4 * 2) { 0x5A.toByte() }
+        val read = engine.read(0, buffer, 0, 8, 2)
+        assertEquals(EngineStatus.IncompleteInput, read.status)
+        assertEquals(1, read.rows, "the decoded-row truth crosses the hook")
+        assertEquals(listOf(0, 0, 7, 255), pixel(buffer, 2, 0, 0), "the decoded row lifts")
+        assertEquals(listOf(0, 0, 0, 0), pixel(buffer, 2, 1, 1), "the never-decoded row zero-fills")
+        engine.close()
+    }
+
+    @Test
+    fun pngPayloadHookRefusalCrossesVerbatim() {
+        // A hook REFUSAL (the real adapter's mapped verdicts: truncated
+        // internals, invalid bytes, limits) settles the entry with the mapped
+        // verdict, the other frames untouched.
+        val png = icoPngEntryBytes(2, 2)
+        val refusing = EmbeddedPngDecoder { _ ->
+            EngineOpen.Refused(EngineStatus.InvalidInput, "the embedded PNG payload is corrupt")
+        }
+        val engine = icoOpenWith(
+            icoFile(listOf(IcoEntry(2, 2, png), IcoEntry(2, 2, icoBmpEntry(2, 2, 8, xor8(2, 2, listOf(intArrayOf(1), intArrayOf(1))))))),
+            refusing,
+        )
+        val buffer = ByteArray(2 * 4 * 2) { 0x5A.toByte() }
+        assertEquals(EngineStatus.InvalidInput, engine.read(0, buffer, 0, 8, 2).status, "the mapped refusal")
+        assertTrue(engine.refusalDetail(0)!!.contains("corrupt"), "the hook's detail crosses")
+        assertEquals(EngineStatus.Done, engine.read(1, buffer, 0, 8, 2).status, "the sibling frame decodes")
+        engine.close()
+    }
+
+    @Test
+    fun pngPayloadLargestFirstOrderPreserved() {
+        // The frame order stays the largest area first (the SkCodec policy) with a
+        // PNG entry in the mix: the PNG 128 entry serves frame 0 (SkCodec's own
+        // pick), the BMP entries follow in the area order; the FILE layout is
+        // untouched (the entries decode by index exactly as stored).
+        val e16 = IcoEntry(16, 16, icoBmpEntry(16, 16, 32, xor32(16, 16, List(16) { IntArray(16) { 0xFF000000.toInt() } })))
+        val png128 = IcoEntry(128, 128, icoPngEntryBytes(128, 128))
+        val e48 = IcoEntry(48, 48, icoBmpEntry(48, 48, 32, xor32(48, 48, List(48) { IntArray(48) { 0xFF0000FF.toInt() } })))
+        val decoder = fakePngDecoder(fakePngFrame(128, 128))
+        val engine = icoOpenWith(icoFile(listOf(e16, png128, e48)), decoder)
+        assertEquals(3, engine.frameCount)
+        assertEquals(128, engine.width, "frame 0 = the largest entry (the 128×128 PNG)")
+        assertEquals(ImageSize(128, 128), engine.frameSize(0), "the PNG frame at the IHDR truth")
+        assertEquals(ImageSize(48, 48), engine.frameSize(1), "frame 1 = the 48×48 BMP (area order)")
+        assertEquals(ImageSize(16, 16), engine.frameSize(2), "frame 2 = the 16×16 BMP")
+        val pngBuffer = ByteArray(128 * 4 * 128)
+        assertEquals(EngineStatus.Done, engine.read(0, pngBuffer, 0, 128 * 4, 128).status)
+        assertEquals(listOf(0, 0, 7, 255), pixel(pngBuffer, 128, 0, 0), "the PNG frame's fake pixels")
+        val bmpBuffer = ByteArray(48 * 48 * 4)
+        assertEquals(EngineStatus.Done, engine.read(1, bmpBuffer, 0, 48 * 4, 48).status)
+        assertEquals(listOf(255, 0, 0, 255), pixel(bmpBuffer, 48, 0, 0), "the BMP frame's real pixels (red)")
+        engine.close()
+    }
+
+    @Test
+    fun overlappingPngWindowRefused() {
+        // The overlapping-window refusal stands for PNG-typed entries: a second
+        // entry whose window PARTIALLY overlaps the decoded PNG window (a start
+        // inside it, a different end) refuses InvalidInput, the decoded PNG frame
+        // untouched.
+        val png = icoPngEntryBytes(2, 2)
+        val bmp = icoBmpEntry(2, 2, 8, xor8(2, 2, listOf(intArrayOf(1), intArrayOf(1))))
+        val engine = icoOpenWith(
+            icoFile(
+                listOf(
+                    IcoEntry(2, 2, png),
+                    // The payload starts inside the PNG's window and ends after it:
+                    // a partial overlap (byte-identical duplicates stay allowed).
+                    IcoEntry(2, 2, bmp, offset = 54L + 8L, declaredSize = png.size.toLong()),
+                    IcoEntry(2, 2, bmp),
+                ),
+            ),
+            fakePngDecoder(fakePngFrame(2, 2)),
+        )
+        val buffer = ByteArray(2 * 4 * 2)
+        assertEquals(EngineStatus.Done, engine.read(0, buffer, 0, 8, 2).status, "the PNG frame decodes")
+        val refused = engine.read(1, buffer, 0, 8, 2)
+        assertEquals(EngineStatus.InvalidInput, refused.status, "the overlap refusal stands")
+        assertTrue(engine.refusalDetail(1)!!.contains("overlaps"), "the truthful overlap detail")
+        engine.close()
+    }
+
+    @Test
+    fun pngFrameSizeLiesByTheIhdrTruthNotTheDirectory() {
+        // The lying-directory rule, PNG flavor: the directory declares 32×32, the
+        // embedded IHDR declares 64×64 — frameSize answers the IHDR truth (the
+        // embedded header wins; the directory declaration is informational), and
+        // `frameSize` needs no decoder at all (plain header bytes).
+        val png = icoPngEntryBytes(64, 64)
+        val engine = icoOpenWith(icoFile(listOf(IcoEntry(32, 32, png))), fakePngDecoder(fakePngFrame(64, 64)))
+        assertEquals(ImageSize(64, 64), engine.frameSize(0), "the IHDR truth")
         engine.close()
     }
 

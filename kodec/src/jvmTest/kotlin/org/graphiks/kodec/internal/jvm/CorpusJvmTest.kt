@@ -8,11 +8,11 @@ import kotlin.test.assertTrue
 import org.junit.Assume
 
 /**
- * Replays the frozen decode corpus (4172 cases, `decode.tsv` extracted by
+ * Replays the frozen decode corpus (4173 cases, `decode.tsv` extracted by
  * `kodec-native/tools/extract_corpus.py`) through [KodecSession] — the same cases, call
  * order and comparisons as the C harness `corpus_decode_test.cpp`, plus its exact
- * accounting gate: 4172 cases, 0 failures, 346 skipped (342 BGRA Kotlin-layer outputs +
- * 4 spec-§2 non-goals), every skip labelled.
+ * accounting gate: 4173 cases, 0 failures, 347 skipped (342 BGRA Kotlin-layer outputs +
+ * 4 spec-§2 non-goals + 1 Kotlin-route id), every skip labelled.
  *
  * Replay order per case (mirrors `run_pass`): pushes (512-byte chunks — every case, so the
  * wrapper's offset/length path is exercised everywhere), `eof`, `info` (the open verdict,
@@ -28,7 +28,10 @@ import org.junit.Assume
  *
  * BGRA cases are replayed for the open verdict only (their decode is the Kotlin
  * `toPixelFormat` layer's, out of the C contract's scope); the four capability ids are
- * not executed at all, exactly like the harness's closed skip list.
+ * not executed at all, exactly like the harness's closed skip list; the Kotlin-route
+ * ids (ICO — the pure-Kotlin engines' formats since the T7 flip) assert the routing
+ * invariant instead: the session must refuse the file (the harness's own disposition,
+ * mirrored), the row's oracle truth arbitrated by the public replay.
  */
 class CorpusJvmTest {
 
@@ -38,6 +41,12 @@ class CorpusJvmTest {
         "common/png.icc.to-srgb",        // colourimetric conversion to sRGB is out of scope
         "common/jpeg.icc.split.to-srgb",
         "common/webp.icc.to-srgb",
+    )
+
+    /** The harness's closed Kotlin-route list (corpus_decode_test.cpp): the formats
+     *  whose decode is the pure-Kotlin engines' — the native session must refuse. */
+    private val kotlinRouteSkips = setOf(
+        "common/ico.mixed",
     )
 
     private data class Case(
@@ -70,9 +79,11 @@ class CorpusJvmTest {
         val failures = mutableListOf<String>()
         var bgraSkipped = 0
         var capabilitySkipped = 0
+        var kotlinSkipped = 0
         var comparedGoldens = 0
         var successDecodes = 0
         val capabilitySeen = mutableMapOf<String, Int>()
+        val kotlinSeen = mutableMapOf<String, Int>()
         val startedAt = System.currentTimeMillis()
 
         for (case in cases) {
@@ -89,6 +100,26 @@ class CorpusJvmTest {
                     capabilitySeen.merge(case.id, 1, Int::plus)
                     capabilitySkipped++
                 }
+                case.id in kotlinRouteSkips -> {
+                    // The Kotlin engines' format: the session must refuse the file
+                    // (the routing invariant; the row's oracle truth is arbitrated
+                    // by the public replay).
+                    println("SKIPPED ${case.id} (Kotlin-engine format: the native session refuses it — asserted)")
+                    val bytes = Files.readAllBytes(Path.of(dataDir, case.file))
+                    KodecSession.open().use { session ->
+                        var offset = 0
+                        while (offset < bytes.size) {
+                            val chunk = minOf(512, bytes.size - offset)
+                            session.push(bytes, offset, chunk)
+                            offset += chunk
+                        }
+                        session.eof()
+                        val verdict = session.info()
+                        assertEquals(Status.Unimplemented, verdict.status, "${case.id}: the native session must refuse a Kotlin-route format")
+                    }
+                    kotlinSeen.merge(case.id, 1, Int::plus)
+                    kotlinSkipped++
+                }
                 else -> {
                     val (goldens, successes) = replay(case, dataDir, corpusDir, failures, compareOutput = true)
                     comparedGoldens += goldens
@@ -101,20 +132,25 @@ class CorpusJvmTest {
         for (id in capabilitySkips) {
             assertEquals(1, capabilitySeen[id] ?: 0, "capability id $id must match one TSV row")
         }
+        for (id in kotlinRouteSkips) {
+            assertEquals(1, kotlinSeen[id] ?: 0, "kotlin-route id $id must match one TSV row")
+        }
 
         val elapsed = (System.currentTimeMillis() - startedAt) / 1000.0
-        val skipped = bgraSkipped + capabilitySkipped
+        val skipped = bgraSkipped + capabilitySkipped + kotlinSkipped
         println(
             "corpus: ${cases.size} cases, ${failures.size} failures, $skipped skipped " +
-                "(BGRA skipped: $bgraSkipped, capability skipped: $capabilitySkipped) in ${elapsed}s; " +
+                "(BGRA skipped: $bgraSkipped, capability skipped: $capabilitySkipped, " +
+                "kotlin-route skipped: $kotlinSkipped) in ${elapsed}s; " +
                 "goldens compared byte-for-byte: $comparedGoldens; " +
                 "Success decodes with rows == height asserted: $successDecodes",
         )
         // The corpus is a frozen capture: any drift is an unexamined change.
-        assertEquals(4172, cases.size, "case count drifted")
+        assertEquals(4173, cases.size, "case count drifted")
         assertEquals(342, bgraSkipped, "BGRA skip count drifted")
         assertEquals(4, capabilitySkipped, "capability skip count drifted")
-        assertEquals(346, bgraSkipped + capabilitySkipped, "total skip count drifted")
+        assertEquals(1, kotlinSkipped, "kotlin-route skip count drifted")
+        assertEquals(347, bgraSkipped + capabilitySkipped + kotlinSkipped, "total skip count drifted")
         // The compared-golden arithmetic: 2972 Success opens − 318 BGRA-Success rows
         // (never decoded) − 4 capability-Success rows (never executed) = 2650 — the
         // honest count of byte comparisons, NOT the 2972 golden files the TSV carries.

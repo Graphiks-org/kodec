@@ -110,3 +110,37 @@ as-is import above:
 - The `jpeg.cmyk` case's `unsupportedRequest` was cleared: the refusal it
   recorded is the behaviour this round replaces; its pixel expectations
   (captured with the original import) are unchanged and now arbitrated.
+
+## PNG-payload ICO decode round (2026-12-08)
+
+Generated for the PNG-typed-ICO decode round, as decode inputs and
+original-oracle expectations for ICO entries whose payload is an embedded
+PNG image — not part of the as-is import above:
+
+- `images/ico.mixed.ico`: one 5354-byte icon carrying two BMP entries
+  (16×16 8-bpp palette, 32×32 32-bpp alpha, hand-built DIBs) and two
+  Pillow-written PNG payloads (64×64, 128×128), stored smallest-first —
+  written by `scripts/gen_ico_fixtures.py` (Pillow 13.0.0; the committed
+  bytes are the pin).
+- `images/ico.png.truncated.ico`: one entry declaring a 64×64 PNG payload
+  whose file ends at 3/5 of the payload — the directory's `bytesInRes`
+  extends past end of stream (the entry's window holds only a prefix).
+- `images/ico.png.lying.ico`: one entry whose directory declaration says
+  32×32 while the embedded PNG's IHDR declares 64×64 — a complete window
+  (IEND present) whose IDAT carries two valid scanlines and then corrupt
+  image data.
+- The `decode` expectations of the `ico.mixed` case in
+  `cases.json`/`expected.json` were captured from the original oracle (the
+  predecessor harness's SkCodec consumer, built per its own documented
+  procedure) and are not regenerable here. Before capture, the consumer
+  build replayed eight committed corpus rows (`jpeg.rgb`, `jpeg.gray`,
+  `jpeg.cmyk.adobe0`, `jpeg.cmyk.ycck`, `jpeg.truncated`, `png.rgba`,
+  `png.icc`, `webp.lossy`) byte-identically to their committed
+  expectations (8/8, each row's own capture padding).
+- `ico.png.truncated.ico` and `ico.png.lying.ico` are engine-fixture
+  inputs only (no corpus rows): the original oracle refuses the truncated
+  window at open (`IncompleteInput`) while the per-entry decode settles it
+  at the frame read (the design §6.5 granularity), and the lying entry's
+  mid-inflate failure leaves a decoder-defined partial-row count (the
+  original oracle 0 rows, kodec's own route 1) — both shapes are pinned by
+  kodec's own truthful-verdict tests, not by oracle parity.

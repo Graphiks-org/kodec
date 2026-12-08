@@ -75,10 +75,11 @@ The `kodec` module carries generated Java FFM bindings over the frozen C ABI
   chunked pushes, ICC profile, frames, planes, configure/scale/crop, the
   streaming RGBA and raw-plane reads, with statuses mapped exactly like the
   corpus harness (`map_open`/`map_decode`).
-- **Replayed through the binding** — the frozen decode corpus: **4172 cases,
-  0 failures, 346 skipped** (342 BGRA Kotlin-layer rows + 4 spec-§2
+- **Replayed through the binding** — the frozen decode corpus: **4173 cases,
+  0 failures, 347 skipped** (342 BGRA Kotlin-layer rows + 4 spec-§2
   non-goals — the four-component CMYK/YCCK JPEG decodes since the K1
-  round), **2650** goldens compared byte-for-byte, **584** Success decodes
+  round — + 1 Kotlin-route id whose row the native session refuses by
+  design), **2650** goldens compared byte-for-byte, **584** Success decodes
   with the full row count pinned; the allocation-fault matrix replays through
   the `libkodec_fault` test variant (see `kodec-native/README.md`), ten
   scenarios across the exhausted-from-k model. The deep CI track runs both and
@@ -139,8 +140,8 @@ manifest, materialized into a content-addressed cache
 (`<tmpdir>/kodec-native/<sha256>/`), then loaded — no local build needed. The
 `KODEC_NATIVE_LIB` environment variable remains the developer/CI override
 (it wins when set). CI replays the frozen
-corpus through this public path: **4172 cases, 0 failures, 346 labelled
-skips**, 2650 golden comparisons byte-for-byte.
+corpus through this public path: **4173 cases, 0 failures, 346 labelled
+skips**, 2651 golden comparisons byte-for-byte.
 
 ---
 
@@ -258,7 +259,7 @@ goldens are therefore platform-scoped.
 | WebP | ✅ | ✅ | native (libwebp) | animated frames on one canvas |
 | GIF | ✅ | — | pure Kotlin | whole-file-at-open (D6: the frame table and the NETSCAPE loop are only known at the trailer); every frame composites onto one canvas, readable in any order |
 | BMP | ✅ | — | pure Kotlin | |
-| ICO | ✅ | — | pure Kotlin | entries decode in image order (no best-entry policy); an entry whose payload is an embedded **PNG** image refuses `UNSUPPORTED_FEATURE` (kodec has no Kotlin PNG decoder — a documented gap, deferred to plan 8) |
+| ICO | ✅ | — | pure Kotlin | frame order = largest area first (the SkCodec-compatible policy); an entry whose payload is an embedded **PNG** image decodes through the same native PNG route a top-level PNG streams through (the frame at the embedded IHDR's truth); an entry carrying an RLE-compressed DIB refuses `UNSUPPORTED_FEATURE` |
 | WBMP | ✅ | — | pure Kotlin | WAP-237 polarity: bit set = white, bit clear = black, MSB first |
 
 Encoding: **PNG, JPEG and WebP** are encodable (`canEncode` is `true`,

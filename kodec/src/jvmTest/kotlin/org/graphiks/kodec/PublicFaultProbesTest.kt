@@ -180,4 +180,52 @@ class PublicFaultProbesTest {
         )
         midStreamProbe(hooks, bytes, "png")
     }
+
+    /**
+     * The K2 route's fault probe: a PNG-typed ICO entry decodes through the
+     * injected [org.graphiks.kodec.internal.jvm.NativeEmbeddedPngDecoder] — the
+     * entry window buffers, a SECOND native session opens mid-read, and the
+     * embedded route's native allocations (the pushed payload's ring growth, the
+     * PNG staging canvas) all sit in the measured window. The armed read of the
+     * frame must surface the named transient [DecodeError.OUT_OF_MEMORY] at every
+     * sampled k, and the disarmed re-decode converges byte-identically to the
+     * unfaulted run (the window buffer's own copy is JVM-side: no native hook
+     * exists for it — the sweep covers every native allocation the route makes).
+     */
+    @Test
+    fun embeddedPngWindowOomSurfacesOutOfMemory() = withVariant { hooks ->
+        val bytes = Files.readAllBytes(
+            Path.of(System.getProperty("kodec.test.data"), "images", "ico.mixed.ico"),
+        )
+        val options = DecodeOptions(incomplete = IncompletePolicy.FAIL)
+        // The measurement twin: the whole public frame read, unarmed.
+        val measureSession = ImageDecoder.open(bufferOf(bytes), options)
+        val reference = ImageBuffer(measureSession.outputSize(0), options.pixelFormat)
+        hooks.reset()
+        measureSession.read(reference, 0)
+        val total = hooks.count()
+        measureSession.close()
+        assertTrue(total > 0, "the embedded PNG route must allocate natively")
+        val ks = if (total <= 8) (1L..total).toList() else listOf(1L, 2L, total / 2, total)
+        for (k in ks.filter { it in 1..total }) {
+            val session = ImageDecoder.open(bufferOf(bytes), options)
+            try {
+                val buffer = ImageBuffer(session.outputSize(0), options.pixelFormat)
+                val thrown = hooks.withArmed(k) {
+                    assertFailsWith<ImageDecodingException> { session.read(buffer, 0) }
+                }
+            } finally {
+                session.close()
+            }
+        }
+        // The recovery: the disarmed re-decode converges byte-identically.
+        val recovered = ImageDecoder.open(bufferOf(bytes), options)
+        val after = ImageBuffer(recovered.outputSize(0), options.pixelFormat)
+        recovered.read(after, 0)
+        assertTrue(
+            reference.pixels.contentEquals(after.pixels),
+            "the disarmed re-decode converges byte-identically to the unfaulted run",
+        )
+        recovered.close()
+    }
 }

@@ -17,12 +17,14 @@ import org.graphiks.kodec.internal.jvm.KodecLibrary
  * verdict mapping: native Success → `Complete`, IncompleteInput → `TRUNCATED`,
  * InvalidInput/ErrorInInput → `CORRUPT`, Unimplemented/Unsupported → `UNSUPPORTED_FEATURE`.
  *
- * Same accounting discipline, hard-gated: 4172 cases, 0 failures, 346 skipped (342 BGRA
+ * Same accounting discipline, hard-gated: 4173 cases, 0 failures, 347 skipped (342 BGRA
  * rows replayed for the OPEN verdict only — their decode is the Kotlin `toPixelFormat`
- * layer, spec §2; 4 capability ids not executed at all), 2650 golden
+ * layer, spec §2; 4 capability ids not executed at all; 1 Kotlin-route id replayed
+ * END-TO-END — its row is the oracle truth of the pure-Kotlin route the public API
+ * serves), 2651 golden
  * comparisons (2136 rows against their own golden + 514 re-comparisons against the
- * aligned sibling's), 772 Complete decodes (584 replayed as themselves + 188 resolved
- * rows whose sibling decodes completely; every delivered row is byte-compared).
+ * aligned sibling's + the Kotlin-route row's), 773 Complete decodes (584 replayed as themselves + 188 resolved
+ * rows whose sibling decodes completely + the Kotlin-route row's; every delivered row is byte-compared).
  * Exact-target sizing is not part of the replay: the corpus replays identity-size
  * decodes; the scaled oracles live in the T4 tests.
  *
@@ -165,25 +167,28 @@ class CorpusPublicTest {
         // The stride-artifact class is a property of the frozen capture: gate it.
         assertEquals(514, strideResolved, "unaligned-stride sibling-resolved count drifted")
         // The frozen-corpus gates — any drift is an unexamined change.
-        assertEquals(4172, cases.size, "case count drifted")
+        assertEquals(4173, cases.size, "case count drifted")
         assertEquals(342, bgraSkipped, "BGRA skip count drifted")
         assertEquals(4, capabilitySkipped, "capability skip count drifted")
         // The non-native disposition is gone (the T7 flip): every format decodes
         // through the public API — GIF/BMP/ICO/WBMP route to the pure-Kotlin
-        // engines, and the corpus carries no non-native row to disposition.
+        // engines, and since the K2 round the corpus carries a Kotlin-route row
+        // (ico.mixed) that replays END-TO-END here (its row is the oracle truth
+        // of exactly the route the public API serves).
         assertEquals(346, bgraSkipped + capabilitySkipped, "total skip count drifted")
-        assertEquals(2650, comparedGoldens, "compared-golden count drifted")
+        assertEquals(2651, comparedGoldens, "compared-golden count drifted")
         // 2136 rows against their own golden + 514 re-comparisons against the
         // aligned sibling's (the unaligned rows' own goldens are all-pad refusal
-        // records, not pixel truth).
-        assertEquals(2136, ownGoldens, "own-golden count drifted")
+        // records, not pixel truth) + the Kotlin-route row's own golden.
+        assertEquals(2137, ownGoldens, "own-golden count drifted")
         assertEquals(514, siblingGoldens, "sibling-golden count drifted")
         // 584 rows replayed as themselves + 188 unaligned-stride rows whose
-        // aligned sibling decodes completely (the public verdict for the class).
-        assertEquals(772, completeDecodes, "Complete-decode count drifted")
-        // 3826 replayed rows + 342 BGRA rows: every case's open verdict goes
-        // through the public mapping exactly once.
-        assertEquals(4168, openVerdictsAsserted, "open-verdict count drifted")
+        // aligned sibling decodes completely + the Kotlin-route row (the public
+        // verdict for the class).
+        assertEquals(773, completeDecodes, "Complete-decode count drifted")
+        // 3826 replayed rows + 342 BGRA rows + the Kotlin-route row: every
+        // case's open verdict goes through the public mapping exactly once.
+        assertEquals(4169, openVerdictsAsserted, "open-verdict count drifted")
         assertEquals(1200, failedOpenProbes, "failed-open probe count drifted")
         val dashRows = cases.count { it.decode == "-" }
         val failedOpens = cases.count { it.open != "Success" }

@@ -293,7 +293,9 @@ internal object PublicSessionAdapter {
     private fun openEngine(format: ImageFormat, source: RawSource): EngineOpen = when (format) {
         ImageFormat.GIF -> GifEngine.open(source, Buffer())
         ImageFormat.BMP -> BmpEngine.open(source, Buffer())
-        ImageFormat.ICO -> IcoEngine.open(source, Buffer())
+        // The K2 injection: PNG-typed ICO entries decode above the same native PNG
+        // route a top-level PNG streams through (NativeEmbeddedPngDecoder).
+        ImageFormat.ICO -> IcoEngine.open(source, Buffer(), NativeEmbeddedPngDecoder)
         ImageFormat.WBMP -> WbmpEngine.open(source, Buffer())
         else -> throw IllegalStateException("the engine route matched an unknown format: $format")
     }

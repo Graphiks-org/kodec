@@ -14,7 +14,7 @@ class ExtractCorpusTest(unittest.TestCase):
             ("id", "file", "open", "decode", "width", "height", "alpha", "premul",
              "color", "row_bytes", "pad", "pixels"))
         self.assertEqual((index["common"], index["png"], index["jpeg"], index["webp"], index["webppremul"]),
-                         (31, 181, 2198, 1078, 684))
+                         (32, 181, 2198, 1078, 684))
         row = next(r for r in index["rows"] if r.id == "common/png.truncated")
         self.assertEqual((row.open, row.decode, row.width, row.height, row.row_bytes),
                          ("Success", "IncompleteInput", 6, 2, 27))
@@ -24,3 +24,7 @@ class ExtractCorpusTest(unittest.TestCase):
                           if r.id == "webppremul/retained-mode0-cut-134-RGBA-pad0")
         self.assertEqual((premul_row.open, premul_row.decode, premul_row.premul),
                          ("Success", "Success", 1))
+        ico_row = next(r for r in index["rows"] if r.id == "common/ico.mixed")
+        self.assertEqual((ico_row.open, ico_row.decode, ico_row.width, ico_row.height,
+                          ico_row.row_bytes, ico_row.premul),
+                         ("Success", "Success", 128, 128, 515, 0))
