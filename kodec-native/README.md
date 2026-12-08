@@ -42,19 +42,20 @@ index the decode test replays):
   decode) against `test-data` images.
 - `malformed_input` — replays truncated and corrupted inputs at the backend
   layer; every failure must be a clean rejected status, never a crash.
-- `corpus_decode` — replays the 4,173 decode observations of `test-data`:
+- `corpus_decode` — replays the 4,178 decode observations of `test-data`:
   each case twice in the whole-file feeding mode, then once under each
   alternative feeding mode, then the truncation sweep (see Streaming
   below). Statuses, `kdc_info` fields and pixel bytes are compared between
   the passes and the modes, and against the recorded golden files.
-  0 failures, with 347 rows skipped by design — 342 BGRA rows whose
+  0 failures, with 346 rows skipped by design — 342 BGRA rows whose
   swizzle belongs to the Kotlin layer (`toPixelFormat`; the C contract
-  produces RGBA only), the 4 known engine capability divergences (the
-  spec §2 non-goals: APNG and the three to-sRGB colour conversions; the
-  four-component CMYK/YCCK JPEG decodes since the K1 round), and the 1
-  Kotlin-route id (an ICO with an embedded PNG payload — the pure-Kotlin
-  engines' format since the K2 round: the session must refuse it, and the
-  refusal is asserted; the public replay arbitrates its oracle golden).
+  produces RGBA only), the 3 known engine capability divergences (the
+  spec §2 non-goals: the three to-sRGB colour conversions; APNG decoded
+  through the frame surface since the K3 round, and the four-component
+  CMYK/YCCK JPEG since the K1 round), and the 1 Kotlin-route id (an ICO
+  with an embedded PNG payload — the pure-Kotlin engines' format since
+  the K2 round: the session must refuse it, and the refusal is asserted;
+  the public replay arbitrates its oracle golden).
 - `fault_injection` — allocation-failure injection over the `kdc_*` session
   API: every probe must come back as a clean status, never a crash.
 
@@ -74,12 +75,17 @@ call may be retried).
 Info readiness (decision D6) is per format: JPEG and PNG parse their
 headers as the bytes arrive, so `kdc_decoder_info` may return
 `KDC_INFO_READY` before EOF — JPEG once the headers through SOS are
-parsed, PNG at the first IDAT header. WebP keeps the whole-input path
-(GIF, a later plan's format, would do the same) and reports the info only
-at EOF. A definitive pre-EOF header verdict (a corrupt header, an APNG
-scan, an out-of-envelope or over-limit dimension) is sticky and matches
-the end-of-stream verdict: the same bytes decide both. A truncated
-header, by contrast, is a suspension, not a verdict.
+parsed, PNG at the first IDAT header — and for an animated PNG that info
+already carries the animation's header facts (the acTL's frame count and
+the mapped repetition: the acTL precedes IDAT). The frame TABLE itself is
+end-of-stream gated (kodec.h). WebP keeps the whole-input path (GIF, a
+later plan's format, would do the same) and reports the info only at EOF.
+A definitive pre-EOF header verdict (a corrupt header, a malformed
+animation — an acTL lie about its frames, a datastream sequence gap, an
+animation without its base frame — an out-of-envelope or over-limit
+dimension) is sticky and matches the end-of-stream verdict: the same
+bytes decide both. A truncated header, by contrast, is a suspension, not
+a verdict.
 
 Rows also stream before EOF for the true streaming formats (spec §6.2):
 once the info is READY and a configure succeeded, a JPEG/PNG session
@@ -95,7 +101,7 @@ deferred to the first read or end of stream, so a pre-EOF info poll
 never allocates it. WebP reads stay one-shot at EOF (whole file at open,
 D6).
 
-Feeding-mode invariants, enforced by `corpus_decode` over all 4,173
+Feeding-mode invariants, enforced by `corpus_decode` over all 4,178
 corpus cases: every pass polls `kdc_info` after every push (driving the
 streaming adapters for real), and whatever the feeding mode — whole file
 (twice), 1 byte, 64 KiB chunks, or seeded pseudo-random chunks of 1..64
@@ -125,11 +131,12 @@ delivery may not dip.)
 Skip accounting, a contract on the frozen corpus: the skipped total is
 342 rows whose TSV color column says BGRA (the Kotlin `toPixelFormat`
 swizzle; the C contract produces RGBA only — the open is still verified,
-per mode) plus 4 rows in the closed capability list (the spec §2
-non-goals: APNG and the three to-sRGB colour conversions — the
-four-component CMYK/YCCK JPEG decodes since the K1 round) plus the 1
-Kotlin-route id (the K2 round's ICO row; the session's refusal is the
-asserted check) — 347, counted per case, identically under every feeding mode. The count
+per mode) plus 3 rows in the closed capability list (the spec §2
+non-goals: the three to-sRGB colour conversions — APNG decoded through
+the frame surface since the K3 round, the four-component CMYK/YCCK JPEG
+since the K1 round) plus the 1 Kotlin-route id (the K2 round's ICO row;
+the session's refusal is the asserted check) — 346, counted per case,
+identically under every feeding mode. The count
 may only go down: a regression adds failures, never new skips (both skip
 lists are closed and verified against the TSV).
 

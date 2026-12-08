@@ -819,6 +819,121 @@
       },
       "requestedColor": "source",
       "rowBytes": 515
+    },
+    {
+      "decodeResult": "Success",
+      "format": "PNG",
+      "frameCount": 2,
+      "id": "png.anim.two",
+      "info": {
+        "alphaType": "UNPREMUL",
+        "colorType": "RGBA_8888",
+        "height": 12,
+        "width": 12
+      },
+      "openResult": "Success",
+      "origin": 1,
+      "originalAlpha": "UNPREMUL",
+      "pixels": "4099b1ff168f5cff93c8b3ff38f950ff602b44ff0691e8ff728106ff1e5365ffdfb241fffea05affda6b7eff7fead0ff5a5a5aa45a2cffdc8864ff98b23eff173b66ff23e4cafff338fcffecafaaffe3b43cff8cee1dff2e3655ff8cd266ff424ba5ff5a5a5af1706bffd24de3ff27c157ffd45336ff778838ff0f8a5aff05bfa0ff898bc1ffd47846ffd867afffae50a5ff61795cff5a5a5a95ed9bffb24715ffb61c0affb7f75afffd837aff732300ff1911b4ff310c50ff728767ff208325ffc4cdc6ff97fe10ff5a5a5acdfd27ff63b076ff373ca4ff45a5b0ff04e2bcff472929ff557ef2ffe20383fff4b46cff3154b2ffdf0d95ff95131dff5a5a5a5630bbff5077c3ff211db0fffadf53ff1a5c6bffebe852ffce44a7ff6ed638ffb5c682ff4e8192ff1e5c1eff825d20ff5a5a5a1e0c43ff3e57f7ff9aa5faffb2a49fff7d9d32ff35ad35ff3a305effb1bc8affe1bf14ffd12441ffb279aeffd6e7f4ff5a5a5a66d1ecff27354eff20548fff8a3131ffa6d3fefffce1d0ff6d0be3ffbf3dd5ff6e25ceff0ba87cff13c6d0ffd362b5ff5a5a5afa8e20ffccb944ff2b2cb9ff62f7e3ff487df9ff7d695effd74943ffe9ecb5ff32949cff50e73dff87b050ff439bbfff5a5a5a67638dff032e96ffa5e206ff5dded3ff797291ff413c5cff97eec8ffb36307ff8d83abff9a82c3ff3b5b3bff613caeff5a5a5a6b171fffef9d3fff3c4441ffebbb5dfff32f71ff924484ffecc300ff067de6ff415566ff8a8287ff8090dbfff3c65fff5a5a5afadc00ffb5267bffd0eb77ff4f0e1bff906485ffaf78d4ff0cb8b6ff56d9aeff75a279ffc42f47fff8eabeff09ccedff",
+      "rawContainer": {
+        "animated": true,
+        "icc": null,
+        "iccStatus": "absent",
+        "srgb": false
+      },
+      "requestedColor": "source",
+      "rowBytes": 51
+    },
+    {
+      "decodeResult": "Success",
+      "format": "PNG",
+      "frameCount": 3,
+      "id": "png.anim.three",
+      "info": {
+        "alphaType": "UNPREMUL",
+        "colorType": "RGBA_8888",
+        "height": 12,
+        "width": 12
+      },
+      "openResult": "Success",
+      "origin": 1,
+      "originalAlpha": "UNPREMUL",
+      "pixels": "4099b1ff168f5cff93c8b3ff38f950ff602b44ff0691e8ff728106ff1e5365ffdfb241fffea05affda6b7eff7fead0ff5a5a5aa45a2cffdc8864ff98b23eff173b66ff23e4cafff338fcffecafaaffe3b43cff8cee1dff2e3655ff8cd266ff424ba5ff5a5a5af1706bffd24de3ff27c157ffd45336ff778838ff0f8a5aff05bfa0ff898bc1ffd47846ffd867afffae50a5ff61795cff5a5a5a95ed9bffb24715ffb61c0affb7f75afffd837aff732300ff1911b4ff310c50ff728767ff208325ffc4cdc6ff97fe10ff5a5a5acdfd27ff63b076ff373ca4ff45a5b0ff04e2bcff472929ff557ef2ffe20383fff4b46cff3154b2ffdf0d95ff95131dff5a5a5a5630bbff5077c3ff211db0fffadf53ff1a5c6bffebe852ffce44a7ff6ed638ffb5c682ff4e8192ff1e5c1eff825d20ff5a5a5a1e0c43ff3e57f7ff9aa5faffb2a49fff7d9d32ff35ad35ff3a305effb1bc8affe1bf14ffd12441ffb279aeffd6e7f4ff5a5a5a66d1ecff27354eff20548fff8a3131ffa6d3fefffce1d0ff6d0be3ffbf3dd5ff6e25ceff0ba87cff13c6d0ffd362b5ff5a5a5afa8e20ffccb944ff2b2cb9ff62f7e3ff487df9ff7d695effd74943ffe9ecb5ff32949cff50e73dff87b050ff439bbfff5a5a5a67638dff032e96ffa5e206ff5dded3ff797291ff413c5cff97eec8ffb36307ff8d83abff9a82c3ff3b5b3bff613caeff5a5a5a6b171fffef9d3fff3c4441ffebbb5dfff32f71ff924484ffecc300ff067de6ff415566ff8a8287ff8090dbfff3c65fff5a5a5afadc00ffb5267bffd0eb77ff4f0e1bff906485ffaf78d4ff0cb8b6ff56d9aeff75a279ffc42f47fff8eabeff09ccedff",
+      "rawContainer": {
+        "animated": true,
+        "icc": null,
+        "iccStatus": "absent",
+        "srgb": false
+      },
+      "requestedColor": "source",
+      "rowBytes": 51
+    },
+    {
+      "decodeResult": "Success",
+      "format": "PNG",
+      "frameCount": 2,
+      "id": "png.anim.plays7",
+      "info": {
+        "alphaType": "UNPREMUL",
+        "colorType": "RGBA_8888",
+        "height": 12,
+        "width": 12
+      },
+      "openResult": "Success",
+      "origin": 1,
+      "originalAlpha": "UNPREMUL",
+      "pixels": "4099b1ff168f5cff93c8b3ff38f950ff602b44ff0691e8ff728106ff1e5365ffdfb241fffea05affda6b7eff7fead0ff5a5a5aa45a2cffdc8864ff98b23eff173b66ff23e4cafff338fcffecafaaffe3b43cff8cee1dff2e3655ff8cd266ff424ba5ff5a5a5af1706bffd24de3ff27c157ffd45336ff778838ff0f8a5aff05bfa0ff898bc1ffd47846ffd867afffae50a5ff61795cff5a5a5a95ed9bffb24715ffb61c0affb7f75afffd837aff732300ff1911b4ff310c50ff728767ff208325ffc4cdc6ff97fe10ff5a5a5acdfd27ff63b076ff373ca4ff45a5b0ff04e2bcff472929ff557ef2ffe20383fff4b46cff3154b2ffdf0d95ff95131dff5a5a5a5630bbff5077c3ff211db0fffadf53ff1a5c6bffebe852ffce44a7ff6ed638ffb5c682ff4e8192ff1e5c1eff825d20ff5a5a5a1e0c43ff3e57f7ff9aa5faffb2a49fff7d9d32ff35ad35ff3a305effb1bc8affe1bf14ffd12441ffb279aeffd6e7f4ff5a5a5a66d1ecff27354eff20548fff8a3131ffa6d3fefffce1d0ff6d0be3ffbf3dd5ff6e25ceff0ba87cff13c6d0ffd362b5ff5a5a5afa8e20ffccb944ff2b2cb9ff62f7e3ff487df9ff7d695effd74943ffe9ecb5ff32949cff50e73dff87b050ff439bbfff5a5a5a67638dff032e96ffa5e206ff5dded3ff797291ff413c5cff97eec8ffb36307ff8d83abff9a82c3ff3b5b3bff613caeff5a5a5a6b171fffef9d3fff3c4441ffebbb5dfff32f71ff924484ffecc300ff067de6ff415566ff8a8287ff8090dbfff3c65fff5a5a5afadc00ffb5267bffd0eb77ff4f0e1bff906485ffaf78d4ff0cb8b6ff56d9aeff75a279ffc42f47fff8eabeff09ccedff",
+      "rawContainer": {
+        "animated": true,
+        "icc": null,
+        "iccStatus": "absent",
+        "srgb": false
+      },
+      "requestedColor": "source",
+      "rowBytes": 51
+    },
+    {
+      "decodeResult": "Success",
+      "format": "PNG",
+      "frameCount": 2,
+      "id": "png.anim.truncated",
+      "info": {
+        "alphaType": "UNPREMUL",
+        "colorType": "RGBA_8888",
+        "height": 12,
+        "width": 12
+      },
+      "openResult": "Success",
+      "origin": 1,
+      "originalAlpha": "UNPREMUL",
+      "pixels": "4099b1ff168f5cff93c8b3ff38f950ff602b44ff0691e8ff728106ff1e5365ffdfb241fffea05affda6b7eff7fead0ff5a5a5aa45a2cffdc8864ff98b23eff173b66ff23e4cafff338fcffecafaaffe3b43cff8cee1dff2e3655ff8cd266ff424ba5ff5a5a5af1706bffd24de3ff27c157ffd45336ff778838ff0f8a5aff05bfa0ff898bc1ffd47846ffd867afffae50a5ff61795cff5a5a5a95ed9bffb24715ffb61c0affb7f75afffd837aff732300ff1911b4ff310c50ff728767ff208325ffc4cdc6ff97fe10ff5a5a5acdfd27ff63b076ff373ca4ff45a5b0ff04e2bcff472929ff557ef2ffe20383fff4b46cff3154b2ffdf0d95ff95131dff5a5a5a5630bbff5077c3ff211db0fffadf53ff1a5c6bffebe852ffce44a7ff6ed638ffb5c682ff4e8192ff1e5c1eff825d20ff5a5a5a1e0c43ff3e57f7ff9aa5faffb2a49fff7d9d32ff35ad35ff3a305effb1bc8affe1bf14ffd12441ffb279aeffd6e7f4ff5a5a5a66d1ecff27354eff20548fff8a3131ffa6d3fefffce1d0ff6d0be3ffbf3dd5ff6e25ceff0ba87cff13c6d0ffd362b5ff5a5a5afa8e20ffccb944ff2b2cb9ff62f7e3ff487df9ff7d695effd74943ffe9ecb5ff32949cff50e73dff87b050ff439bbfff5a5a5a67638dff032e96ffa5e206ff5dded3ff797291ff413c5cff97eec8ffb36307ff8d83abff9a82c3ff3b5b3bff613caeff5a5a5a6b171fffef9d3fff3c4441ffebbb5dfff32f71ff924484ffecc300ff067de6ff415566ff8a8287ff8090dbfff3c65fff5a5a5afadc00ffb5267bffd0eb77ff4f0e1bff906485ffaf78d4ff0cb8b6ff56d9aeff75a279ffc42f47fff8eabeff09ccedff",
+      "rawContainer": {
+        "animated": true,
+        "icc": null,
+        "iccStatus": "absent",
+        "srgb": false
+      },
+      "requestedColor": "source",
+      "rowBytes": 51
+    },
+    {
+      "decodeResult": null,
+      "format": null,
+      "frameCount": null,
+      "id": "png.anim.nofctl",
+      "info": null,
+      "openResult": "InvalidInput",
+      "origin": null,
+      "originalAlpha": null,
+      "pixels": null,
+      "rawContainer": {
+        "animated": true,
+        "icc": null,
+        "iccStatus": "absent",
+        "srgb": false
+      },
+      "requestedColor": null,
+      "rowBytes": 0
     }
   ],
   "encode": [

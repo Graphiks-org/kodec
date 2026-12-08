@@ -8,11 +8,11 @@ import kotlin.test.assertTrue
 import org.junit.Assume
 
 /**
- * Replays the frozen decode corpus (4173 cases, `decode.tsv` extracted by
+ * Replays the frozen decode corpus (4178 cases, `decode.tsv` extracted by
  * `kodec-native/tools/extract_corpus.py`) through [KodecSession] — the same cases, call
  * order and comparisons as the C harness `corpus_decode_test.cpp`, plus its exact
- * accounting gate: 4173 cases, 0 failures, 347 skipped (342 BGRA Kotlin-layer outputs +
- * 4 spec-§2 non-goals + 1 Kotlin-route id), every skip labelled.
+ * accounting gate: 4178 cases, 0 failures, 346 skipped (342 BGRA Kotlin-layer outputs +
+ * 3 spec-§2 non-goals + 1 Kotlin-route id), every skip labelled.
  *
  * Replay order per case (mirrors `run_pass`): pushes (512-byte chunks — every case, so the
  * wrapper's offset/length path is exercised everywhere), `eof`, `info` (the open verdict,
@@ -27,7 +27,7 @@ import org.junit.Assume
  * invariants.
  *
  * BGRA cases are replayed for the open verdict only (their decode is the Kotlin
- * `toPixelFormat` layer's, out of the C contract's scope); the four capability ids are
+ * `toPixelFormat` layer's, out of the C contract's scope); the three capability ids are
  * not executed at all, exactly like the harness's closed skip list; the Kotlin-route
  * ids (ICO — the pure-Kotlin engines' formats since the T7 flip) assert the routing
  * invariant instead: the session must refuse the file (the harness's own disposition,
@@ -37,7 +37,6 @@ class CorpusJvmTest {
 
     /** The harness's closed capability-skip list (corpus_decode_test.cpp:66). */
     private val capabilitySkips = setOf(
-        "common/png.animated",           // APNG is out of scope (KDC_UNSUPPORTED)
         "common/png.icc.to-srgb",        // colourimetric conversion to sRGB is out of scope
         "common/jpeg.icc.split.to-srgb",
         "common/webp.icc.to-srgb",
@@ -96,7 +95,7 @@ class CorpusJvmTest {
                     bgraSkipped++
                 }
                 case.id in capabilitySkips -> {
-                    println("SKIPPED ${case.id} (spec §2 non-goal: APNG / colour conversion)")
+                    println("SKIPPED ${case.id} (spec §2 non-goal: colour conversion)")
                     capabilitySeen.merge(case.id, 1, Int::plus)
                     capabilitySkipped++
                 }
@@ -146,16 +145,19 @@ class CorpusJvmTest {
                 "Success decodes with rows == height asserted: $successDecodes",
         )
         // The corpus is a frozen capture: any drift is an unexamined change.
-        assertEquals(4173, cases.size, "case count drifted")
+        assertEquals(4178, cases.size, "case count drifted")
         assertEquals(342, bgraSkipped, "BGRA skip count drifted")
-        assertEquals(4, capabilitySkipped, "capability skip count drifted")
+        assertEquals(3, capabilitySkipped, "capability skip count drifted")
         assertEquals(1, kotlinSkipped, "kotlin-route skip count drifted")
-        assertEquals(347, bgraSkipped + capabilitySkipped + kotlinSkipped, "total skip count drifted")
-        // The compared-golden arithmetic: 2972 Success opens − 318 BGRA-Success rows
-        // (never decoded) − 4 capability-Success rows (never executed) = 2650 — the
-        // honest count of byte comparisons, NOT the 2972 golden files the TSV carries.
-        assertEquals(2650, comparedGoldens, "compared-golden count drifted")
-        assertEquals(584, successDecodes, "Success-decode count drifted")
+        assertEquals(346, bgraSkipped + capabilitySkipped + kotlinSkipped, "total skip count drifted")
+        // The compared-golden arithmetic: 2977 Success opens − 318 BGRA-Success rows
+        // (never decoded) − 3 capability-Success rows (never executed) = 2655 — the
+        // honest count of byte comparisons, NOT the 2977 golden files the TSV carries.
+        // (The K3 round: png.animated replays since then — its oracle golden is
+        // kodec's frame 0 byte-for-byte — plus the four kodec-pinned png.anim.*
+        // Success rows.)
+        assertEquals(2655, comparedGoldens, "compared-golden count drifted")
+        assertEquals(589, successDecodes, "Success-decode count drifted")
         // The "-" decode column is EXACTLY the failed opens (frozen-corpus shape):
         // 1200 rows = 1104 truncated-open + 95 corrupt-open + 1 unsupported-open
         // (24 of them BGRA rows); every Success open carries a decode verdict.

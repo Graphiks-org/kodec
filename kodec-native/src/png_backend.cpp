@@ -156,15 +156,249 @@ int exif_origin(const uint8_t* data, size_t size) {
     }
     return 1;
 }
+
+/* ── The APNG animation scan (declared in png_stream.h; one definition for
+ * the engine's open_png and the session's PngStream) ── */
+
+namespace {
+
+/* The plain-integer duration mapping (the GIF GCE delay's exact-integer
+ * style): num·1000 / (den ? den : 100) — the APNG convention reads a zero
+ * denominator as 100 — clamped to the int32 the ABI carries. */
+int32_t apng_duration(uint32_t num, uint32_t den) {
+    const uint64_t ms = uint64_t(num) * 1000u / (den ? den : 100u);
+    return ms > uint64_t(std::numeric_limits<int32_t>::max())
+               ? std::numeric_limits<int32_t>::max() : int32_t(ms);
+}
+
+}  // namespace
+
+Status ApngScan::feed(const Chunk& chunk, const uint8_t* data_bytes) {
+    const uint8_t* payload = data_bytes + chunk.offset + 8;
+    const uint32_t length = chunk.length;
+    if (chunk.after_ihdr && chunk.before_idat && chunk.is("acTL")) {
+        // Exactly one, complete and exactly 8 bytes; a lie about the frame
+        // count (zero) refuses up front. A partial acTL never reaches here
+        // (the caller feeds complete chunks only — a truncated container
+        // stays a truncation, the caller's settled verdict).
+        if (active || length != 8) return Status::InvalidInput;
+        num_frames = be32(payload);
+        num_plays = be32(payload + 4);
+        if (num_frames == 0) return Status::InvalidInput;
+        active = true;
+        return Status::Success;
+    }
+    if (!active) return Status::Success;  // fcTL/fdAT without acTL: unknown ancillary chunks
+    if (chunk.is("fcTL")) {
+        if (length < 26) return Status::InvalidInput;
+        const uint32_t seq = be32(payload);
+        if (seq != expected_seq) return Status::InvalidInput;  // out of sequence
+        const uint32_t w = be32(payload + 4), h = be32(payload + 8);
+        const uint32_t x = be32(payload + 12), y = be32(payload + 16);
+        const uint32_t delay_num = be16(payload + 20), delay_den = be16(payload + 22);
+        const uint8_t dispose = payload[24], blend = payload[25];
+        // The geometry check in 64 bits: x + w must not wrap in uint32
+        // (a crafted pair could wrap to 0 and slip a frame past the canvas).
+        if (w == 0 || h == 0 || uint64_t(x) + w > uint64_t(canvas_width) ||
+            uint64_t(y) + h > uint64_t(canvas_height))
+            return Status::InvalidInput;  // every frame must lie within the canvas
+        if (dispose > 2 || blend > 1) return Status::InvalidInput;
+        if (chunk.before_idat) {
+            // Frame 0's declaration: exactly one fcTL may precede IDAT,
+            // and the animation may not already carry a later frame.
+            if (!frame_data.empty()) return Status::InvalidInput;
+        } else {
+            if (frame_data.size() >= num_frames) return Status::InvalidInput;  // more frames than declared
+        }
+        FrameMeta meta{};
+        meta.x = int(x); meta.y = int(y); meta.w = int(w); meta.h = int(h);
+        meta.duration_ms = apng_duration(delay_num, delay_den);
+        // The internal convention (codec_backend.h: disposal 1/2/3,
+        // blend 0=srcOver 1=src); the facade's kdc_frame mapping turns
+        // this back into dispose_op/blend_op exactly.
+        meta.disposal = int(dispose) + 1;
+        meta.blend = 1 - int(blend);
+        meta.required_frame = -1;  // APNG frames are independent
+        meta.fully_received = true;
+        ApngFrame span;
+        span.data_begin = span.data_end = data.size();  // frame 0: its data is the IDAT, never assembled here
+        frames.push_back(meta);
+        frame_data.push_back(span);
+        expected_seq = seq + 1;
+        return Status::Success;
+    }
+    if (chunk.is("fdAT")) {
+        if (length < 4) return Status::InvalidInput;
+        if (!saw_idat) return Status::InvalidInput;            // data before the base frame
+        const uint32_t seq = be32(payload);
+        if (seq != expected_seq) return Status::InvalidInput;  // the sequence gap
+        if (frame_data.empty()) return Status::InvalidInput;   // data before any frame
+        expected_seq = seq + 1;
+        data.insert(data.end(), payload + 4, payload + length);
+        frame_data.back().data_end = data.size();
+        return Status::Success;
+    }
+    if (chunk.is("IDAT")) saw_idat = true;
+    return Status::Success;
+}
+
+Status apng_at_idat(const ApngScan& scan, int interlace_type) {
+    if (!scan.active) return Status::Success;
+    // An interlaced base image puts every frame under Adam7 in its own
+    // rect — outside the managed pixel-format scope (a valid animation,
+    // so the unmanaged-feature verdict, not a data error).
+    if (interlace_type != 0) return Status::Unimplemented;
+    // The base frame must be declared before the pixels: an animation
+    // without its frame-0 fcTL carries no frames at all (the acTL lies).
+    if (scan.frames.empty()) return Status::InvalidInput;
+    return Status::Success;
+}
+
+Status apng_settled(const ApngScan& scan) {
+    if (!scan.active) return Status::Success;
+    // The container is complete (IEND fed): the declared frame count must
+    // hold (the "more frames than declared" lie already fired at its
+    // fcTL; this catches the lie in the other direction).
+    return scan.frames.size() == scan.num_frames ? Status::Success : Status::InvalidInput;
+}
+
+/* One frame's datastream as a synthetic single-image PNG through the same
+ * libpng progressive policy as the base frame (read_pixels below): the
+ * corpus-pinned conversion set converts every pixel format identically,
+ * and the truncated-data discipline (rows decide, not IEND) comes free. */
+Status apng_decode_frame(const uint8_t* zdata, size_t size, int frame_width, int frame_height,
+                         int depth, int color_type, bool opaque, std::vector<uint8_t>& dst,
+                         int* decoded_rows) {
+    // The frame geometry is the IHDR truth of the synthetic image; the
+    // pixel format is the base image's. An interlaced base never reaches
+    // here (apng_at_idat refuses it up front); the guard keeps the
+    // synthetic IHDR honest regardless.
+    const int stride = frame_width * 4;
+    dst.assign(size_t(stride) * size_t(frame_height), 0);
+    if (opaque)
+        for (int y = 0; y < frame_height; ++y)
+            for (int x = 0; x < frame_width; ++x) dst[size_t(y) * stride + size_t(x) * 4 + 3] = 255;
+    *decoded_rows = 0;
+    if (frame_width <= 0 || frame_height <= 0 || size == 0) return Status::IncompleteInput;
+    std::vector<uint8_t> stream;
+    stream.reserve(8 + 25 + 12 + size + size / 65536 * 12 + 12);
+    stream.insert(stream.end(), "\x89PNG\r\n\x1a\n", "\x89PNG\r\n\x1a\n" + 8);
+    const auto append_chunk = [&stream](const char* type, const uint8_t* payload, uint32_t length) {
+        const uint32_t crc =
+            crc32(crc32(0, reinterpret_cast<const Bytef*>(type), 4),
+                  reinterpret_cast<const Bytef*>(payload), length);
+        uint8_t header[8] = {uint8_t(length >> 24), uint8_t(length >> 16), uint8_t(length >> 8),
+                             uint8_t(length), uint8_t(type[0]), uint8_t(type[1]),
+                             uint8_t(type[2]), uint8_t(type[3])};
+        stream.insert(stream.end(), header, header + 8);
+        stream.insert(stream.end(), payload, payload + length);
+        stream.insert(stream.end(), {uint8_t(crc >> 24), uint8_t(crc >> 16),
+                                     uint8_t(crc >> 8), uint8_t(crc)});
+    };
+    uint8_t ihdr[13] = {uint8_t(frame_width >> 24), uint8_t(frame_width >> 16),
+                        uint8_t(frame_width >> 8), uint8_t(frame_width),
+                        uint8_t(frame_height >> 24), uint8_t(frame_height >> 16),
+                        uint8_t(frame_height >> 8), uint8_t(frame_height),
+                        uint8_t(depth), uint8_t(color_type), 0, 0, 0};
+    append_chunk("IHDR", ihdr, 13);
+    // IDAT chunks of at most 1<<30 payload bytes (the PNG length field is
+    // 32-bit); libpng concatenates them.
+    for (size_t off = 0; off < size || off == 0; off += uint32_t(1) << 30) {
+        const uint32_t span = uint32_t(size - off > (size_t(1) << 30) ? (size_t(1) << 30) : size - off);
+        append_chunk("IDAT", zdata + off, span);
+        if (off + span >= size) break;
+    }
+    // Deliberately NO IEND: the rows decide, not the end marker (the base
+    // frame's read_pixels rule). A synthetic IEND would make libpng raise
+    // "not enough image data" — a data error — wherever the datastream is
+    // truncated, and a truncation must settle IncompleteInput over the
+    // rows it produced. The progressive reader simply suspends at the end
+    // of the buffer.
+    struct FrameState {
+        uint8_t* pixels;
+        size_t stride;
+        int rows_complete;  // final-pass rows combined so far
+        int height, final_pass;
+        Status status;
+        bool oom;
+    } state{dst.data(), size_t(stride), 0, frame_height, 0, Status::ErrorInInput, false};
+    png_structp png = png_create_read_struct_2(PNG_LIBPNG_VER_STRING, &state.status,
+                                               png_policy::error_fn, png_policy::warning_fn,
+                                               &state.oom, png_policy::png_malloc_latch,
+                                               png_policy::png_free_latch);
+    if (!png) return Status::OutOfMemory;
+    png_infop info = png_create_info_struct(png);
+    if (!info) {
+        png_destroy_read_struct(&png, nullptr, nullptr);
+        return Status::OutOfMemory;
+    }
+    const auto info_fn = [](png_structp p, png_infop i) {
+        auto* s = static_cast<FrameState*>(png_get_progressive_ptr(p));
+        s->height = int(png_get_image_height(p, i));
+        s->final_pass = png_get_interlace_type(p, i) == PNG_INTERLACE_ADAM7 ? 6 : 0;
+        png_policy::transforms(p, i);
+        png_read_update_info(p, i);
+    };
+    const auto row_fn = [](png_structp p, png_bytep row, png_uint_32 y, int pass) {
+        auto* s = static_cast<FrameState*>(png_get_progressive_ptr(p));
+        png_progressive_combine_row(p, s->pixels + size_t(y) * s->stride, row);
+        if (pass == s->final_pass) ++s->rows_complete;
+    };
+    const auto end_fn = [](png_structp, png_infop) {};
+    Status verdict = Status::Success;
+    if (setjmp(png_jmpbuf(png))) {
+        // The pixel phase died: the error policy's verdict (a denied
+        // allocation reads OutOfMemory, any data error ErrorInInput).
+        verdict = state.status;
+    } else {
+        png_set_crc_action(png, PNG_CRC_ERROR_QUIT, PNG_CRC_WARN_DISCARD);
+        png_policy::unknown_policy(png);
+        png_set_progressive_read_fn(png, &state, info_fn, row_fn, end_fn);
+        png_process_data(png, info, reinterpret_cast<png_bytep>(stream.data()),
+                         static_cast<png_size_t>(stream.size()));
+        // The rows decide, not IEND (the base frame's read_pixels rule):
+        // a truncated datastream settles over the rows it produced.
+        verdict = state.rows_complete >= state.height ? Status::Success : Status::IncompleteInput;
+    }
+    *decoded_rows = state.rows_complete;
+    png_destroy_read_struct(&png, &info, nullptr);
+    return verdict;
+}
+
 namespace {
 
 class PngDecoder final : public Decoder {
     Metadata m_;
     std::vector<uint8_t> input_;
+    // The animation facts (an empty scan for a static image): the frame
+    // table, the repetition mapping, and every frame's compressed
+    // datastream (the fdAT payloads concatenated, sequence numbers
+    // stripped — the base image's IDAT stays where it is, frame 0 decodes
+    // through the ordinary path below).
+    ApngScan anim_;
+    int depth_ = 8, color_type_ = PNG_COLOR_TYPE_RGBA;
+    int last_rows_ = 0;  // decoded rows of the LAST engine call (frame reads report progress)
 public:
-    PngDecoder(Metadata m, const uint8_t* data, size_t size) : m_(std::move(m)), input_(data, data + size) {}
+    PngDecoder(Metadata m, const uint8_t* data, size_t size, ApngScan anim,
+               int depth, int color_type)
+        : m_(std::move(m)), input_(data, data + size), anim_(std::move(anim)),
+          depth_(depth), color_type_(color_type) {}
     const Metadata& metadata() const override { return m_; }
+    /* The DECLARED frame count — a header fact (the acTL precedes IDAT),
+     * identical before and after end of stream, which the streaming
+     * contract pins field by field. The frame TABLE (frame_info) holds
+     * the frames the container actually delivered; a count beyond it can
+     * only exist on a truncated container, whose frame reads refuse. */
+    int frame_count() const override { return anim_.active ? int(anim_.num_frames) : 1; }
+    int repetition_count() const override { return anim_.active ? anim_.repetition() : 0; }
+    bool frame_info(int index, FrameMeta* out) const override {
+        if (!anim_.active || index < 0 || index >= int(anim_.frames.size()) || !out) return false;
+        *out = anim_.frames[index];
+        return true;
+    }
+    int decoded_rows() const override { return last_rows_; }
     Status decode_rgba(uint8_t* dst, size_t size, size_t stride) override {
+        last_rows_ = 0;
         const size_t row = size_t(m_.width) * 4;
         if (!dst || stride < row || size < row || size_t(m_.height - 1) > (size - row) / stride)
             return Status::InvalidParameters;
@@ -181,6 +415,38 @@ public:
         if (!i) { png_destroy_read_struct(&p, nullptr, nullptr); return Status::OutOfMemory; }
         const Status status = read_pixels(p, i, &s);
         png_destroy_read_struct(&p, &i, nullptr);
+        last_rows_ = status == Status::Success ? m_.height : s.rows_complete;
+        return status;
+    }
+    /* One frame's RAW rect pixels at the rect position of the canvas-size
+     * dst — the compositor is the consumer's job (disposal/blend are
+     * metadata the facade already serves). Frame 0 is the base image's
+     * ordinary decode; every later frame inflates its own datastream
+     * (read_pixels' policy over a synthetic single-image PNG) and its
+     * rows land in the rect. */
+    Status decode_frame_rgba(uint8_t* dst, size_t size, size_t stride, int index) override {
+        if (!anim_.active || index < 0 || index >= frame_count())
+            return index == 0 ? decode_rgba(dst, size, stride) : Status::InvalidParameters;
+        if (index >= int(anim_.frames.size())) return Status::IncompleteInput;  // declared, never delivered (truncated container)
+        if (index == 0) return decode_rgba(dst, size, stride);
+        const FrameMeta& meta = anim_.frames[index];
+        last_rows_ = 0;
+        const size_t row = size_t(m_.width) * 4;
+        if (!dst || stride < row || size < row || size_t(m_.height - 1) > (size - row) / stride)
+            return Status::InvalidParameters;
+        const ApngFrame& span = anim_.frame_data[index];
+        std::vector<uint8_t> tight;
+        int decoded = 0;
+        const Status status = apng_decode_frame(anim_.data.data() + span.data_begin,
+                                                span.data_end - span.data_begin,
+                                                meta.w, meta.h, depth_, color_type_, m_.opaque != 0,
+                                                tight, &decoded);
+        if (status == Status::OutOfMemory) return Status::OutOfMemory;  // transient, retried
+        const size_t cell = size_t(meta.w) * 4;
+        for (int r = 0; r < meta.h; ++r)
+            std::memcpy(dst + size_t(meta.y + r) * stride + size_t(meta.x) * 4,
+                        tight.data() + size_t(r) * cell, cell);
+        last_rows_ = status == Status::Success ? m_.height : std::min(decoded, m_.height);
         return status;
     }
 };
@@ -222,10 +488,44 @@ bool write_pixels(png_structp p, png_infop i, WriteState* s, const Metadata* m,
 } // namespace
 
 OpenResult open_png(const uint8_t* data, size_t size) {
-    // Bounds-safe animation scan, including a partial acTL payload.
-    ChunkCursor cursor{data, size}; Chunk chunk{};
-    while (cursor.next(chunk)) {
-        if (chunk.after_ihdr && chunk.before_idat && chunk.is("acTL")) return {Status::Unimplemented, nullptr};
+    /* The animation scan (one definition with the session's stream): the
+     * chunk walk feeds every complete chunk to ApngScan — the acTL/fcTL/
+     * fdAT facts assemble here and the animation's malformed-shape
+     * verdicts settle exactly where their evidence is (an acTL lie about
+     * the frame count at its fcTL, a base frame missing before IDAT, a
+     * complete container carrying fewer frames than declared). A static
+     * image never activates the scan: every verdict below is Success for
+     * it, byte for byte the pre-animation behavior. */
+    ApngScan anim;
+    Status anim_verdict = Status::Success;
+    bool complete_container = false;
+    int interlace = 0;
+    {
+        ChunkCursor cursor{data, size}; Chunk chunk{};
+        while (cursor.next(chunk)) {
+            if (chunk.is("IHDR") && chunk.complete && chunk.length == 13 && !anim.canvas_width) {
+                anim.canvas_width = int(be32(data + chunk.offset + 8));
+                anim.canvas_height = int(be32(data + chunk.offset + 12));
+                interlace = data[chunk.offset + 8 + 12];
+            }
+            if (chunk.is("IDAT") && anim.active && !anim.saw_idat) {
+                // The IDAT transition: the animation must have declared its
+                // base frame and be inside the managed pixel-format scope.
+                anim_verdict = apng_at_idat(anim, interlace);
+                if (anim_verdict != Status::Success)
+                    return {anim_verdict, nullptr};
+            }
+            if (chunk.complete) {
+                anim_verdict = anim.feed(chunk, data);
+                if (anim_verdict != Status::Success) return {anim_verdict, nullptr};
+            }
+            if (chunk.is("IEND")) { complete_container = true; break; }
+        }
+    }
+    if (anim_verdict != Status::Success) return {anim_verdict, nullptr};
+    if (complete_container) {
+        anim_verdict = apng_settled(anim);
+        if (anim_verdict != Status::Success) return {anim_verdict, nullptr};
     }
     auto icc = raw_icc(data, size);
     ReadState s{data, size, 0, Status::ErrorInInput, false, nullptr, 0, false};
@@ -241,6 +541,8 @@ OpenResult open_png(const uint8_t* data, size_t size) {
     }
     Metadata m{int(png_get_image_width(p, i)), int(png_get_image_height(p, i)), 0, exif_origin(data, size),
         !(png_get_color_type(p, i) & PNG_COLOR_MASK_ALPHA) && !png_get_valid(p, i, PNG_INFO_tRNS), 0, {}};
+    const int depth = int(png_get_bit_depth(p, i));
+    const int color_type = int(png_get_color_type(p, i));
     if (!icc.empty()) { m.icc = std::move(icc); m.color_kind = 2; }
     else if (png_get_valid(p, i, PNG_INFO_sRGB)) m.color_kind = 1;
     png_destroy_read_struct(&p, &i, nullptr);
@@ -252,7 +554,8 @@ OpenResult open_png(const uint8_t* data, size_t size) {
     if (m.width <= 0 || m.height <= 0) return {Status::InvalidInput, nullptr};
     if (uint64_t(m.width) * 4 * uint64_t(m.height) > uint64_t(std::numeric_limits<int32_t>::max()))
         return {Status::LimitExceeded, nullptr};
-    return {Status::Success, std::make_unique<PngDecoder>(std::move(m), data, size)};
+    return {Status::Success, std::make_unique<PngDecoder>(std::move(m), data, size, std::move(anim),
+                                                          depth, color_type)};
 }
 EncodeResult encode_png(const Metadata& m, const uint8_t* rgba, size_t stride, const EncodeOptions& o) {
     if ((o.png_filters & ~248) || o.zlib_level < 0 || o.zlib_level > 9 || m.color_kind < 0 || m.color_kind > 2 ||

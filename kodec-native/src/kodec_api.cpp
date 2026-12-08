@@ -508,11 +508,17 @@ kdc_status kdc_decoder_info(const kdc_decoder* decoder, kdc_info* out) {
              * contract [D6]). */
             const kdc_status ready = stream_drive(decoder);
             if (ready != KDC_INFO_READY) return ready;
-            // Counts as the verdict's decoder reports them (a static image:
-            // 1 frame, 0 extra loops — same at EOF).
-            const kodec::Metadata& metadata = decoder->jpeg
-                ? decoder->jpeg->metadata() : decoder->png->metadata();
-            fill_info(metadata, 1, 0, out);
+            // Counts as the verdict's decoder reports them (a static
+            // image: 1 frame, 0 extra loops — same at EOF). For PNG the
+            // counts are the animation's header facts when the acTL
+            // carries them (it precedes IDAT), identical pre-EOF and at
+            // EOF — D6's field-by-field pin.
+            if (decoder->jpeg) {
+                fill_info(decoder->jpeg->metadata(), 1, 0, out);
+            } else {
+                fill_info(decoder->png->metadata(),
+                          decoder->png->frame_count(), decoder->png->repetition_count(), out);
+            }
             return KDC_INFO_READY;
         }
         const kdc_status status = ensure_open(decoder);
@@ -569,18 +575,24 @@ kdc_status kdc_decoder_frame(const kdc_decoder* decoder, int32_t index, kdc_fram
         const auto& engine = *decoder->engine;
         if (index < 0 || index >= engine.frame_count()) return KDC_INVALID_ARGUMENT;
         kodec::FrameMeta meta{};
-        // Static image (or an engine that does not describe its frames): a
-        // single synthesized frame over the encoded size.
-        if (engine.frame_count() == 1 || !engine.frame_info(index, &meta)) {
-            *out = kdc_frame{0, 0, engine.metadata().width, engine.metadata().height,
-                             0, KDC_DISPOSE_NONE, KDC_BLEND_SOURCE, -1};
-        } else {
+        // The frame table: engines with a real table describe every
+        // declared frame (WebP, animated PNG); a static image (or an
+        // engine without a table) gets a single synthesized frame over the
+        // encoded size. A count the table cannot describe is a TRUNCATED
+        // animation — the container ended before the frame's fcTL arrived;
+        // never a synthesized frame for a declared one.
+        if (engine.frame_count() > 1 && engine.frame_info(index, &meta)) {
             // disposal 1/2/3 -> NONE/BACKGROUND/PREVIOUS ; blend 0/1 -> OVER/SOURCE.
             *out = kdc_frame{meta.x, meta.y, meta.w, meta.h, meta.duration_ms,
                              static_cast<int32_t>(meta.disposal) - 1,
                              meta.blend == 1 ? static_cast<int32_t>(KDC_BLEND_SOURCE)
                                              : static_cast<int32_t>(KDC_BLEND_OVER),
                              meta.required_frame};
+        } else if (engine.frame_count() > 1) {
+            return KDC_TRUNCATED;
+        } else {
+            *out = kdc_frame{0, 0, engine.metadata().width, engine.metadata().height,
+                             0, KDC_DISPOSE_NONE, KDC_BLEND_SOURCE, -1};
         }
         return KDC_INFO_READY;
     } catch (const std::bad_alloc&) {

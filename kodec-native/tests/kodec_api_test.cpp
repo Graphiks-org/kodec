@@ -2513,6 +2513,410 @@ static void configure_served_before_eof(const char* test_data) {
     kdc_decoder_free(v);
 }
 
+/* ── APNG (acTL/fcTL/fdAT) through the frame surface ──
+ *
+ * The fixtures come from scripts/gen_apng_fixtures.py (hand-assembled
+ * chunks; Pillow's independent APNG parser confirmed the structure at
+ * generation time). The pixel pins below are that generator's exact
+ * output: LCG(42) noise rows tinted per frame, committed bytes are the
+ * pin. Every frame delivers its RAW rect pixels — the compositor is the
+ * consumer's job (Phase B) — so a frame read writes the rect pixels into
+ * the caller's canvas-size buffer at the frame's rect and leaves the rest
+ * of the buffer alone (the facade zero-fills it). */
+
+/* Hex pixels → bytes (the pasted generator pins). */
+static std::vector<uint8_t> hex_pixels(const char* hex) {
+    std::vector<uint8_t> out;
+    for (const char* p = hex; p[0] && p[1]; p += 2) {
+        auto nib = [](char c) -> uint8_t {
+            if (c >= '0' && c <= '9') return static_cast<uint8_t>(c - '0');
+            if (c >= 'a' && c <= 'f') return static_cast<uint8_t>(c - 'a' + 10);
+            return static_cast<uint8_t>(c - 'A' + 10);
+        };
+        out.push_back(static_cast<uint8_t>(nib(p[0]) << 4 | nib(p[1])));
+    }
+    return out;
+}
+
+/* Places a frame's tight RGBA rows (fw-wide rows, as many as the buffer
+ * holds) at the rect position of a w-wide canvas buffer, leaving the rest
+ * untouched — a truncated pin pins exactly the rows it carries. */
+static void place_rect(std::vector<uint8_t>& canvas, int w,
+                       int x, int y, int fw, const std::vector<uint8_t>& pixels) {
+    const size_t cell = static_cast<size_t>(fw) * 4;
+    const size_t rows = pixels.size() / cell;
+    for (size_t r = 0; r < rows; ++r)
+        std::memcpy(canvas.data() + (static_cast<size_t>(y) + r) * w * 4 + x * 4,
+                    pixels.data() + r * cell, cell);
+}
+
+static const char* kTwoF1Pixels =
+    
+    
+    "40f684ff833df1ff9192baff1e174bff30c834ff6d687aff1b215dffd127e5ff567033ff27fc1aff"
+    "0a586fffaaea00fff1da4aff8a955aff5a70e6ffbe71e8ffb9b1faff71c1fdff764426ffedd052ff"
+    "1dd3dcff0d3809ffee8d76ff12fbbcffe2e7c6ff38f598ffa91fabfffb519dffaa3996ff47bc44ff"
+    "4fda98ff0f767dff8491c1ffb97d26ff135d0bff25007dff6ea864ff8cfb05ffc3c418ff7faf87ff"
+    "b58659ff7d5024ffd30290ffef77cfffc99773ffd6968bff776f03ff9d5076ff2f4339ffce584cff"
+    "28d7c8ff4291aeff7d692effc6964fffbca4a3ff2fda27ffcc784dffeb8c9cff48cc7eff92ed76ff"
+    "b1b641ff00430fff34fe86ff45e0b5ff"
+;
+
+static const char* kThreeF1Pixels =
+    
+    
+    "7cad79ff52a324ffcfdc7bff740d18ff9c3f0cff42a5b0ffae95ceff5a672dff1bc609ff3ab422ff"
+    "167f46ffbbfe98ffe06ef4ff189c2cffd4c606ff534f2eff5ff892ff2f4cc4ff28c372ff1fc804ff"
+    "c802e5ff6a4a1dffc8e62eff7e5f6dff2d8433ff0e61abff63d51fff1067feffb39c00ff4b9e22ff"
+    "41d368ffc59f89ff108c0eff147b77ffea646dff9d8d24ffd10163ffee5bddfff230d2fff30b22ff"
+    "399742ffaf37c8ff55257cff6d2018ffae9b2fff5c97edff00e18effd312d8ff0911efff9fc43eff"
+    "73506cff81b978ff40f684ff833df1ff9192baff1e174bff30c834ff6d687aff1b215dffd127e5ff"
+    "924483ff8c8b8bff5d3178ff36f31bff567033ff27fc1aff0a586fffaaea00fff1da4aff8a955aff"
+    "5a70e6ffbe71e8ff"
+;
+
+static const char* kThreeF2Pixels =
+    
+    
+    "54fa84ff0a73c3ffb99889ff9a7501ffefe975ff9c7b54ff3fb056ffd7b278ff9ca064ffa08fcdff"
+    "7678c3ff29a17aff5d15b9ff7a6f33ff7e4428ff7f1f78ffe139d2fff9346eff3aaf85ffe8ab43ff"
+    "8cf5e4ff5f262eff952545ff2bd894ffcc0adaff0f5147ff1da610ffaa2ba1ffbcdc8afff97cd0ff"
+    "a735b3ff5d3b3bffe945ceffc20771ffe28489ffb31070ff966cc5ff36fe56ff7deea0ff16a9b0ff"
+    "e63461ff067f15ff62cd18ff7accbdff45c550fffdd553ff02587cff79e4a8ff7aa1ccff9e0f12ff"
+    "2ef90affef5d6cffe87cadff52594fff6efb1cffc409eeff364decffd3d09affdbeeeeff9b8ad3ff"
+    "c2b63eff94e162fff354d7ff2a1f01ff"
+;
+
+static const char* kPlays7F1Pixels =
+    
+    
+    "63d51fff1067feffb39c00ff4b9e22ff41d368ffc59f89ffea646dff9d8d24ffd10163ffee5bddff"
+    "f230d2fff30b22ff55257cff6d2018ffae9b2fff5c97edff00e18effd312d8ff73506cff81b978ff"
+    "40f684ff833df1ff9192baff1e174bff1b215dffd127e5ff924483ff8c8b8bff5d3178ff36f31bff"
+    "0a586fffaaea00fff1da4aff8a955aff5a70e6ffbe71e8ff"
+;
+
+static const char* kTruncatedF1Rows0To2 =
+    
+    
+    "40f684ff833df1ff9192baff1e174bff30c834ff6d687aff1b215dffd127e5ff567033ff27fc1aff"
+    "0a586fffaaea00fff1da4aff8a955aff5a70e6ffbe71e8ffb9b1faff71c1fdff764426ffedd052ff"
+    "1dd3dcff0d3809ffee8d76ff12fbbcff"
+;
+
+static const char* kBaseFirstRowPixels =
+    
+    
+    "4099b1ff168f5cff93c8b3ff38f950ff602b44ff0691e8ff728106ff1e5365ffdfb241fffea05aff"
+    "da6b7eff7fead0ff"
+;
+
+/* png.anim.two.png: 12×12, 2 frames, num_plays 0. Frame 0 = the base IDAT
+ * image (full canvas); frame 1 = the raw 8×8 rect at (4,4). The base image
+ * is exactly png.anim.statictwin.png's decode, so the static twin doubles
+ * as frame 0's pixel truth. */
+static void apng_two_frame_decodes(const char* test_data) {
+    const std::string path = std::string(test_data) + "/images/png.anim.two.png";
+    const std::string twin = std::string(test_data) + "/images/png.anim.statictwin.png";
+    kdc_decoder* d = open_image(path.c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.format == KDC_FORMAT_PNG && info.width == 12 && info.height == 12);
+    CHECK(info.frame_count == 2);
+    const size_t stride = 48, size = stride * 12;
+    int32_t rows = 0;
+    // Frame 0 (the default read): the base image, byte-identical to the
+    // static twin's decode — Skia's whole-animation view is kodec's frame 0.
+    const kdc_output f0{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+    std::vector<uint8_t> frame0(size, 0);
+    CHECK(kdc_decoder_read(d, frame0.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    CHECK(rows == 12);
+    kdc_decoder* t = open_image(twin.c_str());
+    kdc_info tinfo{};
+    CHECK(kdc_decoder_info(t, &tinfo) == KDC_INFO_READY);
+    CHECK(tinfo.frame_count == 1 && tinfo.repetition == 0);
+    CHECK(kdc_decoder_configure(t, &f0) == KDC_INFO_READY);
+    std::vector<uint8_t> twin0(size, 0);
+    CHECK(kdc_decoder_read(t, twin0.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    CHECK(frame0 == twin0);
+    kdc_decoder_free(t);
+    // A few exact base pixels (the generator pin).
+    const std::vector<uint8_t> base_row = hex_pixels(kBaseFirstRowPixels);
+    CHECK(std::memcmp(frame0.data(), base_row.data(), base_row.size()) == 0);
+    // Frame 1: the raw rect pixels at (4,4), zeros elsewhere.
+    const kdc_output f1{1, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &f1) == KDC_INFO_READY);
+    std::vector<uint8_t> frame1(size, 0), expected(size, 0);
+    CHECK(kdc_decoder_read(d, frame1.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    CHECK(rows == 12);
+    place_rect(expected, 12, 4, 4, 8, hex_pixels(kTwoF1Pixels));
+    CHECK(frame1 == expected);
+    // Determinism: a solo session's frame 1 is byte-identical.
+    kdc_decoder* s = open_image(path.c_str());
+    CHECK(kdc_decoder_configure(s, &f1) == KDC_INFO_READY);
+    std::vector<uint8_t> solo(size, 0);
+    CHECK(kdc_decoder_read(s, solo.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    CHECK(solo == expected);
+    kdc_decoder_free(s);
+    kdc_decoder_free(d);
+}
+
+/* png.anim.three.png: the full per-frame metadata table — bounds, duration
+ * (num/den·1000; the denominator 0 reads as 100), disposal and blend in the
+ * kdc_disposal/kdc_blend tables, required_frame −1 (independent frames). */
+static void apng_frame_metadata(const char* test_data) {
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/png.anim.three.png").c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.frame_count == 3);
+    struct Expected { int32_t x, y, w, h, duration, disposal, blend; };
+    const Expected table[3] = {
+        {0, 0, 12, 12, 100, KDC_DISPOSE_NONE, KDC_BLEND_SOURCE},      // delay 10/100
+        {0, 0, 12, 6, 10, KDC_DISPOSE_BACKGROUND, KDC_BLEND_OVER},    // delay 1/0 -> den 100
+        {2, 2, 8, 8, 70, KDC_DISPOSE_PREVIOUS, KDC_BLEND_OVER},       // delay 7/100
+    };
+    kdc_frame frame{};
+    for (int32_t index = 0; index < 3; ++index) {
+        CHECK(kdc_decoder_frame(d, index, &frame) == KDC_INFO_READY);
+        const Expected& e = table[index];
+        CHECK(frame.x == e.x && frame.y == e.y && frame.width == e.w && frame.height == e.h);
+        CHECK(frame.duration_ms == e.duration);
+        CHECK(frame.disposal == e.disposal);
+        CHECK(frame.blend == e.blend);
+        CHECK(frame.required_frame == -1);
+    }
+    CHECK(kdc_decoder_frame(d, 3, &frame) == KDC_INVALID_ARGUMENT); // no frame 3
+    kdc_decoder_free(d);
+    // plays7's frame table: a sub-rect frame with dispose 1, blend 1.
+    kdc_decoder* p = open_image((std::string(test_data) + "/images/png.anim.plays7.png").c_str());
+    kdc_frame plays_frame{};
+    CHECK(kdc_decoder_frame(p, 1, &plays_frame) == KDC_INFO_READY);
+    CHECK(plays_frame.x == 2 && plays_frame.y == 3 && plays_frame.width == 6 && plays_frame.height == 6);
+    CHECK(plays_frame.duration_ms == 50);
+    CHECK(plays_frame.disposal == KDC_DISPOSE_BACKGROUND && plays_frame.blend == KDC_BLEND_OVER);
+    CHECK(plays_frame.required_frame == -1);
+    kdc_decoder_free(p);
+}
+
+/* num_plays mapping: 0 → −1 (infinite), N ≥ 1 → N (the pinned ruling, the
+ * GIF NETSCAPE semantics the repetition field already carries). */
+static void apng_repetition_mapping(const char* test_data) {
+    struct Case { const char* file; int32_t repetition; };
+    const Case cases[] = {
+        {"png.anim.two.png", -1},
+        {"png.anim.three.png", 2},
+        {"png.anim.plays7.png", 7},
+    };
+    for (const Case& c : cases) {
+        kdc_decoder* d = open_image((std::string(test_data) + "/images/").append(c.file).c_str());
+        kdc_info info{};
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        CHECK(info.repetition == c.repetition);
+        kdc_decoder_free(d);
+    }
+}
+
+/* The same image WITHOUT an acTL keeps every static verdict: one frame,
+ * zero repetition, the synthesized full-canvas frame, identical pixels. */
+static void apng_static_png_unchanged(const char* test_data) {
+    const std::string twin = std::string(test_data) + "/images/png.anim.statictwin.png";
+    kdc_decoder* d = open_image(twin.c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.frame_count == 1 && info.repetition == 0);
+    kdc_frame frame{};
+    CHECK(kdc_decoder_frame(d, 0, &frame) == KDC_INFO_READY);
+    CHECK(frame.x == 0 && frame.y == 0 && frame.width == 12 && frame.height == 12);
+    CHECK(frame.duration_ms == 0 && frame.disposal == KDC_DISPOSE_NONE &&
+          frame.blend == KDC_BLEND_SOURCE && frame.required_frame == -1);
+    const kdc_output f0{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+    std::vector<uint8_t> pixels(48 * 12, 0);
+    int32_t rows = 0;
+    CHECK(kdc_decoder_read(d, pixels.data(), pixels.size(), 48, 12, &rows) == KDC_FRAME_DONE);
+    const std::vector<uint8_t> first_row = hex_pixels(kBaseFirstRowPixels);
+    CHECK(std::memcmp(pixels.data(), first_row.data(), first_row.size()) == 0);
+    const kdc_output f1{1, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &f1) == KDC_INVALID_ARGUMENT);
+    kdc_decoder_free(d);
+}
+
+/* The review-focus malformations: a declared animation without any fcTL, a
+ * datastream sequence gap, and an acTL lying about num_frames in both
+ * directions. All refuse at open with the malformed-data verdict
+ * (KDC_CORRUPT — the C surface mapping of the engine's InvalidInput), the
+ * verdict is sticky, and no frame is served. */
+static void apng_malformed_shapes_refuse(const char* test_data) {
+    const char* files[] = {
+        "png.anim.nofctl.png",       // acTL, no fcTL anywhere
+        "png.anim.seqgap.png",       // fdAT sequence number jumps
+        "png.anim.lying.more.png",   // num_frames 2, three fcTLs
+        "png.anim.lying.fewer.png",  // num_frames 3, two fcTLs, complete file
+    };
+    for (const char* name : files) {
+        kdc_decoder* d = kdc_decoder_new();
+        CHECK(d != nullptr);
+        push_file(d, (std::string(test_data) + "/images/").append(name).c_str());
+        kdc_info info{};
+        CHECK(kdc_decoder_info(d, &info) == KDC_CORRUPT);
+        kdc_frame frame{};
+        CHECK(kdc_decoder_frame(d, 0, &frame) == KDC_CORRUPT);   // sticky, no frames
+        const kdc_output f0{0, 0, 0, 0};
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_CORRUPT);     // sticky
+        uint8_t buf[64] = {};
+        int32_t rows = -1;
+        CHECK(kdc_decoder_read(d, buf, sizeof buf, 48, 1, &rows) == KDC_CORRUPT);
+        kdc_decoder_free(d);
+    }
+}
+
+/* png.anim.truncated.png (the container cut mid-fdAT of frame 1, no IEND):
+ * the base frame still decodes complete; frame 1 delivers the truthful
+ * partial rect — exactly the 3 rows the partial datastream inflates, zeros
+ * beyond — under KDC_TRUNCATED (the §6.13 discipline). */
+static void apng_truncated_mid_fdat_incomplete(const char* test_data) {
+    const std::string path = std::string(test_data) + "/images/png.anim.truncated.png";
+    kdc_decoder* d = open_image(path.c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.frame_count == 2);
+    const size_t stride = 48, size = stride * 12;
+    int32_t rows = 0;
+    // Frame 0 (the base IDAT) is complete: FRAME_DONE, full canvas.
+    const kdc_output f0{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+    std::vector<uint8_t> frame0(size, 0);
+    CHECK(kdc_decoder_read(d, frame0.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    CHECK(rows == 12);
+    // Frame 1: the container ended inside its datastream — 3 truthful rows,
+    // the truncated verdict, and the repetition on the next read.
+    const kdc_output f1{1, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &f1) == KDC_INFO_READY);
+    std::vector<uint8_t> frame1(size, 0x5a), expected(48 * 12, 0);
+    CHECK(kdc_decoder_read(d, frame1.data(), size, stride, 12, &rows) == KDC_TRUNCATED);
+    CHECK(rows == 3);
+    place_rect(expected, 12, 4, 4, 8, hex_pixels(kTruncatedF1Rows0To2));
+    CHECK(frame1 == expected);
+    CHECK(kdc_decoder_read(d, frame1.data(), size, stride, 12, &rows) == KDC_TRUNCATED);
+    CHECK(rows == 0);  // the terminal status repeats, nothing re-written
+    kdc_decoder_free(d);
+    // The verdict does not depend on the feeding: byte-wise pushes decide
+    // the same way, byte for byte.
+    const std::vector<uint8_t> file = read_file(path.c_str());
+    kdc_decoder* w = kdc_decoder_new();
+    CHECK(w != nullptr);
+    for (size_t i = 0; i < file.size(); ++i)
+        CHECK(kdc_decoder_push(w, file.data() + i, 1) == KDC_NEED_INPUT);
+    kdc_decoder_eof(w);
+    kdc_info winfo{};
+    CHECK(kdc_decoder_info(w, &winfo) == KDC_INFO_READY && winfo.frame_count == 2);
+    CHECK(kdc_decoder_configure(w, &f1) == KDC_INFO_READY);
+    std::vector<uint8_t> wframe(size, 0x5a);
+    CHECK(kdc_decoder_read(w, wframe.data(), size, stride, 12, &rows) == KDC_TRUNCATED);
+    CHECK(rows == 3 && wframe == frame1);
+    kdc_decoder_free(w);
+    // A cut inside frame 1's fcTL: the acTL still declares 2 frames (a
+    // header fact) but only frame 0's declaration arrived — the frame
+    // table read reports the truthful truncation, and so does a read.
+    size_t fctl1 = 8;
+    int seen_fcTL = 0;
+    while (fctl1 + 8 <= file.size()) {
+        const uint32_t length = uint32_t(file[fctl1]) << 24 | uint32_t(file[fctl1 + 1]) << 16 |
+                                uint32_t(file[fctl1 + 2]) << 8 | file[fctl1 + 3];
+        if (std::memcmp(file.data() + fctl1 + 4, "fcTL", 4) == 0 && ++seen_fcTL == 2) break;
+        fctl1 += 12 + length;
+    }
+    CHECK(seen_fcTL == 2 && fctl1 + 12 + 10 < file.size());
+    kdc_decoder* c = kdc_decoder_new();
+    CHECK(c != nullptr);
+    CHECK(kdc_decoder_push(c, file.data(), fctl1 + 12 + 10) == KDC_NEED_INPUT);
+    kdc_decoder_eof(c);
+    kdc_info cinfo{};
+    CHECK(kdc_decoder_info(c, &cinfo) == KDC_INFO_READY);
+    CHECK(cinfo.frame_count == 2);  // the acTL's declared count, a header fact
+    kdc_frame cframe{};
+    CHECK(kdc_decoder_frame(c, 0, &cframe) == KDC_INFO_READY);
+    CHECK(kdc_decoder_frame(c, 1, &cframe) == KDC_TRUNCATED);  // its fcTL never arrived
+    CHECK(kdc_decoder_configure(c, &f1) == KDC_INFO_READY);
+    std::vector<uint8_t> cframe_pixels(size, 0);
+    CHECK(kdc_decoder_read(c, cframe_pixels.data(), size, stride, 12, &rows) == KDC_TRUNCATED);
+    CHECK(rows == 0);
+    kdc_decoder_free(c);
+}
+
+/* The frame facts are header data: an APNG session reports frame_count and
+ * repetition at the first IDAT header [D6] — BEFORE end of stream — and the
+ * pre-EOF info equals the end-of-stream one field by field. The frame table
+ * itself stays end-of-stream-gated (kodec.h: the frame layout needs the
+ * full stream). */
+static void apng_info_is_header_data(const char* test_data) {
+    const std::vector<uint8_t> file =
+        read_file((std::string(test_data) + "/images/png.anim.three.png").c_str());
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    kdc_info pre{}, info{};
+    bool ready = false;
+    size_t ready_offset = 0;
+    for (size_t i = 0; i < file.size() && !ready; ++i) {
+        CHECK(kdc_decoder_push(d, file.data() + i, 1) == KDC_NEED_INPUT);
+        if (kdc_decoder_info(d, &pre) == KDC_INFO_READY) {
+            ready = true;
+            ready_offset = i + 1;
+        }
+    }
+    CHECK(ready);
+    // Pre-EOF: the animation's header facts, the frame table still gated.
+    CHECK(pre.frame_count == 3 && pre.repetition == 2);
+    kdc_frame frame{};
+    CHECK(kdc_decoder_frame(d, 0, &frame) == KDC_NEED_INPUT);
+    kdc_decoder_eof(d);
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    // The at-EOF info equals the pre-EOF one, field by field (D6).
+    CHECK(info.format == pre.format && info.width == pre.width && info.height == pre.height);
+    CHECK(info.has_alpha == pre.has_alpha && info.orientation == pre.orientation);
+    CHECK(info.profile_kind == pre.profile_kind && info.profile_size == pre.profile_size);
+    CHECK(info.frame_count == pre.frame_count && info.repetition == pre.repetition);
+    // And the byte offset of the first READY is the IDAT header: the facts
+    // arrive with the headers, not with the pixels.
+    size_t idat_offset = 8;
+    while (idat_offset + 8 <= file.size()) {
+        const uint32_t length = uint32_t(file[idat_offset]) << 24 | uint32_t(file[idat_offset + 1]) << 16 |
+                                uint32_t(file[idat_offset + 2]) << 8 | file[idat_offset + 3];
+        if (std::memcmp(file.data() + idat_offset + 4, "IDAT", 4) == 0) break;
+        idat_offset += 12 + length;
+    }
+    CHECK(ready_offset == idat_offset + 8);
+    kdc_decoder_free(d);
+}
+
+/* PNG has no engine scale, animated or not: a scaled configure on an APNG
+ * session refuses with KDC_UNSUPPORTED (the static-PNG rule, unchanged). */
+static void apng_scaled_configure_refused(const char* test_data) {
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/png.anim.two.png").c_str());
+    const kdc_output scaled{0, 6, 6, 0}, premul{0, 0, 0, 1}, f1{1, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &scaled) == KDC_UNSUPPORTED);
+    CHECK(kdc_decoder_configure(d, &premul) == KDC_INFO_READY);  // premul is not scaling
+    CHECK(kdc_decoder_configure(d, &f1) == KDC_INFO_READY);
+    std::vector<uint8_t> pixels(48 * 12, 0);
+    int32_t rows = 0;
+    CHECK(kdc_decoder_read(d, pixels.data(), pixels.size(), 48, 12, &rows) == KDC_FRAME_DONE);
+    kdc_decoder_free(d);
+}
+
+/* png.anim.interlaced.png: a VALID animation over an Adam7 base image —
+ * outside the managed decode scope (the unmanaged-feature verdict,
+ * KDC_UNSUPPORTED, sticky), never a decode and never a data error. */
+static void apng_interlaced_animation_refused(const char* test_data) {
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    push_file(d, (std::string(test_data) + "/images/png.anim.interlaced.png").c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_UNSUPPORTED);
+    CHECK(kdc_decoder_info(d, &info) == KDC_UNSUPPORTED);  // sticky
+    kdc_decoder_free(d);
+}
+
 int main(int argc, char** argv) {
     const char* test_data = argc > 1 ? argv[1] : ".";
     lifetime_is_safe();
@@ -2551,6 +2955,15 @@ int main(int argc, char** argv) {
     lossless_jpeg_refuses_scale(test_data);
     profile_is_stream_metadata(test_data);
     configure_served_before_eof(test_data);
+    apng_two_frame_decodes(test_data);
+    apng_frame_metadata(test_data);
+    apng_repetition_mapping(test_data);
+    apng_static_png_unchanged(test_data);
+    apng_malformed_shapes_refuse(test_data);
+    apng_truncated_mid_fdat_incomplete(test_data);
+    apng_info_is_header_data(test_data);
+    apng_scaled_configure_refused(test_data);
+    apng_interlaced_animation_refused(test_data);
     if (failures) std::printf("kodec_api: %d failure(s)\n", failures);
     else std::printf("kodec_api: OK\n");
     return failures ? 1 : 0;

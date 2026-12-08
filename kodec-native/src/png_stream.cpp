@@ -56,7 +56,9 @@ void row_fn(png_structp p, png_bytep row, png_uint_32 y, int pass) {
 }
 
 void end_fn(png_structp p, png_infop) {
-    static_cast<PngStream*>(png_get_progressive_ptr(p))->feeding_done_ = true;
+    auto* s = static_cast<PngStream*>(png_get_progressive_ptr(p));
+    s->feeding_done_ = true;
+    s->container_complete_ = true;  // libpng processed IEND: the container is complete
 }
 
 }  // namespace
@@ -89,11 +91,17 @@ void PngStream::restart() {
     walk_pos_ = 8;
     walk_ihdr_ = walk_plte_ = walk_idat_ = false;
     feeding_done_ = false;
+    container_complete_ = false;
     aborted_ = false;
     header_ok_ = false;
     idat_offset_ = 0;
     dims_parsed_ = false;
     dims_width_ = dims_height_ = 0;
+    dims_depth_ = 8;
+    dims_color_type_ = 6;
+    dims_interlace_ = 0;
+    anim_ = ApngScan{};  // the whole scan restarts: the replay re-feeds every chunk
+    last_decode_rows_ = 0;
     staging_ready_ = false;
     staging_.clear();
     staging_.shrink_to_fit();
@@ -136,6 +144,20 @@ bool PngStream::begin_idat(const uint8_t* data, size_t idat) {
         definitive_ = true;
         status_ = Status::LimitExceeded;
         return false;
+    }
+    /* The animation's verdict at the IDAT transition (mirrors the engine's
+     * open_png): the base frame must be declared (an acTL without its
+     * frame-0 fcTL is an animation without frames), and an interlaced base
+     * image is outside the managed pixel-format scope. Both settle HERE —
+     * before any READY — so a session never reports info these bytes would
+     * retract at end of stream. */
+    if (anim_.active) {
+        const Status animation = apng_at_idat(anim_, dims_interlace_);
+        if (animation != Status::Success) {
+            definitive_ = true;
+            status_ = animation;
+            return false;
+        }
     }
     /* Metadata: the engine's open_png fields from the same prefix. The
      * libpng queries read the pre-IDAT chunk state (IHDR through the last
@@ -258,18 +280,28 @@ bool PngStream::progress() {
             walk_plte_ = cursor.plte;
             walk_idat_ = cursor.idat;
             if (!cursor.next(chunk)) break;  // <8 bytes for a header: wait
-            if (chunk.after_ihdr && chunk.before_idat && chunk.is("acTL")) {
-                /* The engine's open_png animation scan: a complete or
-                 * partial acTL before IDAT is a definitive verdict, and
-                 * the same bytes decide it at end of stream. */
-                definitive_ = true;
-                status_ = Status::Unimplemented;
-                return false;
-            }
             if (chunk.is("IHDR") && chunk.complete && chunk.length == 13 && !dims_parsed_) {
                 dims_width_ = be32(data + chunk.offset + 8);
                 dims_height_ = be32(data + chunk.offset + 12);
+                dims_depth_ = data[chunk.offset + 8 + 8];
+                dims_color_type_ = data[chunk.offset + 8 + 9];
+                dims_interlace_ = data[chunk.offset + 8 + 12];
                 dims_parsed_ = true;
+                anim_.canvas_width = int(dims_width_);
+                anim_.canvas_height = int(dims_height_);
+            }
+            /* The animation scan rides the walk: every COMPLETE chunk the
+             * cursor reaches feeds the scan, whose verdicts settle here —
+             * exactly where their evidence is (an acTL lie at its fcTL, a
+             * sequence gap at the gap, the base-frame absence at the IDAT
+             * header). A partial tail chunk waits for its remainder. */
+            if (chunk.complete && dims_parsed_) {
+                const Status animation = anim_.feed(chunk, data);
+                if (animation != Status::Success) {
+                    definitive_ = true;
+                    status_ = animation;
+                    return false;
+                }
             }
             const size_t header_end = chunk.offset + 8;
             const size_t chunk_end = chunk.complete ? header_end + chunk.length + 4 : size;
@@ -277,6 +309,7 @@ bool PngStream::progress() {
                 if (!begin_idat(data, chunk.offset)) return false;   // definitive verdict (malformed IHDR / dimension envelope)
                 if (!staging_ready_) break;  // canvas deferred: the next progress() (after arm_canvas) feeds the IDAT payload
             }
+
             if (fed_ < chunk_end) {
                 const size_t from = fed_ < chunk.offset ? chunk.offset : fed_;
                 leaf_status_ = Status::ErrorInInput;
@@ -310,6 +343,21 @@ bool PngStream::progress() {
                 }
             }
         }
+        /* A complete container (libpng processed IEND) must carry every
+         * frame the acTL declared — the settled half of the lie check
+         * (the "more frames than declared" direction fired at its fcTL).
+         * Truncated containers stay truncations: the base frame still
+         * decodes, the absent frames' reads report the truth (a frame
+         * read of an undelivered index refuses, kodec.h's frame-layout
+         * discipline). */
+        if (container_complete_ && !definitive_) {
+            const Status settled = apng_settled(anim_);
+            if (settled != Status::Success) {
+                definitive_ = true;
+                status_ = settled;
+                return false;
+            }
+        }
         return header_ok_;  // status_ was set to Success by begin_idat
     } catch (const std::bad_alloc&) {
         /* A prefix scan or the staging canvas ran out of memory:
@@ -336,7 +384,44 @@ Status PngStream::decode_rgba(uint8_t* dst, size_t size, size_t stride) {
     if (!staging_ready_) return Status::InternalError;
     for (int y = 0; y < height; ++y)
         std::memcpy(dst + size_t(y) * stride, staging_.data() + size_t(y) * size_t(row_stride_), row);
-    return settled_status();
+    const Status status = settled_status();
+    last_decode_rows_ = status == Status::Success ? height
+                        : std::min(rows_complete_, height);
+    return status;
+}
+
+/* One frame's RAW rect pixels at the rect position of the canvas-size dst
+ * (the compositor is the consumer's job — Phase B). Frame 0 IS the base
+ * image: the ordinary canvas decode above. Every later frame inflates its
+ * own fdAT datastream (the shared apng_decode_frame — read_pixels' policy
+ * over a synthetic single-image PNG, so every pixel format converts
+ * exactly like the base image's) and its rows land in the rect; the rest
+ * of dst stays untouched (the facade's zero fill). */
+Status PngStream::decode_frame_rgba(uint8_t* dst, size_t size, size_t stride, int index) {
+    if (!anim_.active || index < 0 || index >= frame_count())
+        return index == 0 ? decode_rgba(dst, size, stride) : Status::InvalidParameters;
+    if (index >= int(anim_.frames.size())) return Status::IncompleteInput;  // declared, never delivered (truncated container)
+    if (index == 0) return decode_rgba(dst, size, stride);
+    const FrameMeta& meta = anim_.frames[index];
+    last_decode_rows_ = 0;
+    const int width = metadata_.width, height = metadata_.height;
+    const size_t row = size_t(width) * 4;
+    if (!dst || stride < row || size < row || size_t(height - 1) > (size - row) / stride)
+        return Status::InvalidParameters;
+    const ApngFrame& span = anim_.frame_data[index];
+    std::vector<uint8_t> tight;
+    int decoded = 0;
+    const Status status = apng_decode_frame(anim_.data.data() + span.data_begin,
+                                            span.data_end - span.data_begin,
+                                            meta.w, meta.h, dims_depth_, dims_color_type_,
+                                            metadata_.opaque != 0, tight, &decoded);
+    if (status == Status::OutOfMemory) return status;  // transient: the caller retries
+    const size_t cell = size_t(meta.w) * 4;
+    for (int r = 0; r < meta.h; ++r)
+        std::memcpy(dst + size_t(meta.y + r) * stride + size_t(meta.x) * 4,
+                    tight.data() + size_t(r) * cell, cell);
+    last_decode_rows_ = status == Status::Success ? height : std::min(decoded, height);
+    return status;
 }
 
 }  // namespace kodec

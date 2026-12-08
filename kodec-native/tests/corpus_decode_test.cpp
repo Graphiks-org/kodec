@@ -58,13 +58,12 @@ constexpr size_t kColumns = 12;
 
 /* Capability rows: NON-GOALS of spec §2, counted as skipped and not
    executed — they are not "phase 2+/4" deferrals:
-    - common/png.animated: APNG is out of scope (KDC_UNSUPPORTED) ;
     - the three "to-srgb" ICC cases: colorimetric conversion to sRGB
       is out of scope (KDC_UNSUPPORTED).
-   (common/jpeg.cmyk left the list when the K1 round turned the CMYK
-   refusal into a decode: its SkCodec-captured golden is arbitrated.) */
+   (common/png.animated left the list when the K3 round turned the APNG
+   refusal into a decode: its base-frame golden is arbitrated. common/
+   jpeg.cmyk left it the same way in the K1 round.) */
 const std::set<std::string> kCapabilitySkips = {
-    "common/png.animated",
     "common/png.icc.to-srgb",
     "common/jpeg.icc.split.to-srgb",
     "common/webp.icc.to-srgb",
@@ -359,8 +358,12 @@ bool case_fails(const Case& c, const fs::path& corpus_dir, const fs::path& test_
         fail("pass 2: open " + first.open_status + " then " + second.open_status);
 
     /* [D6] The pre-EOF verdict is final: the kdc_info seen at the first
-       READY equals the end-of-stream one, field by field. */
-    if (first.pre_ready && !info_equal(first.pre_info, first.info))
+       READY equals the end-of-stream one, field by field — for an open
+       that SUCCEEDS. A failed at-EOF open has no kdc_info (out untouched,
+       kodec.h) — nothing to compare; the failure itself is the verdict
+       (a malformed animation can carry a structurally valid header
+       prefix: the lie only proves once the whole stream is in). */
+    if (first.pre_ready && first.open_ok && !info_equal(first.pre_info, first.info))
         fail("the pre-EOF kdc_info differs from the at-EOF one");
 
     /* Pass-1 and pass-2 verification, whole mode. BGRA rows: only the open
@@ -878,8 +881,8 @@ int main(int argc, char** argv) {
        The skipped count can only GO DOWN: a regression adds failures,
        never new skips (the two skip lists above are closed). The split is
        printed to make drift visible. */
-    constexpr size_t kExpectedCases = 4173;
-    constexpr size_t kExpectedSkipped = 347;
+    constexpr size_t kExpectedCases = 4178;
+    constexpr size_t kExpectedSkipped = 346;
     if (cases.size() != kExpectedCases || skipped != kExpectedSkipped) {
         std::printf("FAIL totals: expected %zu cases / %zu skipped, got %zu cases / %zu skipped\n",
                     kExpectedCases, kExpectedSkipped, cases.size(), skipped);

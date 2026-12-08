@@ -75,11 +75,13 @@ The `kodec` module carries generated Java FFM bindings over the frozen C ABI
   chunked pushes, ICC profile, frames, planes, configure/scale/crop, the
   streaming RGBA and raw-plane reads, with statuses mapped exactly like the
   corpus harness (`map_open`/`map_decode`).
-- **Replayed through the binding** — the frozen decode corpus: **4173 cases,
-  0 failures, 347 skipped** (342 BGRA Kotlin-layer rows + 4 spec-§2
-  non-goals — the four-component CMYK/YCCK JPEG decodes since the K1
-  round — + 1 Kotlin-route id whose row the native session refuses by
-  design), **2650** goldens compared byte-for-byte, **584** Success decodes
+- **Replayed through the binding** — the frozen decode corpus: **4178 cases,
+  0 failures, 346 skipped** (342 BGRA Kotlin-layer rows + 3 spec-§2
+  non-goals — the three to-sRGB colour conversions; APNG decoded through
+  the frame surface since the K3 round and the four-component CMYK/YCCK
+  JPEG since the K1 round — + 1 Kotlin-route id whose row the native
+  session refuses by design), **2655** goldens compared byte-for-byte,
+  **589** Success decodes
   with the full row count pinned; the allocation-fault matrix replays through
   the `libkodec_fault` test variant (see `kodec-native/README.md`), ten
   scenarios across the exhausted-from-k model. The deep CI track runs both and
@@ -92,8 +94,9 @@ The `kodec` module carries generated Java FFM bindings over the frozen C ABI
 The first public Kotlin API over the native engine: `ImageDecoder.probe` /
 `decode` / `open`, `ImageDecodeSession` with row streaming, partial renders
 of truncated or corrupt input (`IncompletePolicy.ACCEPT_PARTIAL`, truthful
-decoded-row counts), EXIF orientation honoring, animated WebP frames (any
-read order, one canvas) and exact target sizing — per engine, exactly as the
+decoded-row counts), EXIF orientation honoring, animated WebP and animated
+PNG frames (any read order, the raw rect pixels on the canvas) and exact
+target sizing — per engine, exactly as the
 codecs behave: JPEG downscales by its native n/8 fractions and cuts the
 target out of the scaled output; WebP scales aspect-exact targets and
 center-cuts anything else at native resolution, while animated WebP never
@@ -140,8 +143,8 @@ manifest, materialized into a content-addressed cache
 (`<tmpdir>/kodec-native/<sha256>/`), then loaded — no local build needed. The
 `KODEC_NATIVE_LIB` environment variable remains the developer/CI override
 (it wins when set). CI replays the frozen
-corpus through this public path: **4173 cases, 0 failures, 346 labelled
-skips**, 2651 golden comparisons byte-for-byte.
+corpus through this public path: **4178 cases, 0 failures, 345 labelled
+skips**, 2656 golden comparisons byte-for-byte.
 
 ---
 
@@ -254,7 +257,7 @@ goldens are therefore platform-scoped.
 
 | Format | Decode | Encode | Engine | Notes |
 |---|---|---|---|---|
-| PNG | ✅ | ✅ | native (libpng) | |
+| PNG | ✅ | ✅ | native (libpng) | animated PNG (acTL/fcTL/fdAT) decodes through the frame surface: the header facts at the first IDAT, the fcTL frame table, every frame's raw rect pixels (the compositor is the consumer's job); an interlaced animation refuses `UNSUPPORTED_FEATURE` |
 | JPEG | ✅ | ✅ | native (libjpeg) | n/8 native scaling |
 | WebP | ✅ | ✅ | native (libwebp) | animated frames on one canvas |
 | GIF | ✅ | — | pure Kotlin | whole-file-at-open (D6: the frame table and the NETSCAPE loop are only known at the trailer); every frame composites onto one canvas, readable in any order |
@@ -270,12 +273,15 @@ consume the complete source at open (they are whole-input engines) and
 serve rows through the same `SessionDriver` surface the native session
 uses. GIF frame **durations** flow to the public session — the parsed GCE
 delays surface in `FrameInfo.duration` (engine → SPI → public), so an
-animation player built on kodec plays GIFs at their real delays. The
-remaining per-frame metadata (`disposal` is `NONE`, `blend` is `SOURCE`)
-is not on the engine SPI yet — the values are parsed engine-side and the
-axis is a small SPI addition queued after this plan. Animation repetition
-counts come from the NETSCAPE block (loop `N` → `N` additional plays,
-current-Skia parity).
+animation player built on kodec plays GIFs at their real delays; the
+native-routed animated PNG carries the same public shapes (the fcTL table
+maps to `duration`/`disposal`/`blend` directly). The pure-Kotlin engines'
+own per-frame metadata beyond the duration (`disposal`/`blend`) stays
+`NONE`/`SOURCE` for now — the values are parsed engine-side and the axis
+is a small SPI addition queued after this plan. Animation repetition
+counts come from the NETSCAPE block for GIF (loop `N` → `N` additional
+plays, current-Skia parity) and from the acTL for PNG (`num_plays` 0 →
+infinite, N → N).
 
 ## 📐 The resampler (pure-Kotlin formats, public contract)
 

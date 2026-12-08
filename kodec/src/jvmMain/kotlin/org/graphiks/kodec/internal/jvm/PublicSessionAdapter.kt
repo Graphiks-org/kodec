@@ -235,9 +235,27 @@ internal object PublicSessionAdapter {
             val polled = session.info()
             verdict = polled.status
             if (verdict == Status.Success) native = polled.value
-            if (verdict != Status.NeedInput && verdict != Status.OutOfMemory) break // settled
+            if (verdict != Status.NeedInput && verdict != Status.OutOfMemory) {
+                // An animated container (frameCount > 1 at the headers — the
+                // acTL precedes IDAT, a D6 header fact) settles at END OF
+                // STREAM: the frame layout is end-of-stream-gated (kodec.h),
+                // and the public session's frames list reads the native
+                // frame table. Draining here puts the animated PNG on the
+                // whole-input path — exactly the animated-WebP regime — so
+                // a session never reports a frame list it cannot read yet.
+                if (verdict == Status.Success && native?.frameCount?.compareTo(1) == 1 && !eof) continue
+                break
+            }
         }
         if (verdict == Status.NeedInput && eof) {
+            session.eof()
+            val polled = session.info()
+            verdict = polled.status
+            if (verdict == Status.Success) native = polled.value
+        } else if (eof && verdict == Status.Success) {
+            // The animated drain above exhausted the source: signal EOF and
+            // re-poll so `native` is the end-of-stream info (same fields —
+            // D6 — but the frame table is now complete behind it).
             session.eof()
             val polled = session.info()
             verdict = polled.status
@@ -420,11 +438,22 @@ internal object PublicSessionAdapter {
         return dst.copyOf(written.coerceAtMost(capacity))
     }
 
-    /** The native frame table (end-of-stream sessions). */
+    /** The native frame table (end-of-stream sessions). A table the session
+     *  cannot fully read (a truncated animation whose acTL declares more
+     *  frames than the container delivered — the layout is end-of-stream
+     *  gated) surfaces as the truthful TRUNCATED open failure, never a
+     *  synthetic frame and never a crash. */
     private fun nativeFrames(session: KodecSession, native: KdcInfo): List<FrameInfo> = buildList {
         for (index in 0 until native.frameCount) {
             val frame = session.frame(index)
-            check(frame.status == Status.Success) { "frame $index did not open (reason: ${frame.status})" }
+            if (frame.status != Status.Success) {
+                throw ImageDecodingException(
+                    DecodeError.TRUNCATED,
+                    "the frame table is incomplete (frame $index: ${frame.status}) — " +
+                        "the container ended before every frame's declaration arrived",
+                    null,
+                )
+            }
             val f = requireNotNull(frame.value) { "frame $index opened without a payload" }
             add(
                 FrameInfo(

@@ -326,7 +326,11 @@ KODEC_FAULT_PROBE static void jpeg_header_stream_denial_is_transient(const char*
  * window, the staging canvas): same transient contract — wholesale restart,
  * replay from byte 0, INFO_READY on the next call, byte-identical decode.
  * No pending error may survive the restart (the predecessor's
- * pending-error-consistency probe). */
+ * pending-error-consistency probe).
+ * The K3 round adds an animated PNG: the walk's APNG scan allocations (the
+ * frame table, the fdAT payload buffer) are NEW-tier vectors inside the
+ * same replay — a denial must restart and replay byte-identically like any
+ * other transient leaf. */
 KODEC_FAULT_PROBE static void png_stream_denial_is_transient(const char* path) {
     ProbeStamp stamp((std::string("png stream ") + leaf(path)).c_str());
     const std::vector<uint8_t> file = read_file(path);
@@ -390,6 +394,88 @@ KODEC_FAULT_PROBE static void png_stream_denial_is_transient(const char* path) {
     }
     std::printf("  png stream %s: k=1..%zu (new %zu, c %zu)\n", leaf(path), total,
                 tiers.new_tier, tiers.c_tier);
+}
+
+/* The animated PNG's frame read (the K3 round): the whole-frame regime's
+ * decode_frame_rgba over frame 1 — the tight staging vector, the synthetic
+ * single-image stream and its libpng state are all NEW-tier allocations in
+ * one window. The armed-leaf discipline: a denial surfaces the exact named
+ * KDC_OUT_OF_MEMORY, writes NOTHING (the 0x5a sentinel survives), and the
+ * disarmed SAME-SESSION retry re-decodes the frame in place,
+ * byte-identically to the unfaulted run (kodec.h: transient, retried). */
+KODEC_FAULT_PROBE static void apng_frame_read_denial_is_transient(const char* path) {
+    ProbeStamp stamp((std::string("apng frame read ") + leaf(path)).c_str());
+    const std::vector<uint8_t> file = read_file(path);
+    // Reference: the unfaulted frame-1 read.
+    auto read_frame1 = [&](kdc_info* info, std::vector<uint8_t>* pixels) {
+        kdc_decoder* d = driven_session(file, true);
+        CHECK(kdc_decoder_info(d, info) == KDC_INFO_READY);
+        CHECK(info->frame_count == 2);
+        const kdc_output f1{1, 0, 0, 0};
+        CHECK(kdc_decoder_configure(d, &f1) == KDC_INFO_READY);
+        const size_t stride = static_cast<size_t>(info->width) * 4;
+        pixels->assign(stride * static_cast<size_t>(info->height), 0);
+        int32_t rows = 0;
+        CHECK(kdc_decoder_read(d, pixels->data(), pixels->size(), stride, info->height, &rows) == KDC_FRAME_DONE);
+        CHECK(rows == info->height);
+        kdc_decoder_free(d);
+    };
+    kdc_info reference_info{};
+    std::vector<uint8_t> reference;
+    read_frame1(&reference_info, &reference);
+    // Measurement pass: the frame-1 read's own allocation window (the
+    // reset sits immediately before the measured call — the arm(k) sweep
+    // replays exactly that call).
+    {
+        kdc_decoder* d = driven_session(file, true);
+        kdc_info info{};
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        const kdc_output f1{1, 0, 0, 0};
+        CHECK(kdc_decoder_configure(d, &f1) == KDC_INFO_READY);
+        std::vector<uint8_t> pixels(static_cast<size_t>(info.width) * 4 * info.height, 0);
+        int32_t rows = 0;
+        fault::reset();
+        CHECK(kdc_decoder_read(d, pixels.data(), pixels.size(),
+                               static_cast<size_t>(info.width) * 4, info.height, &rows) == KDC_FRAME_DONE);
+        const size_t total = fault::count();
+        const fault::TierInfo tiers = fault::snapshot();
+        kdc_decoder_free(d);
+        CHECK(total > 0 && total <= kSweepCap);
+        CHECK(tiers.new_tier > 0);  // the frame staging is the session's own C++
+        for (size_t k = 1; k <= total; ++k) {
+            stamp.at(k);
+            kdc_decoder* f = driven_session(file, true);
+            kdc_info info{};
+            CHECK(kdc_decoder_info(f, &info) == KDC_INFO_READY);
+            const kdc_output f1{1, 0, 0, 0};
+            CHECK(kdc_decoder_configure(f, &f1) == KDC_INFO_READY);
+            const size_t stride = static_cast<size_t>(info.width) * 4;
+            std::vector<uint8_t> pixels(stride * static_cast<size_t>(info.height), 0x5a);
+            const std::vector<uint8_t> intact(pixels);
+            int32_t rows = -1;
+            fault::arm(k);
+            const kdc_status st = kdc_decoder_read(f, pixels.data(), pixels.size(), stride,
+                                                   info.height, &rows);
+            fault::disarm();
+            CHECK(st == KDC_OUT_OF_MEMORY);   // the exact named transient verdict
+            CHECK(rows == 0);                 // nothing delivered on the denial
+            CHECK(pixels == intact);          // nothing written
+            // The disarmed same-session retry re-arms (the facade's
+            // terminal-status contract: a read repeats until the next
+            // successful configure) and re-decodes the frame in place,
+            // byte-identically to the unfaulted run.
+            CHECK(kdc_decoder_configure(f, &f1) == KDC_INFO_READY);
+            pixels.assign(pixels.size(), 0);
+            int32_t rows2 = 0;
+            CHECK(kdc_decoder_read(f, pixels.data(), pixels.size(), stride,
+                                   info.height, &rows2) == KDC_FRAME_DONE);
+            CHECK(rows2 == info.height);
+            CHECK(pixels == reference);
+            kdc_decoder_free(f);
+        }
+        std::printf("  apng frame read %s: k=1..%zu (new %zu, c %zu)\n", leaf(path), total,
+                    tiers.new_tier, tiers.c_tier);
+    }
 }
 
 /* The JPEG streaming settle under allocator denial (regime B): a session
@@ -1111,6 +1197,9 @@ int main(int argc, char** argv) {
         jpeg_header_stream_denial_is_transient((std::string(test_data) + "/" + name).c_str());
     for (const char* name : {"images/png.rgba.png", "images/png.icc.png", "images/png.interlaced.png"})
         png_stream_denial_is_transient((std::string(test_data) + "/" + name).c_str());
+    for (const char* name : {"images/png.anim.two.png", "images/png.anim.truncated.png"})
+        png_stream_denial_is_transient((std::string(test_data) + "/" + name).c_str());
+    apng_frame_read_denial_is_transient((std::string(test_data) + "/images/png.anim.two.png").c_str());
     for (const char* name : {"images/jpeg.rgb.jpeg", "images/jpeg.progressive.jpeg",
                              "images/jpeg.cmyk.adobe0.jpeg"})
         streaming_settle_denial_is_transient((std::string(test_data) + "/" + name).c_str());

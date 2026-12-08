@@ -144,3 +144,32 @@ PNG image — not part of the as-is import above:
   mid-inflate failure leaves a decoder-defined partial-row count (the
   original oracle 0 rows, kodec's own route 1) — both shapes are pinned by
   kodec's own truthful-verdict tests, not by oracle parity.
+
+## Animated-PNG decode round (2026-12-08)
+
+Generated for the animated-PNG decode round, as decode inputs and kodec-pinned
+expectations for the acTL/fcTL/fdAT container — not part of the as-is import
+above:
+
+- `images/png.anim.two.png`, `png.anim.three.png`, `png.anim.plays7.png`,
+  `png.anim.statictwin.png`, `png.anim.nofctl.png`, `png.anim.seqgap.png`,
+  `png.anim.lying.more.png`, `png.anim.lying.fewer.png`,
+  `png.anim.truncated.png`, `png.anim.interlaced.png`: ten deterministic
+  12×12 RGBA containers written by `scripts/gen_apng_fixtures.py` (the chunks
+  are hand-assembled — the PNG chunk layout libpng writes; Pillow confirmed
+  the structure of the valid animations at generation time). Two valid
+  animations (dispose/blend/delay variations, sub-rect frames), one plain
+  static twin of the same base image, the review-focus malformations (a
+  declared animation without frames, a datastream sequence gap, an acTL
+  lying about `num_frames` in both directions), a container cut mid-fdAT,
+  and a valid animation over an interlaced base image (outside the managed
+  pixel-format scope). The committed bytes are the pin.
+- The `png.anim.*` case rows in `cases.json`/`expected.json` are kodec's own
+  truthful-verdict pins, NOT original-oracle captures: the oracle serves
+  only a static view of these containers, so the rows pin kodec's verdicts
+  (the frame-0 pixels equal the static twin's decode, which the original
+  oracle's `png.animated` capture already arbitrated for the shared base
+  image). The `png.animated` case's `unsupportedRequest` was cleared: the
+  refusal it recorded is the behaviour this round replaces; its pixel
+  expectations (captured with the original import) are unchanged and now
+  arbitrated as frame 0.
