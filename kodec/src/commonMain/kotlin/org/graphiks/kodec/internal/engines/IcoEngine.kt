@@ -220,10 +220,16 @@ internal class IcoEngine private constructor(
         while (pulledThrough < frame) {
             val next = pulledThrough + 1
             val verdict = decodeEntry(next) // the decode advances pulledThrough
-            if (verdict != null && next == frame) {
+            if (verdict === EntryOutcome.TransientOom) {
+                // The transient allocation refusal crossed mid-pass: the pass is
+                // rolled back to this entry, nothing is written or latched — the
+                // driver throws the named OOM and a disarmed retry re-decodes.
+                return EngineRead(EngineStatus.OutOfMemory, 0)
+            }
+            if (verdict is EntryOutcome.Failed && next == frame) {
                 // The requested entry itself failed: settle it now (one call, the
                 // inner's verdict, the DECODED-row count).
-                return settle(frame, dst, offset, stride, verdict.first, verdict.second, verdict.third)
+                return settle(frame, dst, offset, stride, verdict.status, verdict.decoded, verdict.top)
             }
             // An intermediate entry's failure must not block deeper frames: its
             // payload rest is consumed, the pass moves on, and its own read settles
@@ -253,21 +259,55 @@ internal class IcoEngine private constructor(
     }
 
     /**
+     * The outcome of one entry decode: `null` = staged for delivery, [Failed] = the
+     * entry settled with a truthful terminal verdict (its pixels staged — the lift
+     * zero-fills the gaps), [TransientOom] = a transient allocation refusal — NOTHING
+     * is latched or staged, the sequential pass rolls back to this entry so the next
+     * read re-decodes it (the top-level route's in-place recovery semantics).
+     */
+    private sealed interface EntryOutcome {
+
+        /** The entry failed terminally: `(status, decodedRows, topRows)`. */
+        data class Failed(val status: EngineStatus, val decoded: Int, val top: Int) : EntryOutcome
+
+        /** The transient allocation refusal: never a terminal verdict. */
+        data object TransientOom : EntryOutcome
+    }
+
+    /**
+     * Rolls entry [index]'s partial decode state back (the pass marker, the verdict
+     * bookkeeping, any staging) and answers [EntryOutcome.TransientOom]. The caller
+     * answers `OutOfMemory` WITHOUT settle — nothing latches — so a disarmed
+     * same-session retry re-decodes the entry in place, byte-identically (the
+     * top-level PNG route's transient-OOM disposition, mirrored).
+     */
+    private fun transientOom(index: Int): EntryOutcome {
+        pulledThrough = index - 1
+        entryVerdicts[index] = null
+        entryDetails[index] = null
+        entryDecoded[index] = 0
+        entryTop[index] = 0
+        frames[index] = null
+        latches[index] = null
+        cursors[index] = 0
+        return EntryOutcome.TransientOom
+    }
+
+    /**
      * Decodes entry [index]: seeks the cached body to the entry's OWN window
      * (`[imageOffset, imageOffset + bytesInRes)` — B1: the offsets are the truth),
      * checks the explicit PNG-type magic, and decodes through the embedded BMP
-     * engine. Returns `(verdict, decodedRows)` when the entry itself failed (its
-     * pixels still staged — the inner lift zero-filled the gaps), or `null` on
-     * success.
+     * engine. Returns [EntryOutcome.Failed] when the entry itself failed, or
+     * `null` on success.
      */
-    private fun decodeEntry(index: Int): Triple<EngineStatus, Int, Int>? {
+    private fun decodeEntry(index: Int): EntryOutcome? {
         pulledThrough = index // staged or verdicted by the end of this call
         val entry = entries[index]
         if (startsInsideDirectory(entry)) {
             entryVerdicts[index] = EngineStatus.InvalidInput
             entryDetails[index] =
                 "the entry imageOffset (${entry.imageOffset}) lies inside the directory (ends at $bodyStart)"
-            return Triple(EngineStatus.InvalidInput, 0, 0)
+            return EntryOutcome.Failed(EngineStatus.InvalidInput, 0, 0)
         }
         ensureBodyThrough(entry.imageOffset + entry.bytesInRes) // EOF caps the cache (RR2: grows on read)
         val available = bodyFilled + bodyStart - entry.imageOffset
@@ -276,13 +316,13 @@ internal class IcoEngine private constructor(
             entryVerdicts[index] = EngineStatus.IncompleteInput
             entryDetails[index] = "the stream ends before the entry window"
             entryDecoded[index] = 0
-            return Triple(EngineStatus.IncompleteInput, 0, 0)
+            return EntryOutcome.Failed(EngineStatus.IncompleteInput, 0, 0)
         }
         if (overlapsADecodedWindow(entry)) {
             entryVerdicts[index] = EngineStatus.InvalidInput
             entryDetails[index] =
                 "the entry window [${entry.imageOffset}, ${entry.imageOffset + entry.bytesInRes}) overlaps an already-decoded entry"
-            return Triple(EngineStatus.InvalidInput, 0, 0)
+            return EntryOutcome.Failed(EngineStatus.InvalidInput, 0, 0)
         }
         val off = (entry.imageOffset - bodyStart).toInt()
         val isPngPayload = available >= 8 &&
@@ -304,7 +344,7 @@ internal class IcoEngine private constructor(
                 entryVerdicts[index] = opened.status
                 entryDetails[index] = opened.detail
                 entryDecoded[index] = 0
-                return Triple(opened.status, 0, 0)
+                return EntryOutcome.Failed(opened.status, 0, 0)
             }
         }
         val width = inner.width
@@ -318,7 +358,7 @@ internal class IcoEngine private constructor(
             entryDetails[index] =
                 "the decoded canvas $width×$height (${planeBytes / (1L shl 20)} MiB) exceeds the frame budget (${MAX_FRAME_BYTES / (1L shl 20)} MiB)"
             entryDecoded[index] = 0
-            return Triple(EngineStatus.Limit, 0, 0)
+            return EntryOutcome.Failed(EngineStatus.Limit, 0, 0)
         }
         val plane = ByteArray(planeBytes.toInt())
         val innerRead = inner.read(0, plane, 0, width * 4, height)
@@ -329,7 +369,7 @@ internal class IcoEngine private constructor(
             entryVerdicts[index] = innerRead.status
             entryDecoded[index] = innerRead.rows ?: 0
             entryTop[index] = innerRead.topRows ?: entryDecoded[index]
-            return Triple(innerRead.status, entryDecoded[index], entryTop[index])
+            return EntryOutcome.Failed(innerRead.status, entryDecoded[index], entryTop[index])
         }
         // The inner embedded engine already applied the AND-mask combination rule.
         frames[index] = Frame(width, height, plane)
@@ -345,12 +385,12 @@ internal class IcoEngine private constructor(
      * null): the PNG magic at the entry offset is RECOGNIZED (a truthful refusal,
      * not a nonsense DIB-size message); M5: the refusal writes nothing.
      */
-    private fun refusePngPayloadWithoutDecoder(index: Int): Triple<EngineStatus, Int, Int> {
+    private fun refusePngPayloadWithoutDecoder(index: Int): EntryOutcome {
         entryVerdicts[index] = EngineStatus.Unsupported
         entryDetails[index] =
             "a PNG-typed ICO entry needs a PNG decoder (the scoping decision in the task-3 report)"
         entryDecoded[index] = 0
-        return Triple(EngineStatus.Unsupported, 0, 0)
+        return EntryOutcome.Failed(EngineStatus.Unsupported, 0, 0)
     }
 
     /**
@@ -359,8 +399,10 @@ internal class IcoEngine private constructor(
      * bytesInRes)`, bounded by the cached body and the [MAX_FRAME_BYTES] budget),
      * handed to the hook, and the outcome takes the exact place the BmpEngine
      * product takes for a DIB payload — the same staging, budget guard,
-     * overlap registration and truthful settled verdicts. Returns `(verdict,
-     * decodedRows, topRows)` when the entry itself failed, `null` on success.
+     * overlap registration and truthful settled verdicts. Returns
+     * [EntryOutcome.Failed] when the entry itself failed, `null` on success, and
+     * [EntryOutcome.TransientOom] — with the pass rolled back — when an
+     * allocation refusal crossed (nothing latched, the retry re-decodes).
      */
     private fun decodePngEntry(
         index: Int,
@@ -368,7 +410,7 @@ internal class IcoEngine private constructor(
         off: Int,
         available: Long,
         decoder: EmbeddedPngDecoder,
-    ): Triple<EngineStatus, Int, Int>? {
+    ): EntryOutcome? {
         val windowBytes = minOf(entry.bytesInRes, available)
         if (windowBytes > MAX_FRAME_BYTES) {
             entryVerdicts[index] = EngineStatus.Limit
@@ -376,16 +418,19 @@ internal class IcoEngine private constructor(
                 "the PNG payload window ($windowBytes bytes) exceeds the frame budget " +
                     "(${MAX_FRAME_BYTES / (1L shl 20)} MiB)"
             entryDecoded[index] = 0
-            return Triple(EngineStatus.Limit, 0, 0)
+            return EntryOutcome.Failed(EngineStatus.Limit, 0, 0)
         }
         val png = bodyCache.copyOfRange(off, (off + windowBytes).toInt())
         val inner = when (val opened = decoder.open(png)) {
             is EngineOpen.Ready -> opened.engine
             is EngineOpen.Refused -> {
+                // A transient allocation refusal is NOT a verdict: roll the pass
+                // back (the hook closed its session behind the refusal).
+                if (opened.status == EngineStatus.OutOfMemory) return transientOom(index)
                 entryVerdicts[index] = opened.status
                 entryDetails[index] = opened.detail
                 entryDecoded[index] = 0
-                return Triple(opened.status, 0, 0)
+                return EntryOutcome.Failed(opened.status, 0, 0)
             }
         }
         val width = inner.width
@@ -400,7 +445,7 @@ internal class IcoEngine private constructor(
                 "the decoded canvas $width×$height (${planeBytes / (1L shl 20)} MiB) exceeds the frame budget " +
                     "(${MAX_FRAME_BYTES / (1L shl 20)} MiB)"
             entryDecoded[index] = 0
-            return Triple(EngineStatus.Limit, 0, 0)
+            return EntryOutcome.Failed(EngineStatus.Limit, 0, 0)
         }
         val plane = ByteArray(planeBytes.toInt())
         // The inner engine streams rows (a top-down source: the decoded rows are a
@@ -423,6 +468,12 @@ internal class IcoEngine private constructor(
         }
         if (outcome.status == EngineStatus.Done) outcome = outcome.copy(rows = delivered + (outcome.rows ?: 0))
         inner.close()
+        if (outcome.status == EngineStatus.OutOfMemory) {
+            // The transient leaf: the driver throws the named OOM with NOTHING
+            // written or latched — the disarmed same-session retry re-decodes the
+            // entry in place (the top-level PNG route's disposition, mirrored).
+            return transientOom(index)
+        }
         // The window is spent either way (the BMP path registers after its read
         // too): a later overlapping entry refuses `InvalidInput` against it.
         decodedWindows.add(longArrayOf(entry.imageOffset, entry.imageOffset + entry.bytesInRes))
@@ -431,7 +482,7 @@ internal class IcoEngine private constructor(
             entryVerdicts[index] = outcome.status
             entryDecoded[index] = outcome.rows ?: 0
             entryTop[index] = outcome.topRows ?: entryDecoded[index]
-            return Triple(outcome.status, entryDecoded[index], entryTop[index])
+            return EntryOutcome.Failed(outcome.status, entryDecoded[index], entryTop[index])
         }
         // PNG entries carry no AND mask — their own alpha channel is the truth.
         frames[index] = Frame(width, height, plane)

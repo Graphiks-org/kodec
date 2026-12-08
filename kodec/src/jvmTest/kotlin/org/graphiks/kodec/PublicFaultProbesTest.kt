@@ -186,11 +186,13 @@ class PublicFaultProbesTest {
      * injected [org.graphiks.kodec.internal.jvm.NativeEmbeddedPngDecoder] — the
      * entry window buffers, a SECOND native session opens mid-read, and the
      * embedded route's native allocations (the pushed payload's ring growth, the
-     * PNG staging canvas) all sit in the measured window. The armed read of the
-     * frame must surface the named transient [DecodeError.OUT_OF_MEMORY] at every
-     * sampled k, and the disarmed re-decode converges byte-identically to the
-     * unfaulted run (the window buffer's own copy is JVM-side: no native hook
-     * exists for it — the sweep covers every native allocation the route makes).
+     * PNG staging canvas) all sit in the measured window. At every sampled k the
+     * armed read must surface the named transient [DecodeError.OUT_OF_MEMORY],
+     * write nothing, and — once disarmed — RECOVER ON THE SAME SESSION: the
+     * transient leaf never latches, so the retry re-decodes the frame in place,
+     * byte-identically to the unfaulted run (the top-level PNG route's
+     * disposition, mirrored). The window buffer's own copy is JVM-side: no native
+     * hook exists for it — the sweep covers every native allocation the route makes.
      */
     @Test
     fun embeddedPngWindowOomSurfacesOutOfMemory() = withVariant { hooks ->
@@ -207,18 +209,51 @@ class PublicFaultProbesTest {
         measureSession.close()
         assertTrue(total > 0, "the embedded PNG route must allocate natively")
         val ks = if (total <= 8) (1L..total).toList() else listOf(1L, 2L, total / 2, total)
+        var retried = 0
         for (k in ks.filter { it in 1..total }) {
             val session = ImageDecoder.open(bufferOf(bytes), options)
             try {
                 val buffer = ImageBuffer(session.outputSize(0), options.pixelFormat)
+                // The armed read: the named transient OOM, nothing written.
+                buffer.pixels.fill(0x5A)
                 val thrown = hooks.withArmed(k) {
                     assertFailsWith<ImageDecodingException> { session.read(buffer, 0) }
                 }
+                assertEquals(
+                    DecodeError.OUT_OF_MEMORY,
+                    thrown.reason,
+                    "ico embedded PNG k=$k: the public surface must name the allocation failure",
+                )
+                assertTrue(
+                    buffer.pixels.all { it == 0x5A.toByte() },
+                    "ico embedded PNG k=$k: the faulted read writes nothing",
+                )
+                // The same-session disarmed retry: nothing latched, the frame
+                // re-decodes in place and converges byte-identically.
+                buffer.pixels.fill(0x5A)
+                var settled: ReadResult? = null
+                while (settled == null) {
+                    when (val result = session.read(buffer, 0)) {
+                        is ReadResult.Rows -> {}
+                        else -> settled = result
+                    }
+                }
+                assertEquals(
+                    ReadResult.Complete,
+                    settled,
+                    "ico embedded PNG k=$k: the disarmed same-session retry must recover",
+                )
+                assertTrue(
+                    reference.pixels.contentEquals(buffer.pixels),
+                    "ico embedded PNG k=$k: the retry re-decodes byte-identically",
+                )
+                retried++
             } finally {
                 session.close()
             }
         }
-        // The recovery: the disarmed re-decode converges byte-identically.
+        assertEquals(ks.size, retried, "every sampled k retried on its own session")
+        // The cross-session recovery: a fresh decode converges byte-identically too.
         val recovered = ImageDecoder.open(bufferOf(bytes), options)
         val after = ImageBuffer(recovered.outputSize(0), options.pixelFormat)
         recovered.read(after, 0)
