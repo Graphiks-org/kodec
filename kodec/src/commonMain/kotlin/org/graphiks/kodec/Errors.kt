@@ -10,7 +10,7 @@ public enum class DecodeError {
     /** The stream is not a recognized image format, or kodec does not support it. */
     UNSUPPORTED_FORMAT,
 
-    /** The format is recognized, but the stream uses a feature kodec does not handle (for example CMYK). */
+    /** The format is recognized, but the stream uses a feature kodec does not handle (for example an explicit to-sRGB colour conversion). */
     UNSUPPORTED_FEATURE,
 
     /** The stream is malformed. */

@@ -59,13 +59,12 @@ constexpr size_t kColumns = 12;
 /* Capability rows: NON-GOALS of spec §2, counted as skipped and not
    executed — they are not "phase 2+/4" deferrals:
     - common/png.animated: APNG is out of scope (KDC_UNSUPPORTED) ;
-    - common/jpeg.cmyk: CMYK decoding is out of scope (KDC_UNSUPPORTED,
-      the spec §6.5 UNSUPPORTED_FEATURE example) ;
     - the three "to-srgb" ICC cases: colorimetric conversion to sRGB
-      is out of scope (KDC_UNSUPPORTED). */
+      is out of scope (KDC_UNSUPPORTED).
+   (common/jpeg.cmyk left the list when the K1 round turned the CMYK
+   refusal into a decode: its SkCodec-captured golden is arbitrated.) */
 const std::set<std::string> kCapabilitySkips = {
     "common/png.animated",
-    "common/jpeg.cmyk",
     "common/png.icc.to-srgb",
     "common/jpeg.icc.split.to-srgb",
     "common/webp.icc.to-srgb",
@@ -797,7 +796,7 @@ int main(int argc, char** argv) {
             continue;
         }
         if (kCapabilitySkips.count(c.id) != 0) {
-            std::printf("SKIPPED %s (spec §2 non-goal: APNG / CMYK / colour conversion, "
+            std::printf("SKIPPED %s (spec §2 non-goal: APNG / colour conversion, "
                         "deferred to the Kotlin layer)\n", c.id.c_str());
             ++skipped;
             ++capability_skipped;
@@ -826,8 +825,8 @@ int main(int argc, char** argv) {
        The skipped count can only GO DOWN: a regression adds failures,
        never new skips (the two skip lists above are closed). The split is
        printed to make drift visible. */
-    constexpr size_t kExpectedCases = 4168;
-    constexpr size_t kExpectedSkipped = 347;
+    constexpr size_t kExpectedCases = 4172;
+    constexpr size_t kExpectedSkipped = 346;
     if (cases.size() != kExpectedCases || skipped != kExpectedSkipped) {
         std::printf("FAIL totals: expected %zu cases / %zu skipped, got %zu cases / %zu skipped\n",
                     kExpectedCases, kExpectedSkipped, cases.size(), skipped);

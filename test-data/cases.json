@@ -183,10 +183,7 @@
       "rowPadding": 3,
       "sha256": "2b45737367a9113f991772a0b974b25f0b3e78643f91ff85fd9da858723a4cab",
       "source": "independent-original-oracle-or-specification-container",
-      "unsupportedRequest": {
-        "reason": "CMYK conversion is outside the candidate API",
-        "result": "Unimplemented"
-      }
+      "unsupportedRequest": null
     },
     {
       "file": "images/jpeg.icc.split.jpeg",
@@ -395,6 +392,62 @@
         "reason": "explicit destination-profile transformation is outside the candidate API",
         "result": "InvalidConversion"
       }
+    },
+    {
+      "file": "images/jpeg.cmyk.adobe0.jpeg",
+      "id": "jpeg.cmyk.adobe0",
+      "rawContainer": {
+        "animated": false,
+        "icc": null,
+        "iccStatus": "absent",
+        "srgb": false
+      },
+      "rowPadding": 3,
+      "sha256": "d8ac898b63151ba301a318f8f0a02d92506a6e5e977515ac3640830884b60969",
+      "source": "independent-constructed-container-original-oracle-capture",
+      "unsupportedRequest": null
+    },
+    {
+      "file": "images/jpeg.cmyk.ycck.jpeg",
+      "id": "jpeg.cmyk.ycck",
+      "rawContainer": {
+        "animated": false,
+        "icc": null,
+        "iccStatus": "absent",
+        "srgb": false
+      },
+      "rowPadding": 3,
+      "sha256": "561bb89711320884f8db30f5d2bceaa429c44df0c8926cce5f8f69a9f61ef11b",
+      "source": "independent-constructed-container-original-oracle-capture",
+      "unsupportedRequest": null
+    },
+    {
+      "file": "images/jpeg.cmyk.raw.jpeg",
+      "id": "jpeg.cmyk.raw",
+      "rawContainer": {
+        "animated": false,
+        "icc": null,
+        "iccStatus": "absent",
+        "srgb": false
+      },
+      "rowPadding": 3,
+      "sha256": "4e357435ff85757efee0aabd6df3f22b07ebd25ce241ce3bd99dc623b5315a9c",
+      "source": "independent-constructed-container-original-oracle-capture",
+      "unsupportedRequest": null
+    },
+    {
+      "file": "images/jpeg.cmyk.truncated.jpeg",
+      "id": "jpeg.cmyk.truncated",
+      "rawContainer": {
+        "animated": false,
+        "icc": null,
+        "iccStatus": "absent",
+        "srgb": false
+      },
+      "rowPadding": 3,
+      "sha256": "9153d220949c56c91f0bfbf0832ad40521642444377effc8125094ba055a0964",
+      "source": "independent-constructed-container-original-oracle-capture",
+      "unsupportedRequest": null
     }
   ],
   "encode": [

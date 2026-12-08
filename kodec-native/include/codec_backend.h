@@ -6,6 +6,35 @@
 #include <vector>
 
 namespace kodec {
+
+/* CMYK→RGBA, the original oracle's convention (the corpus goldens pin it
+ * byte-for-byte): libjpeg's CMYK output is interpreted as INVERTED CMYK
+ * unconditionally — the APP14 Adobe marker changes nothing at this layer
+ * (the oracle's encoded color is inverted CMYK for every four-component
+ * file, Adobe or not), so the conversion is marker-blind:
+ *   R = round(C·K/255), G = round(M·K/255), B = round(Y·K/255), A = 255
+ * with the oracle's exact rounding form. The Adobe twin fixtures
+ * (jpeg.cmyk.adobe0 / jpeg.cmyk.raw — identical component bytes, one with
+ * the marker and one without) capture identical RGBA: a marker-conditioned
+ * inversion here would break the pin. Shared by the engine's pixel leaf
+ * and the streaming adapter's row path. */
+inline uint8_t muldiv255round(uint32_t a, uint32_t b) {
+    uint32_t prod = a * b + 128u;
+    prod = (prod + (prod >> 8)) >> 8;
+    return static_cast<uint8_t>(prod);
+}
+
+inline void cmyk_row_to_rgba(uint8_t* dst, const uint8_t* src, int width) {
+    for (int x = 0; x < width; ++x) {
+        dst[0] = muldiv255round(src[0], src[3]);
+        dst[1] = muldiv255round(src[1], src[3]);
+        dst[2] = muldiv255round(src[2], src[3]);
+        dst[3] = 0xFF;
+        src += 4;
+        dst += 4;
+    }
+}
+
 enum class Status : int {
     Success = 0, IncompleteInput = 1, ErrorInInput = 2,
     InvalidConversion = 3, InvalidScale = 4, InvalidParameters = 5,

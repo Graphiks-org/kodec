@@ -16,7 +16,8 @@ namespace {
 /* Engine codes -> kdc statuses. Open: INFO_READY on success; decode:
  * FRAME_DONE on success, otherwise the same correspondences as map_open.
  * InvalidConversion and Unimplemented are unmanaged features
- * (spec §6.5: CMYK is the UNSUPPORTED_FEATURE example), not invalid
+ * (spec §6.5's UNSUPPORTED_FEATURE examples — since the K1 round: colour
+ * conversion, APNG; four-component JPEG decodes), not invalid
  * arguments: they become KDC_UNSUPPORTED in both tables. LimitExceeded
  * (the engines' open-time dimension guards: libjpeg JPEG_MAX_DIMENSION,
  * WebP WEBP_MAX_DIMENSION canvas, the PNG envelope) is KDC_LIMIT in both. */
@@ -872,8 +873,9 @@ kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, siz
         // WebP bitstream error: facade rule outside the engine — only the
         // completed rows are written; the buffer's padding (0x5a)
         // remains beyond. Conversion refusals (InvalidConversion,
-        // Unimplemented — CMYK, animated WebP premultiplied, lossless
-        // JPEG scaling: spec §6.5) decode nothing: no row can be written.
+        // Unimplemented — animated WebP premultiplied, lossless
+        // JPEG scaling, to-srgb colour conversion: spec §6.5) decode
+        // nothing: no row can be written.
         const bool refusal = engine_status == kodec::Status::InvalidConversion ||
                              engine_status == kodec::Status::Unimplemented;
         if (refusal) delivered = 0;

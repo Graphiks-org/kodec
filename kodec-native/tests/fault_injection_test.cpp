@@ -481,6 +481,73 @@ KODEC_FAULT_PROBE static void streaming_settle_denial_is_transient(const char* p
 }
 
 // ---------------------------------------------------------------------------
+// Probe family — the four-component (CMYK/YCCK) decode under denial.
+// ---------------------------------------------------------------------------
+
+/* The streaming regime's FIRST read for a four-component JPEG: the decode
+ * arm allocates the staging canvas, the CMYK scratch row (jpeg_stream's
+ * Starting phase, before jpeg_start_decompress) and libjpeg's decode
+ * pools. Contract: every denial is the transient KDC_OUT_OF_MEMORY with
+ * nothing written — a scratch denial propagates bad_alloc before any
+ * library state advances (the phase stays Starting), a staging denial
+ * keeps decode_armed false, a libjpeg pool denial longjmps into the
+ * wholesale decode_reset — and the same session's next read drains the
+ * complete frame byte-identically to the unfaulted run. */
+KODEC_FAULT_PROBE static void cmyk_streaming_read_denial_is_transient(const char* path) {
+    ProbeStamp stamp((std::string("cmyk streaming read ") + leaf(path)).c_str());
+    const std::vector<uint8_t> file = read_file(path);
+    const Decode reference = decode_file(file);
+    CHECK(reference.open == KDC_INFO_READY && reference.read == KDC_FRAME_DONE);
+    const size_t stride = static_cast<size_t>(reference.info.width) * 4;
+    const size_t size = stride * static_cast<size_t>(reference.info.height);
+    const kdc_output base{0, 0, 0, 0};
+    // Measurement pass: the window of the first (pre-EOF) read.
+    kdc_decoder* m = driven_session(file, false);
+    kdc_info info{};
+    CHECK(kdc_decoder_info(m, &info) == KDC_INFO_READY);
+    CHECK(kdc_decoder_configure(m, &base) == KDC_INFO_READY);
+    std::vector<uint8_t> mbuf(size, 0);
+    fault::reset();
+    int32_t mrows = 0;
+    CHECK(kdc_decoder_read(m, mbuf.data(), mbuf.size(), stride,
+                           reference.info.height, &mrows) == KDC_FRAME_DONE);
+    CHECK(mrows == reference.info.height);
+    CHECK(mbuf == reference.pixels);
+    const size_t total = fault::count();
+    const fault::TierInfo tiers = fault::snapshot();
+    kdc_decoder_free(m);
+    CHECK(total > 0 && total <= kSweepCap);
+    for (size_t k = 1; k <= total; ++k) {
+        stamp.at(k);
+        kdc_decoder* f = driven_session(file, false);
+        CHECK(kdc_decoder_info(f, &info) == KDC_INFO_READY);
+        CHECK(kdc_decoder_configure(f, &base) == KDC_INFO_READY);
+        std::vector<uint8_t> buf(size, 0x5a);
+        const std::vector<uint8_t> intact(buf);
+        fault::arm(k);
+        int32_t rows = -1;  // the API defines *rows on every outcome
+        const kdc_status st = kdc_decoder_read(f, buf.data(), buf.size(), stride,
+                                               reference.info.height, &rows);
+        fault::disarm();
+        // Exact for every k, both tiers: the adapter's own sites (staging,
+        // scratch) throw bad_alloc; libjpeg's C-tier denials raise
+        // JERR_OUT_OF_MEMORY mapped through the wholesale restart.
+        CHECK(st == KDC_OUT_OF_MEMORY);
+        CHECK(rows == 0);
+        CHECK(buf == intact);
+        // Transient: the next read drains the complete frame.
+        rows = 0;
+        CHECK(kdc_decoder_read(f, buf.data(), buf.size(), stride,
+                               reference.info.height, &rows) == KDC_FRAME_DONE);
+        CHECK(rows == reference.info.height);
+        CHECK(buf == reference.pixels);
+        kdc_decoder_free(f);
+    }
+    std::printf("  cmyk streaming read %s: k=1..%zu (new %zu, c %zu)\n", leaf(path), total,
+                tiers.new_tier, tiers.c_tier);
+}
+
+// ---------------------------------------------------------------------------
 // Probe family 5 — the end-of-stream open under allocator denial.
 // ---------------------------------------------------------------------------
 
@@ -1044,7 +1111,8 @@ int main(int argc, char** argv) {
         jpeg_header_stream_denial_is_transient((std::string(test_data) + "/" + name).c_str());
     for (const char* name : {"images/png.rgba.png", "images/png.icc.png", "images/png.interlaced.png"})
         png_stream_denial_is_transient((std::string(test_data) + "/" + name).c_str());
-    for (const char* name : {"images/jpeg.rgb.jpeg", "images/jpeg.progressive.jpeg"})
+    for (const char* name : {"images/jpeg.rgb.jpeg", "images/jpeg.progressive.jpeg",
+                             "images/jpeg.cmyk.adobe0.jpeg"})
         streaming_settle_denial_is_transient((std::string(test_data) + "/" + name).c_str());
     eof_open_denial_is_sticky((std::string(test_data) + "/images/webp.lossy.webp").c_str(), true);
     eof_open_denial_is_sticky((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str(), false);
@@ -1052,6 +1120,12 @@ int main(int argc, char** argv) {
     read_staging_denial_writes_nothing((std::string(test_data) + "/images/png.rgba.png").c_str(), false);
     read_staging_denial_writes_nothing((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str(), false);
     read_staging_denial_writes_nothing((std::string(test_data) + "/images/jpeg.progressive.jpeg").c_str(), false);
+    // The four-component decode's own allocations (the engine scratch row
+    // between the leaves, the streaming adapter's) under the same sweeps.
+    read_staging_denial_writes_nothing((std::string(test_data) + "/images/jpeg.cmyk.adobe0.jpeg").c_str(), false);
+    read_staging_denial_writes_nothing((std::string(test_data) + "/images/jpeg.cmyk.ycck.jpeg").c_str(), false);
+    cmyk_streaming_read_denial_is_transient((std::string(test_data) + "/images/jpeg.cmyk.adobe0.jpeg").c_str());
+    cmyk_streaming_read_denial_is_transient((std::string(test_data) + "/images/jpeg.cmyk.ycck.jpeg").c_str());
     read_staging_denial_writes_nothing((std::string(test_data) + "/images/webp.lossy.webp").c_str(), true);
     scaled_and_region_read_denial_is_clean((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str());
     {

@@ -86,3 +86,27 @@ scale-refusal oracle — not part of the as-is import above:
   the same solid P6 PPM. Pins the configure-time refusal of a scaled
   request (lossless JPEG has no DCT scale: KDC_UNSUPPORTED) and the exact
   identity decode.
+
+Generated for the CMYK/YCCK decode round (2026-12-08), as decode inputs and
+original-oracle expectations for four-component JPEG — not part of the
+as-is import above:
+
+- `images/jpeg.cmyk.adobe0.jpeg`, `images/jpeg.cmyk.ycck.jpeg`,
+  `images/jpeg.cmyk.raw.jpeg`, `images/jpeg.cmyk.truncated.jpeg`: four
+  deterministic 32×32 four-component JPEGs (LCG(42) CMYK noise, baseline
+  SOF0, quality 92, 1×1 sampling), written by `scripts/gen_cmyk_fixtures.py`:
+  an APP14 Adobe transform=0 CMYK file (Pillow), an APP14 Adobe transform=2
+  YCCK file (the same CMYK values through the vendored, revision-locked
+  reference libjpeg), the Adobe file with its APP14 marker spliced out
+  (component bytes otherwise identical), and the Adobe file cut at 3/5 of
+  the entropy-coded scan (no EOI).
+- The `decode` expectations of the four `jpeg.cmyk.*` cases in
+  `cases.json`/`expected.json` were captured from the original oracle (the
+  predecessor harness's SkCodec consumer, built per its own documented
+  procedure) and are not regenerable here. Before capture, the consumer
+  build replayed the five committed JPEG cases (`jpeg.rgb`, `jpeg.cmyk`,
+  `jpeg.gray`, `jpeg.progressive`, `jpeg.truncated`) byte-identically to
+  their committed expectations.
+- The `jpeg.cmyk` case's `unsupportedRequest` was cleared: the refusal it
+  recorded is the behaviour this round replaces; its pixel expectations
+  (captured with the original import) are unchanged and now arbitrated.

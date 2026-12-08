@@ -14,7 +14,7 @@ class ExtractCorpusTest(unittest.TestCase):
             ("id", "file", "open", "decode", "width", "height", "alpha", "premul",
              "color", "row_bytes", "pad", "pixels"))
         self.assertEqual((index["common"], index["png"], index["jpeg"], index["webp"], index["webppremul"]),
-                         (27, 181, 2198, 1078, 684))
+                         (31, 181, 2198, 1078, 684))
         row = next(r for r in index["rows"] if r.id == "common/png.truncated")
         self.assertEqual((row.open, row.decode, row.width, row.height, row.row_bytes),
                          ("Success", "IncompleteInput", 6, 2, 27))
