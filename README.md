@@ -266,11 +266,12 @@ Encoding: **PNG, JPEG and WebP** are encodable (`canEncode` is `true`,
 magic sniff at [ImageDecoder.open]/[probe]; the pure-Kotlin formats
 consume the complete source at open (they are whole-input engines) and
 serve rows through the same `SessionDriver` surface the native session
-uses. GIF per-frame animation **metadata** is not exposed yet on engine-routed
-formats — `FrameInfo.duration` is `0`, `disposal` is `NONE`, `blend` is
-`SOURCE` (the engine parses the real values; the timing/disposal/blend axis
-is not on the engine SPI yet — a documented v0.1 gap, so an animation player
-built on kodec today plays every GIF at zero delay); animation repetition
+uses. GIF frame **durations** flow to the public session — the parsed GCE
+delays surface in `FrameInfo.duration` (engine → SPI → public), so an
+animation player built on kodec plays GIFs at their real delays. The
+remaining per-frame metadata (`disposal` is `NONE`, `blend` is `SOURCE`)
+is not on the engine SPI yet — the values are parsed engine-side and the
+axis is a small SPI addition queued after this plan. Animation repetition
 counts come from the NETSCAPE block (loop `N` → `N` additional plays,
 current-Skia parity).
 

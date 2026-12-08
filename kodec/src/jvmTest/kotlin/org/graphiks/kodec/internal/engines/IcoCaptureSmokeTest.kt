@@ -33,7 +33,7 @@ class IcoCaptureSmokeTest {
         assertEquals(5, engine.frameCount)
         // The frame order = the largest area first (the SkCodec-compatible policy):
         // color_wheel.ico declares 16/32/48/64/128 — frame 0 = the 128×128 entry
-        // (what codec/, SkCodec and Pillow serve as the icon's primary image).
+        // (what SkCodec and Pillow serve as the icon's primary image).
         assertEquals(128, engine.width, "frame 0 = the LARGEST entry (128×128)")
         assertEquals(128, engine.height)
         val buffer = ByteArray(128 * 4 * 128) // big enough for any entry

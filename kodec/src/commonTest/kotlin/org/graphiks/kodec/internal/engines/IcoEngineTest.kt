@@ -346,7 +346,7 @@ class IcoEngineTest {
 
     @Test
     fun frameOrderIsLargestEntryFirst() {
-        // B2 (the T3 review): the frame order = the LARGEST area first — the
+        // The frame order = the LARGEST area first — the
         // SkCodec-compatible policy (SkIcoCodec.cpp:202-206 « the largest candidate
         // image by default »), ties keeping the file order. The canonical icon
         // layout 16/32/48/64/128 must serve 128×128 as frame 0 — the original

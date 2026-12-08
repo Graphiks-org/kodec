@@ -15,11 +15,10 @@ import org.graphiks.kodec.ImageSize
  * **Frame order = the LARGEST area first** (the SkCodec-compatible policy,
  * SkIcoCodec.cpp:202-206 « the largest candidate image by default »): the entries are
  * re-ordered by declared area descending at open, ties keeping the file order. Frame
- * 0 is therefore the largest entry — what codec/, SkCodec and Pillow serve as the
- * icon's primary image — and the other entries remain accessible by index in that
- * order. (The original file-order policy served frame 0 = the first, usually 16×16,
- * entry — the T3 review's B2: the canonical Windows icon layout 16…256 regressed to
- * its smallest entry.) Every entry stays decoded by index exactly as stored; only the
+ * 0 is therefore the largest entry — what SkCodec and Pillow serve as the icon's
+ * primary image — and the other entries remain accessible by index in that order.
+ * (The original file-order policy served frame 0 = the first, usually 16×16, entry —
+ * the canonical Windows icon layout 16…256 regressed to its smallest entry.) Every entry stays decoded by index exactly as stored; only the
  * FRAME ORDER changes, not the pixels.
  *
  * **What is read when.** The native session seeks, so its D6 reads every entry header
