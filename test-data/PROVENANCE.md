@@ -83,7 +83,9 @@ Generated for the owned ICC profile compiler (task K4, 2026-12-08) —
 
 - `icc-golden/{srgb,display-p3,adobe-rgb}.icc`: the minimal ICC v2 profiles
   the owned compiler emits (`IccProfile.srgb` / `displayP3` / `adobeRgb`,
-  568 bytes each). Written and byte-pinned by the JVM suite
+  572 and 572 and 548 bytes — the piecewise type 4 TRC payload carries all
+  seven ICC parameters, the pure-gamma type 0 payload one). Written and
+  byte-pinned by the JVM suite
   (`IccProfileTest.goldenFilesMatchCompilerOutput`); this inventory pins
   their bytes, and the native littleCMS2 oracle (`icc_lcms_test`, TEST-only)
   reads them through lcms2 against independently computed primaries.

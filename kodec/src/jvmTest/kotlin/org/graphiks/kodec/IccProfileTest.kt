@@ -2,6 +2,8 @@ package org.graphiks.kodec
 
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -123,16 +125,18 @@ class IccProfileTest {
             }
             assertTrue(error.message!!.contains("> 0"), "message names the bound: ${error.message}")
         }
-        // Every parameter refuses NaN and the two infinities, naming the parameter.
+        // Every parameter (g through f, the brief's full pin) refuses NaN
+        // and the two infinities, naming the parameter.
         for (value in listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
-            for (parameter in listOf("g", "a", "b", "c", "d", "e")) {
+            for (parameter in listOf("g", "a", "b", "c", "d", "e", "f")) {
                 val transfer = when (parameter) {
                     "g" -> Parametric(g = value)
                     "a" -> Parametric(g = 2.4, a = value)
                     "b" -> Parametric(g = 2.4, b = value)
                     "c" -> Parametric(g = 2.4, c = value)
                     "d" -> Parametric(g = 2.4, d = value)
-                    else -> Parametric(g = 2.4, e = value)
+                    "e" -> Parametric(g = 2.4, e = value)
+                    else -> Parametric(g = 2.4, f = value)
                 }
                 val error = assertFailsWith<IllegalArgumentException>("$parameter=$value") {
                     IccProfile.forSpace(
@@ -332,6 +336,56 @@ class IccProfileTest {
         assertEquals(0, readU32(bytes, offset + 8) shr 16, "function type 0")
         assertEquals(0x00023300, readS15(bytes, offset + 12), "g = 563/256 = 2.19921875")
         for (tag in listOf("gTRC", "bTRC")) assertEquals(tagOffset(bytes, "rTRC"), tagOffset(bytes, tag))
+    }
+
+    @Test
+    fun briefPinnedCallCompilesWithFSpelled() {
+        // The brief pins the FULL constructor: Parametric(g, a, b, c, d, e, f).
+        // Compiling it with f spelled must produce exactly the srgb constant's
+        // bytes (the constant calls the same parameters, f defaulted).
+        val pinned = IccProfile.forSpace(
+            Xy(0.640, 0.330), Xy(0.300, 0.600), Xy(0.150, 0.060), Xy(0.3127, 0.3290),
+            Parametric(g = 2.4, a = 1.0 / 1.055, b = 0.055 / 1.055, c = 1.0 / 12.92, d = 0.04045, e = 0.0, f = 0.0),
+        )
+        assertContentEquals(IccProfile.srgb.bytes(), pinned.bytes(), "the brief's pinned call equals the srgb constant")
+    }
+
+    @Test
+    fun belowToeEvaluatesLinearThroughTheCompiledTag() {
+        // The below-toe segment (c, d) has no other committed guard: the
+        // lcms gate's probes sit above d, so toe (c,d) mutations pass there.
+        // Decode the seven s15Fixed16 words back out of the compiled srgb
+        // rTRC tag, evaluate the ICC type 4 formula AT those decoded words,
+        // and pin the outputs against the independently computed piecewise:
+        // below d the response must be the linear toe c·X, above d the power
+        // segment. The tolerances cover the s15 decode quantization only —
+        // a c-word mutation moves the toe by 1.25e-3 against the 1e-6
+        // tolerance and fails; d itself is additionally pinned by the exact
+        // word test in srgbAndDisplayP3TrcIsThePiecewiseParametric (the
+        // piecewise is continuous at d, so d-only flips shift the toe
+        // probes by ~3.6e-7, under tolerance — stated honestly).
+        val bytes = IccProfile.srgb.bytes()
+        val offset = tagOffset(bytes, "rTRC")
+        fun word(k: Int): Double = readS15(bytes, offset + 12 + 4 * k) / 65536.0
+        val g = word(0); val a = word(1); val b = word(2); val c = word(3); val d = word(4)
+        val e = word(5); val f = word(6)
+        assertEquals(0.0, e, "e decodes to 0")
+        assertEquals(0.0, f, "f decodes to 0")
+        fun type4(x: Double): Double =
+            if (x >= d) (a * x + b).pow(g) + e else c * x + f
+        val cases = listOf(
+            0.02 to 0.02 / 12.92,                                     // below d: the linear toe
+            0.04 to 0.04 / 12.92,                                     // just below d' = 0.0404510..: still the toe
+            0.10 to ((0.10 + 0.055) / 1.055).pow(2.4),                // above d: the power segment
+        )
+        for ((x, ideal) in cases) {
+            val got = type4(x)
+            val tolerance = if (x < 0.1) 1e-6 else 1e-5
+            assertTrue(
+                abs(got - ideal) <= tolerance,
+                "type 4 at X=$x: decoded-tag evaluation $got vs ideal $ideal (tolerance $tolerance)",
+            )
+        }
     }
 
     @Test

@@ -18,22 +18,21 @@ public class Xy(public val x: Double, public val y: Double)
 public sealed interface TransferFunction
 
 /**
- * The ICC parametric curve. The constructor spells the parameters the brief
- * pins — g, a, b, c, d, e with the neutral defaults; the seventh ICC
- * parameter f is always compiled as 0. The compiler picks the smallest tag
- * spelling that represents the parameters exactly: a neutral curve (a = 1,
- * b = c = d = e = 0 — `Y = X^g`) compiles as function type 0 (one
- * parameter), everything else compiles as function type 4, the most general
- * form:
+ * The ICC parametric curve, spelled with all seven parameters the brief pins
+ * (g, a, b, c, d, e, f). The compiler picks the smallest tag spelling that
+ * represents the parameters exactly: a neutral curve (a = 1, b = c = d =
+ * e = f = 0 — `Y = X^g`) compiles as function type 0 (one parameter),
+ * everything else compiles as function type 4, the most general form:
  *
  * ```
  * Y = (a·X + b)^g + e   for X ≥ d
- * Y = c·X + f           for X < d     (f is always 0 here)
+ * Y = c·X + f           for X < d
  * ```
  *
- * The standard sRGB piecewise response is therefore
+ * f is load-bearing for the below-toe intercept of types 3/4. The standard
+ * sRGB piecewise response is therefore
  * `Parametric(g = 2.4, a = 1 / 1.055, b = 0.055 / 1.055, c = 1 / 12.92,
- * d = 0.04045)`.
+ * d = 0.04045)` — its e and f stay at the 0 defaults.
  */
 public class Parametric(
     public val g: Double,
@@ -42,6 +41,7 @@ public class Parametric(
     public val c: Double = 0.0,
     public val d: Double = 0.0,
     public val e: Double = 0.0,
+    public val f: Double = 0.0,
 ) : TransferFunction
 
 /**
@@ -136,6 +136,7 @@ public class IccProfile private constructor(private val stored: ByteArray) {
                     validateParameter("c", transfer.c)
                     validateParameter("d", transfer.d)
                     validateParameter("e", transfer.e)
+                    validateParameter("f", transfer.f)
                 }
                 is Table -> require(transfer.samples.size >= 2) {
                     "table transfer needs at least 2 samples: ${transfer.samples.size}"
@@ -356,17 +357,16 @@ private fun xyzTag(signature: String, xyz: DoubleArray): Tag {
 /**
  * The tone response as a tag payload. A parametric transfer picks the
  * smallest ICC 'para' spelling that represents it exactly: a neutral curve
- * (a = 1, b = c = d = e = 0) is function type 0 — one parameter, a 16-byte
- * payload; anything else is function type 4 — the seven-parameter spelling
- * (g, a, b, c, d, e, f), a 40-byte payload. The API has no seventh
- * parameter, so f always compiles as 0; writing all seven keeps the tag
- * within its declared size (strict parsers such as ColorSync and skcms
- * reject a type 4 tag that stops after e).
+ * (a = 1, b = c = d = e = f = 0) is function type 0 — one parameter, a
+ * 16-byte payload; anything else is function type 4 — the seven-parameter
+ * spelling (g, a, b, c, d, e, f), a 40-byte payload. Writing all seven
+ * keeps the tag within its declared size (strict parsers such as ColorSync
+ * and skcms reject a type 4 tag that stops after e).
  */
 private fun trcPayload(transfer: TransferFunction): ByteArray = when (transfer) {
     is Parametric -> {
         val pureGamma = transfer.a == 1.0 && transfer.b == 0.0 && transfer.c == 0.0 &&
-            transfer.d == 0.0 && transfer.e == 0.0
+            transfer.d == 0.0 && transfer.e == 0.0 && transfer.f == 0.0
         if (pureGamma) {
             val payload = ByteArray(16)
             putSignature(payload, 0, "para")
@@ -376,8 +376,10 @@ private fun trcPayload(transfer: TransferFunction): ByteArray = when (transfer) 
         } else {
             val payload = ByteArray(40)
             putSignature(payload, 0, "para")
-            putU16(payload, 8, 4) // function type 4: (aX+b)^g + e above d, cX below
-            val parameters = listOf(transfer.g, transfer.a, transfer.b, transfer.c, transfer.d, transfer.e, 0.0)
+            putU16(payload, 8, 4) // function type 4: (aX+b)^g + e above d, cX+f below
+            val parameters = listOf(
+                transfer.g, transfer.a, transfer.b, transfer.c, transfer.d, transfer.e, transfer.f,
+            )
             for ((index, value) in parameters.withIndex()) {
                 putU32(payload, 12 + 4 * index, s15Fixed16(value))
             }

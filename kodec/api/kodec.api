@@ -351,13 +351,14 @@ public final class org/graphiks/kodec/OrientationPolicy : java/lang/Enum {
 }
 
 public final class org/graphiks/kodec/Parametric : org/graphiks/kodec/TransferFunction {
-	public fun <init> (DDDDDD)V
-	public synthetic fun <init> (DDDDDDILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (DDDDDDD)V
+	public synthetic fun <init> (DDDDDDDILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getA ()D
 	public final fun getB ()D
 	public final fun getC ()D
 	public final fun getD ()D
 	public final fun getE ()D
+	public final fun getF ()D
 	public final fun getG ()D
 }
 
