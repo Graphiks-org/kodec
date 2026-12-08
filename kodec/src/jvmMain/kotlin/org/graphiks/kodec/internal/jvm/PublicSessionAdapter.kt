@@ -711,7 +711,7 @@ internal class JvmDecodeDriver internal constructor(
                     return settled(frame, buffer, before, total, read.status, read.value ?: 0)
                 Status.Unsupported -> throw ImageDecodingException(
                     DecodeError.UNSUPPORTED_FEATURE,
-                    "the image uses a feature kodec does not support (for example CMYK)",
+                    "the image uses a feature kodec does not support (for example an explicit to-sRGB colour conversion)",
                     null,
                 )
                 Status.Limit -> throw ImageDecodingException(

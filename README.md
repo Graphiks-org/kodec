@@ -75,9 +75,10 @@ The `kodec` module carries generated Java FFM bindings over the frozen C ABI
   chunked pushes, ICC profile, frames, planes, configure/scale/crop, the
   streaming RGBA and raw-plane reads, with statuses mapped exactly like the
   corpus harness (`map_open`/`map_decode`).
-- **Replayed through the binding** — the frozen decode corpus: **4168 cases,
-  0 failures, 347 skipped** (342 BGRA Kotlin-layer rows + 5 spec-§2
-  non-goals), **2645** goldens compared byte-for-byte, **580** Success decodes
+- **Replayed through the binding** — the frozen decode corpus: **4172 cases,
+  0 failures, 346 skipped** (342 BGRA Kotlin-layer rows + 4 spec-§2
+  non-goals — the four-component CMYK/YCCK JPEG decodes since the K1
+  round), **2650** goldens compared byte-for-byte, **584** Success decodes
   with the full row count pinned; the allocation-fault matrix replays through
   the `libkodec_fault` test variant (see `kodec-native/README.md`), ten
   scenarios across the exhausted-from-k model. The deep CI track runs both and
@@ -138,8 +139,8 @@ manifest, materialized into a content-addressed cache
 (`<tmpdir>/kodec-native/<sha256>/`), then loaded — no local build needed. The
 `KODEC_NATIVE_LIB` environment variable remains the developer/CI override
 (it wins when set). CI replays the frozen
-corpus through this public path: **4168 cases, 0 failures, 347 labelled
-skips**, 2645 golden comparisons byte-for-byte.
+corpus through this public path: **4172 cases, 0 failures, 346 labelled
+skips**, 2650 golden comparisons byte-for-byte.
 
 ---
 

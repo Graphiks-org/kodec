@@ -42,15 +42,16 @@ index the decode test replays):
   decode) against `test-data` images.
 - `malformed_input` — replays truncated and corrupted inputs at the backend
   layer; every failure must be a clean rejected status, never a crash.
-- `corpus_decode` — replays the 4,168 decode observations of `test-data`:
+- `corpus_decode` — replays the 4,172 decode observations of `test-data`:
   each case twice in the whole-file feeding mode, then once under each
   alternative feeding mode, then the truncation sweep (see Streaming
   below). Statuses, `kdc_info` fields and pixel bytes are compared between
   the passes and the modes, and against the recorded golden files.
-  0 failures, with 347 rows skipped by design — 342 BGRA rows whose
+  0 failures, with 346 rows skipped by design — 342 BGRA rows whose
   swizzle belongs to the Kotlin layer (`toPixelFormat`; the C contract
-  produces RGBA only) plus the 5 known engine capability divergences (the
-  spec §2 non-goals: APNG, CMYK, sRGB conversion).
+  produces RGBA only) plus the 4 known engine capability divergences (the
+  spec §2 non-goals: APNG and the three to-sRGB colour conversions; the
+  four-component CMYK/YCCK JPEG decodes since the K1 round).
 - `fault_injection` — allocation-failure injection over the `kdc_*` session
   API: every probe must come back as a clean status, never a crash.
 
@@ -91,7 +92,7 @@ deferred to the first read or end of stream, so a pre-EOF info poll
 never allocates it. WebP reads stay one-shot at EOF (whole file at open,
 D6).
 
-Feeding-mode invariants, enforced by `corpus_decode` over all 4,168
+Feeding-mode invariants, enforced by `corpus_decode` over all 4,172
 corpus cases: every pass polls `kdc_info` after every push (driving the
 streaming adapters for real), and whatever the feeding mode — whole file
 (twice), 1 byte, 64 KiB chunks, or seeded pseudo-random chunks of 1..64
@@ -121,9 +122,10 @@ delivery may not dip.)
 Skip accounting, a contract on the frozen corpus: the skipped total is
 342 rows whose TSV color column says BGRA (the Kotlin `toPixelFormat`
 swizzle; the C contract produces RGBA only — the open is still verified,
-per mode) plus 5 rows in the closed capability list (the spec §2
-non-goals: APNG, CMYK JPEG, and the three to-sRGB colour conversions) —
-347, counted per case, identically under every feeding mode. The count
+per mode) plus 4 rows in the closed capability list (the spec §2
+non-goals: APNG and the three to-sRGB colour conversions — the
+four-component CMYK/YCCK JPEG decodes since the K1 round) —
+346, counted per case, identically under every feeding mode. The count
 may only go down: a regression adds failures, never new skips (both skip
 lists are closed and verified against the TSV).
 
