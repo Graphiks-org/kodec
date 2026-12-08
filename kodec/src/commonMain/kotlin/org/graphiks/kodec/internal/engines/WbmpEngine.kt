@@ -8,8 +8,8 @@ import org.graphiks.kodec.ImageFormat
 /**
  * The WAP WBMP engine (type 0, the only defined WAP bitmap type — WAP-237-WAEMT-20010515-a
  * §4.5.1, Table 4-5): `Header = TypeField FixHeaderField Width Height` — three multi-byte
- * fields (7-bit groups, lowest group first, bit 7 = continuation) for type, fix header and
- * then width and height. There is NO extension header for type 0: FixHeaderField bit 7
+ * fields (7-bit groups, the MOST-significant group first, bit 7 = continuation) for type,
+ * fix header and then width and height. There is NO extension header for type 0: FixHeaderField bit 7
  * announces one and "extension headers MUST NOT be presented in this format" (Table 4-6),
  * so a set continuation/extension bit is refused as InvalidInput. A conformant type-0
  * header is `00 00 <uintvar width> <uintvar height>` — which is why the format magic is
