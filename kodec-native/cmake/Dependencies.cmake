@@ -99,6 +99,12 @@ else()
 endif()
 codec_library(codec_png libpng ${png_sources})
 target_include_directories(codec_png BEFORE PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/config")
+# The encoder's mid-init deflate release (kodec_png_zstream_release.c):
+# compiled into the libpng target because pngpriv.h — png_struct's zstream
+# and the ZSTREAM_INITIALIZED flag the destroy's deflateEnd is gated on — is
+# readable only inside the libpng build. kodec_encoder.cpp declares and calls
+# it at the landing pad (free_encoder_libs).
+target_sources(codec_png PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/kodec_png_zstream_release.c")
 # These feature-presence macros are also defined empty by the locked headers.
 # Spell them empty here to preserve the feature without redefinition warnings.
 target_compile_definitions(codec_png PRIVATE PNG_SET_OPTION_SUPPORTED=)

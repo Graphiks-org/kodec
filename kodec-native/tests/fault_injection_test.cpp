@@ -1091,7 +1091,11 @@ KODEC_FAULT_PROBE static void guards_survive_without_state(const char* test_data
  * allocation png_errors into the leaf instead of returning NULL into
  * zlib's memset", deflate.c:479-489) lives in BOTH: tier 1 through the
  * session-allocator sites, tier 2 through the process malloc the vendored
- * zlib is reached by under the armed leaf.
+ * zlib is reached by under the armed leaf. The partial deflate state a
+ * mid-init denial used to orphan is released at the failure paths (the
+ * iCCP stream in its allocator, libpng's IDAT stream at the landing pad
+ * before the destroy), so the sweep leaves no deflate_state behind and
+ * stays green under the LeakSanitizer audit.
  *
  * Knowingly partial, documented: no JPEG k lands in the finish phase for
  * these fixtures, in EITHER tier — jpeg_finish_compress flushes only the

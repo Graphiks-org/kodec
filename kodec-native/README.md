@@ -266,6 +266,19 @@ Kotlin adapter (`PublicFaultProbesTest`) — and never ships.
   libwebp-internal OOM mappings and the error-manager-before-create
   ordering are pinned there, not in tier 1.
 
+**No orphans under the sweep** — a denial landing inside the vendored
+zlib's `deflateInit2` does not abandon the half-built `deflate_state`: the
+armed-leaf allocators release the partial stream before the `png_error`
+unwind (the iCCP stream in its allocator's failure path — the in-flight
+`z_stream` rides the session; libpng's IDAT stream at the landing pad,
+deflateEnded before the destroy through `kodec_png_release_zstream`,
+compiled into the `codec_png` target where `pngpriv.h` is readable).
+`deflateEnd` accepts the mid-init state exactly (`INIT_STATE` passes
+`deflateStateCheck`; it frees whichever of state/window/prev/head/
+pending_buf exists and NULLs the state), so the sweep leaves no
+`deflate_state` behind and a green sanitizer run stays a whole-suite
+leak audit.
+
 **One session library per process**: loading `libkodec` and `libkodec_fault`
 into the same process would leave `kdc_*` symbol resolution ambiguous for
 `SymbolLookup.loaderLookup()`. The JVM side keeps the two apart by running
