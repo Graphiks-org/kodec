@@ -26,9 +26,9 @@ public sealed interface EncodeOptions {
 
     /** The JPEG encoder options. */
     public class Jpeg(
-        /** The quality factor, 1..100 (libjpeg's scale; 0 is rejected by
-         *  kodec — the public range mirrors the native session's ruled
-         *  acceptance). Default 90. */
+        /** The quality factor, 0..100 (libjpeg's scale; 0 is the scale's
+         *  floor — libjpeg clamps it to its own worst-quality rung
+         *  internally). Default 90. */
         public val quality: Int = 90,
         /** The chroma subsampling (the declaration order IS the native
          *  `kdc_chroma` wire order, 0..5). Default S420. */

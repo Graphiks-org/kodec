@@ -131,10 +131,10 @@ public object ImageEncoder {
                     )
                 }
             is EncodeOptions.Jpeg ->
-                if (options.quality !in 1..100) {
+                if (options.quality !in 0..100) {
                     throw ImageEncodingException(
                         EncodeError.INVALID_OPTIONS,
-                        "JPEG quality ${options.quality} out of range 1..100",
+                        "JPEG quality ${options.quality} out of range 0..100",
                         null,
                     )
                 }
