@@ -300,11 +300,15 @@ public:
         const int hSampY = c->comp_info[0].h_samp_factor;
         const int chromaH = (h + vSampY - 1) / vSampY;
         const int chromaW = (w + hSampY - 1) / hSampY;
-        // minimum required sizes (query rowBytes)
-        const size_t minY = (size_t)(h - 1) * strideY + (size_t)w;
-        const size_t minC = (size_t)(chromaH - 1) * strideU + (size_t)chromaW;
-        if (strideY < (size_t)w || sizeY < minY || strideU < (size_t)chromaW || sizeU < minC ||
-            strideV < (size_t)chromaW || sizeV < minC) {
+        // minimum required sizes: rows × stride, NOT (rows − 1) × stride +
+        // line width — the IDCT writes the whole 8-wide block of
+        // width_in_blocks on every produced row, the last valid one included
+        // (plan-5 §12 obligation; mirrors kdc_decoder_read_planes).
+        const size_t minY = (size_t)h * strideY;
+        const size_t minU = (size_t)chromaH * strideU;
+        const size_t minV = (size_t)chromaH * strideV;
+        if (strideY < (size_t)w || sizeY < minY || strideU < (size_t)chromaW || sizeU < minU ||
+            strideV < (size_t)chromaW || sizeV < minV) {
             jpeg_abort_decompress(c);
             return Status::InvalidParameters;
         }

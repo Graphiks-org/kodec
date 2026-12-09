@@ -145,6 +145,78 @@ static void jpeg_planes_are_exposed(const char* test_data) {
     kdc_decoder_free(d);
 }
 
+static void jpeg_planes_minimum_is_rows_times_stride(const char* test_data) {
+    // <test_data>/images/jpeg.rgb.jpeg: 6 × 2, 4:2:0 — NOT a multiple of 8:
+    // the strides (width_in_blocks · 8 = 8 here) exceed the line widths
+    // (6 for Y, 3 for chroma), so the exact last-line minimum
+    // ((rows − 1) · stride + lineWidth) and the rows · stride rule differ.
+    // libjpeg IDCTs the whole 8-wide block of width_in_blocks on EVERY
+    // produced row, the last valid one included, so every written row
+    // occupies the whole stride: the minima are rows · stride (the plan-5
+    // §12 obligation — the exact-line minimum let the last row's block
+    // padding land stride − lineWidth bytes past the caller's buffer;
+    // the backend's scratch row only shields rows below the image).
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str());
+    kdc_planes planes{};
+    CHECK(kdc_decoder_planes(d, &planes) == KDC_INFO_READY);
+    CHECK(planes.stride_y == 8 && planes.stride_u == 8 && planes.stride_v == 8);
+    // The exact last-line minimum — the shape the plan-5 review measured
+    // overflowing (2 bytes past Y, 5 bytes past each chroma plane) — is
+    // REFUSED, never silently overrun.
+    {
+        std::vector<uint8_t> y((static_cast<size_t>(2) - 1) * planes.stride_y + 6);
+        std::vector<uint8_t> u((static_cast<size_t>(1) - 1) * planes.stride_u + 3);
+        std::vector<uint8_t> v((static_cast<size_t>(1) - 1) * planes.stride_v + 3);
+        CHECK(kdc_decoder_read_planes(d, y.data(), y.size(), u.data(), u.size(), v.data(), v.size()) ==
+              KDC_INVALID_ARGUMENT);
+    }
+    // One byte short of rows · stride on any plane: refused.
+    {
+        std::vector<uint8_t> y(static_cast<size_t>(planes.stride_y) * 2 - 1);
+        std::vector<uint8_t> u(static_cast<size_t>(planes.stride_u));
+        std::vector<uint8_t> v(static_cast<size_t>(planes.stride_v));
+        CHECK(kdc_decoder_read_planes(d, y.data(), y.size(), u.data(), u.size(), v.data(), v.size()) ==
+              KDC_INVALID_ARGUMENT);
+    }
+    {
+        std::vector<uint8_t> y(static_cast<size_t>(planes.stride_y) * 2);
+        std::vector<uint8_t> u(static_cast<size_t>(planes.stride_u) - 1);
+        std::vector<uint8_t> v(static_cast<size_t>(planes.stride_v));
+        CHECK(kdc_decoder_read_planes(d, y.data(), y.size(), u.data(), u.size(), v.data(), v.size()) ==
+              KDC_INVALID_ARGUMENT);
+    }
+    // rows · stride exactly: served, with NO write beyond it (the last
+    // row's block padding lives INSIDE the strides).
+    {
+        std::vector<uint8_t> y(static_cast<size_t>(planes.stride_y) * 2);
+        std::vector<uint8_t> u(static_cast<size_t>(planes.stride_u));
+        std::vector<uint8_t> v(static_cast<size_t>(planes.stride_v));
+        CHECK(kdc_decoder_read_planes(d, y.data(), y.size(), u.data(), u.size(), v.data(), v.size()) ==
+              KDC_FRAME_DONE);
+    }
+    kdc_decoder_free(d);
+}
+
+static void jpeg_planes_ignore_scale_and_region(const char* test_data) {
+    // The raw planes are FULL-FRAME by contract (kodec.h): the configured
+    // scale and region do NOT apply — the planes always cover the whole
+    // encoded image, and their geometry is the encoded size's rows · stride
+    // whatever the session's output options say. Pinned: a 1/2-scale + crop
+    // configure still serves the 6 × 2 plane layout.
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str());
+    const kdc_output scaled_and_cropped{0, 3, 1, 0, 1, 0, 2, 1};  // 1/2 scale, crop 2 × 1 at (1, 0)
+    CHECK(kdc_decoder_configure(d, &scaled_and_cropped) == KDC_INFO_READY);
+    kdc_planes planes{};
+    CHECK(kdc_decoder_planes(d, &planes) == KDC_INFO_READY);
+    CHECK(planes.chroma == KDC_CHROMA_420 && planes.chroma_width == 3 && planes.chroma_height == 1);
+    CHECK(planes.stride_y == 8 && planes.stride_u == 8 && planes.stride_v == 8);
+    std::vector<uint8_t> y(static_cast<size_t>(planes.stride_y) * 2);
+    std::vector<uint8_t> u(static_cast<size_t>(planes.stride_u));
+    std::vector<uint8_t> v(static_cast<size_t>(planes.stride_v));
+    CHECK(kdc_decoder_read_planes(d, y.data(), y.size(), u.data(), u.size(), v.data(), v.size()) == KDC_FRAME_DONE);
+    kdc_decoder_free(d);
+}
+
 static void sessions_are_independent(const char* test_data) {
     // interleaved: A = png.rgba.png, B = jpeg.rgb.jpeg; read B then A
     std::string root(test_data);
@@ -3227,6 +3299,8 @@ int main(int argc, char** argv) {
     frame_table_and_configure(test_data);
     profile_roundtrip(test_data);
     jpeg_planes_are_exposed(test_data);
+    jpeg_planes_minimum_is_rows_times_stride(test_data);
+    jpeg_planes_ignore_scale_and_region(test_data);
     sessions_are_independent(test_data);
     read_repeats_terminal_status(test_data);
     webp_error_keeps_padding(test_data);

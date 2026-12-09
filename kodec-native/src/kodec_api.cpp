@@ -981,13 +981,19 @@ kdc_status kdc_decoder_read_planes(kdc_decoder* decoder, uint8_t* y, size_t size
         const int chroma = decoder->engine->query_yuva(&stride_y, &stride_u, &stride_v);
         if (chroma < 0) return KDC_UNSUPPORTED;
         const auto& metadata = decoder->engine->metadata();
-        const uint64_t chroma_width = (static_cast<uint64_t>(metadata.width) + chroma_width_divisor(chroma) - 1) /
-                                      chroma_width_divisor(chroma);
         const uint64_t chroma_height = (static_cast<uint64_t>(metadata.height) + chroma_height_divisor(chroma) - 1) /
                                        chroma_height_divisor(chroma);
-        const uint64_t need_y = (static_cast<uint64_t>(metadata.height) - 1) * stride_y + metadata.width;
-        const uint64_t need_u = (chroma_height - 1) * stride_u + chroma_width;
-        const uint64_t need_v = (chroma_height - 1) * stride_v + chroma_width;
+        // The minima are rows × stride, NOT (rows − 1) × stride + line width:
+        // libjpeg IDCTs the whole 8-wide block of width_in_blocks on EVERY
+        // produced row, the last valid one included, so each written row
+        // occupies the whole stride and the block padding right of the last
+        // line lives INSIDE the strides (plan-5 §12 obligation — the
+        // exact-line minimum let that padding land stride − lineWidth bytes
+        // past the caller's buffer; the backend's scratch row only shields
+        // rows below the image).
+        const uint64_t need_y = static_cast<uint64_t>(metadata.height) * stride_y;
+        const uint64_t need_u = chroma_height * stride_u;
+        const uint64_t need_v = chroma_height * stride_v;
         if (size_y < need_y || size_u < need_u || size_v < need_v) return KDC_INVALID_ARGUMENT;
         const kodec::Status engine_status = decoder->engine->decode_yuva(
             y, size_y, stride_y, u, size_u, stride_u, v, size_v, stride_v);

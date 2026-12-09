@@ -590,14 +590,15 @@ internal class JvmDecodeDriver internal constructor(
                 null,
             )
         }
-        // F1 (the review): the planes are staged rows × stride — the native's own
-        // minimum ((h−1)·stride + lineWidth) is UNSOUND: libjpeg IDCTs the full
-        // 8-wide block of width_in_blocks on EVERY produced row, the last valid one
-        // included, so each written row occupies the whole stride and the block
-        // padding right of the last line lands stride − lineWidth bytes past the
-        // minimum (jpeg_backend's scratch row only shields rows BELOW the image).
-        // The staged array covers rows × stride; the caller's meaningful data stays
-        // the lineWidth prefix of each row (the YuvPlanes KDoc).
+        // F1 (the review): the planes are staged rows × stride — the native's
+        // minimum IS rows × stride: libjpeg IDCTs the full 8-wide block of
+        // width_in_blocks on EVERY produced row, the last valid one included,
+        // so each written row occupies the whole stride and the block padding
+        // right of the last line lives inside the strides (the backend's
+        // scratch row only shields rows BELOW the image; the native refused
+        // buffers below the rows × stride minimum since the plan-5 §12
+        // obligation landed). The caller's meaningful data stays the lineWidth
+        // prefix of each row (the YuvPlanes KDoc).
         val sizeY = encoded.height * planes.strideY
         val sizeU = planes.chromaHeight * planes.strideU
         val sizeV = planes.chromaHeight * planes.strideV
