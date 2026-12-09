@@ -1093,14 +1093,16 @@ KODEC_FAULT_PROBE static void guards_survive_without_state(const char* test_data
  * session-allocator sites, tier 2 through the process malloc the vendored
  * zlib is reached by under the armed leaf.
  *
- * Knowingly partial, documented: no JPEG k lands in tier 1's finish phase
- * for these fixtures — jpeg_finish_compress flushes only the bytes already
- * in the grown destination buffer (term_destination records the size), so
- * neither destination growth nor any other session site occurs at JPEG
- * finish. The finish-JPEG denial path (a pool flush denial at
- * finish_compress) is reachable only through libjpeg's own pools, which
- * tier 2 arms outcome-level; the JPEG leaf's JERR_OUT_OF_MEMORY
- * classification is pinned there. */
+ * Knowingly partial, documented: no JPEG k lands in the finish phase for
+ * these fixtures, in EITHER tier — jpeg_finish_compress flushes only the
+ * bytes already in the grown destination buffer (term_destination records
+ * the size), so tier 1 has no session site there, and tier 2 arms the
+ * process-wide window but cannot deny an allocation that never happens:
+ * the finish-JPEG leaf allocates nothing, no k reaches it, and a mutant
+ * confined to that leaf's denial path survives both tiers. That is a
+ * documented coverage gap, not a sweep failure; the JPEG leaf's
+ * JERR_OUT_OF_MEMORY classification is pinned (tier 2, outcome-level)
+ * for every denial that does land. */
 namespace {
 uint8_t scratch_buf[64];
 uint8_t* buf_scratch() { return scratch_buf; }
