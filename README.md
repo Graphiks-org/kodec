@@ -181,7 +181,7 @@ ImageEncoder.encode(image, ImageFormat.PNG, sink, EncodeOptions.Png(compressionL
 
 Rules (design §6.5): an out-of-range value or a wrong options class throws
 `ImageEncodingException(INVALID_OPTIONS)` before any encode work (PNG
-`compressionLevel` 0..9; JPEG `quality` 1..100; WebP `quality` 0..100); a
+`compressionLevel` 0..9; JPEG `quality` 0..100; WebP `quality` 0..100); a
 format without an encoder throws `UNSUPPORTED_FORMAT`; an image that cannot
 be encoded as requested throws `UNSUPPORTED_INPUT` — a JPEG encode of an
 alpha-bearing image under `JpegAlpha.REFUSE` or dimensions past the
