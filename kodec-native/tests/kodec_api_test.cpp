@@ -185,6 +185,15 @@ static void jpeg_planes_minimum_is_rows_times_stride(const char* test_data) {
         CHECK(kdc_decoder_read_planes(d, y.data(), y.size(), u.data(), u.size(), v.data(), v.size()) ==
               KDC_INVALID_ARGUMENT);
     }
+    // One byte short of rows · stride on V: refused (the V refuse pin —
+    // each plane's minimum is checked on its own).
+    {
+        std::vector<uint8_t> y(static_cast<size_t>(planes.stride_y) * 2);
+        std::vector<uint8_t> u(static_cast<size_t>(planes.stride_u));
+        std::vector<uint8_t> v(static_cast<size_t>(planes.stride_v) - 1);
+        CHECK(kdc_decoder_read_planes(d, y.data(), y.size(), u.data(), u.size(), v.data(), v.size()) ==
+              KDC_INVALID_ARGUMENT);
+    }
     // rows · stride exactly: served, with NO write beyond it (the last
     // row's block padding lives INSIDE the strides).
     {
