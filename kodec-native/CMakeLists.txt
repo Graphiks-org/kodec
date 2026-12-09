@@ -160,12 +160,13 @@ set_tests_properties(icc_lcms PROPERTIES TIMEOUT 120)
 # x86_64) — so the darwin sanitizer variant stays memory-error/UB-only and
 # the real leak audit is the native matrix's linux-x86-64-lsan job. The
 # option rides ctest's per-test environment, not the shell: a binary run by
-# hand keeps the runtime's own default behaviour. exitcode=23 is measured
-# necessity, not decoration: GCC's runtime reports leaks but still exits 0
-# (measured, GCC 13.3 / ubuntu-24.04) — without it the gate would print the
-# leak and stay green, the exact vacuity this replaces; the option makes a
-# detected leak fail the run (any other sanitizer error keeps failing the
-# run as before).
+# hand keeps the runtime's own default behaviour. exitcode=23 pins the leak
+# as its own failure class (measured on GCC 13.3 / ubuntu-24.04): a reported
+# leak already exits non-zero — 1 by default — so the gate would fail without
+# the option too; the 23 makes the exit unambiguously a leak (distinct from
+# every other sanitizer failure) and independent of the runtime's default
+# code. GCC's ASan also defaults detect_leaks on for Linux; the explicit
+# flag declares the gate rather than inheriting a default.
 if(KODEC_SANITIZERS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_property(TEST kodec_api malformed_input kodec_encoder corpus_decode fault_injection icc_lcms
         PROPERTY ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:exitcode=23")
