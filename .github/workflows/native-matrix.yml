@@ -88,11 +88,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Leak detection ON for the lsan entry, every step (the ctest suite
     # carries the same option wired in CMakeLists.txt; this env covers the
-    # corpus gate's direct binary runs too). exitcode=23 pins the leak as
-    # its own failure class: a reported leak already exits non-zero — 1 by
-    # default on GCC 13.3 — and the 23 marks it unambiguously while keeping
-    # the gate off the runtime's default code. Empty elsewhere — inert for
-    # the unsanitized builds and for non-instrumented processes.
+    # corpus gate's direct binary runs too). exitcode=23 lifts every fatal
+    # sanitizer report off the runtime's default exit 1 (GCC 13.3) into one
+    # distinct code — 23 = a sanitizer report fired; which class fired is
+    # read from the report header, never the exit code. Empty elsewhere —
+    # inert for the unsanitized builds and for non-instrumented processes.
     env:
       ASAN_OPTIONS: ${{ matrix.lsan && 'detect_leaks=1:exitcode=23' || '' }}
     defaults:

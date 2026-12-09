@@ -14,7 +14,7 @@
   "config_sha256": {
     "config/pnglibconf.h": "8b580f90504170bcfe1c9f61054d97d78739e3b77f89e7319eef84af91c373c6",
     "cmake/Dependencies.cmake": "d0c4c79d2f39a8b4e0faf7f80a0fe843c804321f32f927d4bbdbb66c8b38e638",
-    "CMakeLists.txt": "f890551c9c12524026a4c7e7dec3f2650f119950a45e4f380e7f6e8c0405a5fa",
+    "CMakeLists.txt": "51942e60feb3706793fe936b930b6f01068b93e181a4e4b5e7335259415cc4de",
     "cmake/SourceManifest.cmake": "cc0f5ccd6cf2554ec0551924e457d7ebf3beeba76f90ac3c75d9802d757ef34c",
     "config/exported_symbols.txt": "06d77672c549e8876365659ab527b66876507531e1f5d5997b773394b3bc5886",
     "config/exported_symbols.map": "1084ba9b14f20605680b2583141106738d7fa8133080a7405b92e4d9c76e3c5b"

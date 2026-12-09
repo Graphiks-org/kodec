@@ -20,9 +20,10 @@ suite then also runs with LeakSanitizer explicitly on
 `CMakeLists.txt`): a green sanitizer run is a leak audit over the whole
 suite — the corpus replay and the fault-matrix probes included. A leaking
 probe fails the run (LeakSanitizer reports and exits 23 — the exitcode is
-part of the gate: a reported leak already exits non-zero by default — 1 on
-GCC 13.3 — and the pinned 23 marks it unambiguously as a leak, distinct
-from every other sanitizer failure).
+part of the gate: it lifts every fatal sanitizer report off the runtime's
+default exit 1 (GCC 13.3) into one distinct code — 23 = a sanitizer report
+fired; which class fired is read from the report header, never the exit
+code).
 Apple clang's ASan runtime refuses leak
 detection on macOS outright — "AddressSanitizer: detect_leaks is not
 supported on this platform" (measured on Apple clang 21.0.0, arm64 and
