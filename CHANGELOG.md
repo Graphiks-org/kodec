@@ -40,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Five-platform publication: the `libkodec` binaries (darwin-aarch64, darwin-x86-64, linux-aarch64, linux-x86-64, win32-x86-64 — MSVC builds the vendored recipes) are tracked in git with a machine-checkable provenance manifest (toolchain, flags, SHA-256, the CI run), the JVM loader resolves the running platform from the jar (SHA-256 verified against the manifest and a sidecar, materialized into a content-addressed cache, `KODEC_NATIVE_LIB` overrides for development), the publication POM carries kodec's MIT plus the four bundled libraries' licences and `META-INF/NOTICE.md` + `META-INF/licenses/` ride inside the jar (with the IJG acknowledgement), Dokka is wired, and the whole publication is proven end-to-end by a virgin consumer project resolving the artifact from Maven Local and decoding/encoding without any local build
 
+### Changed
+- The JPEG encoder's quality range widens to `0..100` (was `1..100`): 0 is the scale's floor — libjpeg clamps it to its own worst-quality rung internally — and the facade's validation, the `kodec.h` wire options and the native session's ruled acceptance now share the one range, with the encoding-options KDoc reflecting it
+
 ### Removed
 - The template's app starter
 

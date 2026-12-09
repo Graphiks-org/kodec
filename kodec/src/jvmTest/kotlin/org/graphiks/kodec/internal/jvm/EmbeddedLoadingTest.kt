@@ -70,18 +70,19 @@ class EmbeddedLoadingTest {
             manifest.all { it.resourcePath.startsWith("/org/graphiks/kodec/native/") && it.bytes > 500_000L },
             "every entry carries its loader resource path and a real size",
         )
-        // The committed bytes' SHAs (independently recomputed at the T2 placement).
+        // The committed bytes' SHAs (independently recomputed at the placement —
+        // the run 48324161448 re-placement of this PR).
         val committed = mapOf(
             "/org/graphiks/kodec/native/macos/arm64/libkodec.dylib" to
-                "b557fd3a4d2ec41eae095b8709473d9edec8f9b9203368e310b3d706a25a6514",
+                "0f66e5acd73b0c30590d8655ad1a436f1e6b40497a675b5c5a67b027b8d14b7b",
             "/org/graphiks/kodec/native/macos/x64/libkodec.dylib" to
-                "3997a0734ef2c51d97058553e3c1b781a230f6da8442e185b365735228f8a243",
+                "d0e11f95f2197a7da2336a4a1ed273ea740e3c7a60acd93c6e4b0b82ceef3e15",
             "/org/graphiks/kodec/native/linux/arm64/libkodec.so" to
-                "808c5689efb091b05d7699d06f60b4404f434f42e7048441005a3065ceb321a9",
+                "a7f1df740aaf2f477b611365d81932ba1925abe8c3386741b51afe8a2ee30360",
             "/org/graphiks/kodec/native/linux/x64/libkodec.so" to
-                "87848162bb004c152f20836f03fcc5e6bcd834577d0c1c861773ffcc09c58f29",
+                "a317b089afc7e845e5a0366545b8e068cf4920760c0909e8a84fdecd78491b0d",
             "/org/graphiks/kodec/native/windows/x64/kodec.dll" to
-                "e7c0ca8533ec5667a44c07019ed27ae663296cdc20a6939d94324c950a1bea0c",
+                "6f6075819d0a1b49fb86b47a0ae5082b4415616d05ea62bd92662fbbfd365a2b",
         )
         for ((path, sha) in committed) {
             assertEquals(sha, manifest.single { it.resourcePath == path }.sha256, "the manifest entry for $path")

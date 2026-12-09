@@ -271,9 +271,9 @@ KODEC_API kdc_status kdc_decoder_read_planes(kdc_decoder* decoder, uint8_t* y, s
  *     The JPEG and WebP layouts:
  *     JPEG (option_count == 4): [quality, chroma_subsampling, progressive,
  *                                 alpha_policy]
- *       quality:            1..100 — kodec's wire choice (libjpeg itself
- *                           clamps 0 to 1; kodec rejects 0 so the range is
- *                           explicit and the public surface mirrors it).
+ *       quality:            0..100 (libjpeg's scale; 0 is the scale's floor —
+ *                           libjpeg clamps it to its own worst-quality rung
+ *                           internally).
  *       chroma_subsampling: a kdc_chroma value (0 444, 1 422, 2 420, 3 440,
  *                           4 411, 5 410) — the luma h/v sampling factors are
  *                           1x1/2x1/2x2/1x2/4x1/4x2 respectively, chroma 1x1.

@@ -481,7 +481,7 @@ static void jpeg_options_profiles_and_round_trip() {
 
     // The refusals: count and every documented range.
     {
-        const auto bad_q = jpeg_options(0, 2, 0, 0);
+        const auto bad_q = jpeg_options(-1, 2, 0, 0);
         kdc_encoder* bq = kdc_encoder_new(KDC_FORMAT_JPEG, w, h, 1, nullptr, 0, bad_q.data(), 4);
         CHECK(bq != nullptr);
         CHECK(kdc_encoder_finish(bq) == KDC_INVALID_OPTIONS);
@@ -515,6 +515,25 @@ static void jpeg_options_profiles_and_round_trip() {
         CHECK(huge != nullptr);
         CHECK(kdc_encoder_finish(huge) == KDC_LIMIT);
         kdc_encoder_free(huge);
+    }
+
+    // The quality floor: 0 is accepted (the scale's floor — libjpeg clamps it
+    // to its own worst-quality rung internally) and produces a real stream.
+    {
+        const auto floor_q = jpeg_options(0, 2, 0, 0);
+        kdc_encoder* fq = kdc_encoder_new(KDC_FORMAT_JPEG, w, h, 1, nullptr, 0, floor_q.data(), 4);
+        CHECK(fq != nullptr);
+        CHECK(kdc_encoder_write(fq, rgba.data(), rgba.size(), stride, h) == KDC_INFO_READY);
+        CHECK(kdc_encoder_finish(fq) == KDC_FRAME_DONE);
+        kdc_status fl = KDC_NEED_INPUT;
+        std::vector<uint8_t> floor_bytes;
+        uint8_t buf[4096];
+        size_t written = 0;
+        while ((fl = kdc_encoder_read(fq, buf, sizeof buf, &written)) == KDC_INFO_READY)
+            floor_bytes.insert(floor_bytes.end(), buf, buf + written);
+        CHECK(fl == KDC_FRAME_DONE);
+        CHECK(floor_bytes.size() > 2 && floor_bytes[0] == 0xFF && floor_bytes[1] == 0xD8);
+        kdc_encoder_free(fq);
     }
 }
 

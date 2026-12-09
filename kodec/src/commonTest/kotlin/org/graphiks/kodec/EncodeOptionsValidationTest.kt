@@ -95,14 +95,26 @@ class EncodeOptionsValidationTest {
 
     @Test
     fun jpegQualityBoundaries() {
-        // kodec's wire range: 1..100 (libjpeg itself clamps 0 to 1; kodec
-        // rejects 0 so the range is explicit and the surface mirrors it).
+        // kodec's range: 0..100 (libjpeg's scale; 0 is the scale's floor —
+        // libjpeg clamps it to its own worst-quality rung internally).
+        assertTrue(ImageEncoder.validOptions(ImageFormat.JPEG, jpeg(0)))
         assertTrue(ImageEncoder.validOptions(ImageFormat.JPEG, jpeg(1)))
         assertTrue(ImageEncoder.validOptions(ImageFormat.JPEG, jpeg(100)))
-        assertFalse(ImageEncoder.validOptions(ImageFormat.JPEG, jpeg(0)))
+        assertFalse(ImageEncoder.validOptions(ImageFormat.JPEG, jpeg(-1)))
         assertFalse(ImageEncoder.validOptions(ImageFormat.JPEG, jpeg(101)))
-        assertInvalid { ImageEncoder.validate(ImageFormat.JPEG, jpeg(0)) }
+        assertInvalid { ImageEncoder.validate(ImageFormat.JPEG, jpeg(-1)) }
         assertInvalid { ImageEncoder.validate(ImageFormat.JPEG, jpeg(101)) }
+    }
+
+    @Test
+    fun jpegQualityZeroAccepted() {
+        // The floor quality encodes for real — a JPEG stream (SOI), not a
+        // validation refusal: the wire and the facade share the 0..100 range.
+        val bytes = ImageEncoder.encode(image(), ImageFormat.JPEG, jpeg(0))
+        assertTrue(
+            bytes.size > 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte(),
+            "a real JPEG stream at quality 0: ${bytes.toList().take(4)}",
+        )
     }
 
     @Test

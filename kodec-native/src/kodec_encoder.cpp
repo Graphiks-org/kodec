@@ -101,7 +101,7 @@ constexpr int32_t kPngOptionCount = 2;
 constexpr int32_t kPngCompressionMin = 0, kPngCompressionMax = 9;
 constexpr int32_t kPngFilterMin = 0, kPngFilterMax = 6;
 constexpr int32_t kJpegOptionCount = 4;
-constexpr int32_t kJpegQualityMin = 1, kJpegQualityMax = 100;
+constexpr int32_t kJpegQualityMin = 0, kJpegQualityMax = 100;
 constexpr int32_t kJpegMaxDimension = 65500;   // libjpeg's JPEG_MAX_DIMENSION
 constexpr int32_t kWebpOptionCount = 2;
 constexpr int32_t kWebpQualityMin = 0, kWebpQualityMax = 100;
