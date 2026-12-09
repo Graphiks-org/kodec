@@ -77,15 +77,19 @@ using kodec::Status;
  * buffer; on the OOM abandon path the staging is freed from the error handler
  * (heap-stable). The third-party state the unwind crosses is RELEASED, not
  * abandoned: a denial landing inside the vendored zlib's deflateInit2 would
- * otherwise orphan the half-built deflate_state (state struct first, then
- * window/prev/head/pending_buf — deflateStateCheck passes INIT_STATE, so
- * deflateEnd frees exactly what exists and NULLs the state). Two release
- * paths: the iCCP stream is deflateEnded in its allocator's failure path (the
- * in-flight z_stream rides the session), and libpng's IDAT stream is
- * deflateEnded at the landing pad before the destroy (png_write_destroy's own
- * deflateEnd is gated on PNG_FLAG_ZSTREAM_INITIALIZED, which a png_error from
- * inside deflateInit2 has not set yet — kodec_png_zstream_release, compiled
- * into the codec_png target where pngpriv.h is readable, closes that gap).
+ * otherwise orphan the half-built deflate_state. The release is EXACT BY
+ * CONSTRUCTION — the init's blocks are recorded session-side as they are
+ * handed out and the abort frees exactly those, because plain deflateEnd on
+ * the half-built state is not safe (this zlib assigns each buffer pointer
+ * immediately after allocating it and never clears the rest, so its TRY_FREE
+ * walk would free the unassigned fields' garbage — measured: a wild free
+ * that SEGVs the sanitizer runtimes). Two release paths: the iCCP stream
+ * rolls back through iccp_release in its allocator's failure path, and
+ * libpng's IDAT stream (allocating through the session-recorded wrapper
+ * zalloc installed by kodec_png_zstream_harden) is released at the landing
+ * pad before the destroy through kodec_png_zstream_release, compiled into
+ * the codec_png target where pngpriv.h is readable; both NULL the state so
+ * the destroy's gated deflateEnd refuses and frees nothing twice.
  * The caller-visible contract for the path is the sticky
  * KDC_OUT_OF_MEMORY. */
 
@@ -273,10 +277,14 @@ Status jpeg_leaf_status(const JpegErrorLocal& e) {
     return Status::InternalError;
 }
 
-/* The zlib allocator of the encode: while a leaf is ARMED it never returns
+/* libpng's own allocator (the zstream's is the session-recorded wrapper
+ * kodec_png_wrap_alloc, installed by kodec_png_zstream_harden — see the
+ * registry note in the session comment): it serves libpng's direct blocks
+ * (row_buf, prev_row, the compression buffer list) with the same site and
+ * the same policy. While a leaf is ARMED it never returns
  * NULL — a failure latches OOM and png_errors into the armed leaf (R2: the
  * vendored zlib's deflateInit2 zmemzeros its window/prev without a NULL
- * check, so a NULL here would signal; the png_error longjmp unwinds only C
+ * check, so a NULL into that init would signal; the png_error longjmp unwinds only C
  * frames, which hold no destructors). Outside a leaf (create) it returns NULL
  * normally: the create path answers NULL. */
 void* encoder_png_malloc_fn(png_structp p, png_alloc_size_t size) {

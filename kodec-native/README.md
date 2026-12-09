@@ -267,17 +267,22 @@ Kotlin adapter (`PublicFaultProbesTest`) — and never ships.
   ordering are pinned there, not in tier 1.
 
 **No orphans under the sweep** — a denial landing inside the vendored
-zlib's `deflateInit2` does not abandon the half-built `deflate_state`: the
-armed-leaf allocators release the partial stream before the `png_error`
-unwind (the iCCP stream in its allocator's failure path — the in-flight
-`z_stream` rides the session; libpng's IDAT stream at the landing pad,
-deflateEnded before the destroy through `kodec_png_release_zstream`,
-compiled into the `codec_png` target where `pngpriv.h` is readable).
-`deflateEnd` accepts the mid-init state exactly (`INIT_STATE` passes
-`deflateStateCheck`; it frees whichever of state/window/prev/head/
-pending_buf exists and NULLs the state), so the sweep leaves no
-`deflate_state` behind and a green sanitizer run stays a whole-suite
-leak audit.
+zlib's `deflateInit2` does not abandon the half-built `deflate_state`:
+the init's blocks are recorded session-side as they are handed out and the
+armed-leaf abort releases exactly those before the `png_error` unwind.
+Plain `deflateEnd` is not a safe release here: this zlib assigns each
+buffer pointer immediately after allocating it and never clears the ones a
+mid-init abort has not reached, so its TRY_FREE walk over the half-built
+state would free garbage (measured: a wild free that SEGVs the sanitizer
+runtimes; macOS's zone-checked `real_free` merely ignores it). The two
+release paths: the iCCP stream rolls back through its allocator's failure
+path (`iccp_release`); libpng's IDAT stream allocates through the wrapped
+zstream allocators installed at create (`kodec_png_zstream_harden`) and is
+released at the landing pad before the destroy through
+`kodec_png_zstream_release`, compiled into the `codec_png` target where
+`pngpriv.h` is readable — exact on the partial state, exact and idempotent
+on a fully initialized one. The sweep leaves no `deflate_state` behind and
+a green sanitizer run stays a whole-suite leak audit.
 
 **One session library per process**: loading `libkodec` and `libkodec_fault`
 into the same process would leave `kdc_*` symbol resolution ambiguous for
