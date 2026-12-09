@@ -14,7 +14,21 @@ sources. Everything builds offline from the revisions locked in
 | `./gradlew :kodec:nativeTest` | `ctest --test-dir kodec-native/build/native --output-on-failure` | Runs the CTest suite against the built library. |
 
 `prepare_native.py --build --sanitizers` rebuilds the same tree with
-AddressSanitizer and UndefinedBehaviorSanitizer enabled.
+AddressSanitizer and UndefinedBehaviorSanitizer enabled. On Linux the ctest
+suite then also runs with LeakSanitizer explicitly on
+(`ASAN_OPTIONS=detect_leaks=1:exitcode=23`, wired per test in
+`CMakeLists.txt`): a green sanitizer run is a leak audit over the whole
+suite — the corpus replay and the fault-matrix probes included. A leaking
+probe fails the run (LeakSanitizer reports and exits 23 — the exitcode is
+part of the gate: GCC's runtime reports leaks but exits 0 without it).
+Apple clang's ASan runtime refuses leak
+detection on macOS outright — "AddressSanitizer: detect_leaks is not
+supported on this platform" (measured on Apple clang 21.0.0, arm64 and
+x86_64) — so the darwin sanitizer variant audits memory errors and UB only;
+CI's real leak audit is the `linux-x86-64-lsan` entry of
+`.github/workflows/native-matrix.yml` (it replaced the vacuous `leaks
+-atExit` gate, which reported no leaks regardless of the binary on the
+macos-26 runner).
 
 `./gradlew :kodec:check` needs the native dependencies prepared first:
 run `./gradlew :kodec:prepareNative` before it (CI runs the two tasks in

@@ -150,6 +150,27 @@ target_link_libraries(icc_lcms_test PRIVATE codec_lcms)
 add_test(NAME icc_lcms COMMAND icc_lcms_test "${KODEC_TEST_DATA}")
 set_tests_properties(icc_lcms PROPERTIES TIMEOUT 120)
 
+# Leak detection rides the sanitizer variant (replaces the vacuous CI `leaks`
+# check, publication F1): where the sanitizer runtime supports LeakSanitizer,
+# every test binary runs with it explicitly on, so a green sanitizer run is a
+# leak audit too — the corpus replay and the fault-matrix probes included.
+# Supported on Linux (clang and GCC). Apple clang's ASan runtime REFUSES leak
+# detection on macOS outright — "AddressSanitizer: detect_leaks is not
+# supported on this platform" (measured on Apple clang 21.0.0, arm64 and
+# x86_64) — so the darwin sanitizer variant stays memory-error/UB-only and
+# the real leak audit is the native matrix's linux-x86-64-lsan job. The
+# option rides ctest's per-test environment, not the shell: a binary run by
+# hand keeps the runtime's own default behaviour. exitcode=23 is measured
+# necessity, not decoration: GCC's runtime reports leaks but still exits 0
+# (measured, GCC 13.3 / ubuntu-24.04) — without it the gate would print the
+# leak and stay green, the exact vacuity this replaces; the option makes a
+# detected leak fail the run (any other sanitizer error keeps failing the
+# run as before).
+if(KODEC_SANITIZERS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_property(TEST kodec_api malformed_input kodec_encoder corpus_decode fault_injection icc_lcms
+        PROPERTY ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:exitcode=23")
+endif()
+
 # Fault-hook variant (JVM fault matrix): the same session sources with the
 # same shared fault core, as a second shared library whose kdc_fault_* C-ABI
 # hooks (include/kodec_fault_hooks.h) drive the exhausted-from-k injection

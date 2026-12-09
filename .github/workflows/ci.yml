@@ -113,41 +113,29 @@ jobs:
         if: steps.test-strategy.outputs.strategy == 'deep'
         run: python3 kodec-native/tools/inventory.py --root test-data --check
 
+      # The sanitizer variant builds and runs the whole ctest suite under
+      # ASan/UBSan. Leak detection is wired into the variant itself
+      # (CMakeLists.txt: ASAN_OPTIONS=detect_leaks=1 per test) wherever the
+      # toolchain's runtime supports LeakSanitizer — Linux; CI's real leak
+      # audit is the linux-x86-64-lsan entry of native-matrix.yml (corpus +
+      # fault matrix under LSAN). THIS toolchain cannot see leaks: Apple
+      # clang's ASan runtime refuses leak detection outright ("detect_leaks
+      # is not supported on this platform"; measured on Apple clang 21.0.0,
+      # arm64 and x86_64), and the retired `leaks -atExit` gate reported
+      # vacuously on the macos-26 runner (publication report F1: it verified
+      # nothing). Honest limits of this step on the macos-26 runner: ASan's
+      # arm64 blindness on this clang is a store-form class — SIMD stores
+      # like vst4_lane_u16 / vst2q_u8 / vst4q_u8 are unchecked while
+      # vst1q_u8 IS checked — so the NEON IDCT/upsampler output writes are
+      # invisible here; write-overrun safety on that path rests on the
+      # status-oracle tests (the read_planes rows × stride pins). The lsan
+      # job's x86-64 recipe runs no JPEG SIMD, so its scalar IDCT is fully
+      # instrumented.
       - name: Native tests under ASan/UBSan
         if: steps.test-strategy.outputs.strategy == 'deep'
         run: |
           python3 kodec-native/tools/prepare_native.py --build --sanitizers
           ctest --test-dir kodec-native/build/native --output-on-failure
-
-      # macOS `leaks` covers what ASan cannot here (leak detection): each
-      # native test binary must exit with no leaked allocation. The
-      # non-sanitizer build from `check` above is the one audited.
-      # KNOWN LIMITATION (publication plan, T5): on the macos-26 runner the
-      # `leaks` invocation reports vacuously (no leaks found regardless of the
-      # binary under audit) — the gate's bite is under review and its
-      # replacement is tracked for a future native plan. The step stays for the
-      # older-runner semantics and the binary inventory it exercises.
-      - name: Leak check (leaks -atExit, per native test binary)
-        if: steps.test-strategy.outputs.strategy == 'deep'
-        run: |
-          BIN=kodec-native/build/native
-          python3 kodec-native/tools/extract_corpus.py --test-data test-data --out "$BIN/corpus" >/dev/null
-          check_clean() {
-            local name="$1"; shift
-            echo ":: group::leaks -atExit $name"
-            local out
-            out=$(leaks -atExit -- "$@" 2>&1) || true
-            echo "$out" | tail -3
-            if echo "$out" | grep -qE "[1-9][0-9]* leaks for"; then
-              echo "::endgroup::"
-              exit 1
-            fi
-            echo "::endgroup::"
-          }
-          check_clean kodec_api_test    "$BIN/kodec_api_test" test-data
-          check_clean malformed_input   "$BIN/malformed_input_test" test-data/images
-          check_clean corpus_decode     "$BIN/corpus_decode_test" "$BIN/corpus" test-data
-          check_clean fault_injection   "$BIN/fault_injection_test" test-data
 
   # Codegen byte-stability on the canonical platform: regenerate the JVM
   # bindings with the pinned kextract inside the Docker image and require the

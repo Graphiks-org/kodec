@@ -32,8 +32,21 @@
 # untested here) and the manifest records the observed image per run.
 #
 # The matrix is ADDITIVE: ci.yml's fast/deep tracks (the certified darwin-aarch64
-# dev platform, ASan, the leak audits, the corpus through the JVM) stay exactly
+# dev platform, ASan/UBSan, the corpus through the JVM) stay exactly
 # as they are; this workflow builds and gates the other platforms.
+#
+# The leak audit lives here too (publication plan F1: ci.yml's old `leaks
+# -atExit` gate reported vacuously on the macos-26 runner, and Apple clang's
+# ASan runtime refuses LeakSanitizer outright on macOS — "detect_leaks is not
+# supported on this platform", measured on Apple clang 21.0.0, arm64 and
+# x86_64). The linux-x86-64-lsan entry builds the sanitizer variant (LSAN is
+# wired into it, CMakeLists.txt) and runs the whole ctest suite — corpus
+# replay and fault matrix included — plus the same corpus gate, under
+# detect_leaks=1. Its toolchain honesty: ubuntu-24.04's default GCC, x86-64
+# recipe with no JPEG SIMD — the scalar IDCT is fully instrumented there
+# (ASan sees the write path, which arm64 Apple clang cannot: a store-form
+# class — vst4_lane_u16/vst2q_u8-style stores unchecked, vst1q_u8 checked —
+# is blind on that toolchain). No artifacts: it audits, it does not ship.
 name: kodec native matrix
 
 permissions:
@@ -64,12 +77,23 @@ jobs:
             os: ubuntu-24.04-arm
           - platform: linux-x86-64
             os: ubuntu-24.04
+          - platform: linux-x86-64-lsan
+            os: ubuntu-24.04
+            lsan: true
           - platform: win32-x86-64
             os: windows-latest
             msvc: true
 
     name: native ${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
+    # Leak detection ON for the lsan entry, every step (the ctest suite
+    # carries the same option wired in CMakeLists.txt; this env covers the
+    # corpus gate's direct binary runs too). exitcode=23 is measured
+    # necessity: GCC's runtime reports leaks but exits 0 without it — the
+    # gate would print the leak and stay green. Empty elsewhere — inert for
+    # the unsanitized builds and for non-instrumented processes.
+    env:
+      ASAN_OPTIONS: ${{ matrix.lsan && 'detect_leaks=1:exitcode=23' || '' }}
     defaults:
       run:
         shell: bash
@@ -108,7 +132,12 @@ jobs:
         run: python3 kodec-native/tools/prepare_native.py --fetch
 
       - name: Configure and build (RelWithDebInfo)
-        run: python3 kodec-native/tools/prepare_native.py --build
+        run: |
+          if [[ "${{ matrix.lsan }}" == "true" ]]; then
+            python3 kodec-native/tools/prepare_native.py --build --sanitizers
+          else
+            python3 kodec-native/tools/prepare_native.py --build
+          fi
 
       - name: Verify the binary architecture (darwin-x86-64 is a native x86_64 build)
         if: matrix.intel
@@ -143,7 +172,7 @@ jobs:
       # the 17 kdc_* exports (the allowlist still verifies). Windows DLLs are
       # not stripped (no strip tool; the PDBs are not uploaded).
       - name: Strip the shipping binaries (ELF/Mach-O)
-        if: matrix.msvc != true
+        if: matrix.msvc != true && matrix.lsan != true
         run: |
           BIN="$PWD/kodec-native/build/native"
           if [[ "${{ matrix.platform }}" == darwin-* ]]; then
@@ -152,8 +181,11 @@ jobs:
             strip --strip-unneeded "$BIN/libkodec.so"
           fi
 
+      # The lsan entry audits; it ships nothing (its binaries carry the
+      # sanitizer runtimes and would pollute the publication artifact set).
       - name: Upload the artifacts (the three shipping names + the corpus result)
         uses: actions/upload-artifact@v4
+        if: matrix.lsan != true
         with:
           name: libkodec-${{ matrix.platform }}
           path: |
