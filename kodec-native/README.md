@@ -222,11 +222,13 @@ Kotlin adapter (`PublicFaultProbesTest`) — and never ships.
   iCCP deflate, the JPEG destination and composite row, the WebP staging
   and out growth). The C++ matrix's encoder sweep denies each site by name
   and occurrence — exhausted from site k, per phase (create → NULL, write
-  → the write refuses, finish → the finish refuses) — instead of by global
-  allocation order, which counted whatever the harness itself allocated
-  inside the window. The shipping `libkodec` never defines the macro: its
-  allocator calls stay the plain ones and no fault symbol exists in it
-  (the pinned export allowlists prove it).
+  → the write refuses, finish → the finish refuses) — as its first tier,
+  and keeps the process-wide `arm(k)` as a second tier for the libraries'
+  internals (see the two-tiers bullet below); the old global-only sweep
+  counted whatever the harness itself allocated inside the window, which
+  is why the named tier exists. The shipping `libkodec` never defines the
+  macro: its allocator calls stay the plain ones and no fault symbol
+  exists in it (the pinned export allowlists prove it).
 - **Build** — part of the standard build (any `cmake --build` over this
   tree, including `tools/prepare_native.py --build`); the dylib lands next
   to `libkodec` (`build/native/libkodec_fault.dylib|so`).
@@ -236,9 +238,27 @@ Kotlin adapter (`PublicFaultProbesTest`) — and never ships.
   allowlists are untouched and export no `kdc_fault_*` symbol.
 - **Tier** — `KODEC_FAULT_DYLIB` keeps the plain-malloc tier: a dylib-side
   malloc override would neither see nor safely interpose the engines' C
-  allocators, so the variant sweeps kodec's own C++ (operator-new) sites
-  only. The dylib is passive while disarmed — allocations forward to the
-  real allocator.
+  allocators, so the engines' internal allocations stay uncountable in the
+  dylib exactly like in the sanitizer build; kodec's own allocations ARE
+  covered — the operator-new tier through the core's overrides and, under
+  `KODEC_FAULT_SITES`, the encoder session's own allocation calls through
+  the per-site allocators. The dylib is passive while disarmed —
+  allocations forward to the real allocator.
+- **The encoder sweep's two tiers** — the C++ matrix's encoder session
+  sweep runs BOTH, per shape: (1) the dedicated per-site arm — the
+  session's own allocation sites (the armed-leaf machinery: the session
+  object, the libpng/zlib write path, the iCCP deflate, the JPEG
+  destination and composite row, the WebP staging and out growth), denied
+  by name and occurrence with the phase-exact contract (create → NULL,
+  write → the write refuses, finish → the finish refuses); (2) the
+  process-wide `arm(k)` over the whole lifecycle window — the pre-K5c
+  sweep, kept because the libraries' internals (libjpeg's jmemnobs pools,
+  libwebp's internals and mux) are reachable only through the process
+  malloc override, never through kodec's named sites. Tier 2's bar is
+  outcome-level (NULL / sticky OOM / truthful absorbed — a global k may
+  sit in a window the faulted path never re-enters); the libjpeg-pool and
+  libwebp-internal OOM mappings and the error-manager-before-create
+  ordering are pinned there, not in tier 1.
 
 **One session library per process**: loading `libkodec` and `libkodec_fault`
 into the same process would leave `kdc_*` symbol resolution ambiguous for

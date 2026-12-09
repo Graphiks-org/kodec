@@ -17,8 +17,12 @@
  *     enables the C tier (KODEC_FAULT_DYLIB): under two-level symbol
  *     resolution a dylib-side malloc override would not see — and must
  *     not interpose — the engines' (or the host process's) allocators.
- *     The variant therefore sweeps kodec's own new tier only, exactly
- *     like the sanitizer build of the C++ matrix.
+ *     The encoder session's OWN allocation calls are the exception: under
+ *     KODEC_FAULT_SITES they rename onto this core's per-site allocators
+ *     (site_alloc/site_realloc below), so they are counted and injectable
+ *     in every fault build across the tiers they use, while the libraries'
+ *     internal allocations stay invisible to a dylib exactly like the
+ *     sanitizer build's.
  */
 #ifndef KODEC_FAULT_CORE_H
 #define KODEC_FAULT_CORE_H

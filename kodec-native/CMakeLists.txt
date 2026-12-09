@@ -183,8 +183,11 @@ endif()
 # from Kotlin. TEST-ONLY: this target never ships. KODEC_FAULT_DYLIB forces
 # the plain-malloc tier — under two-level symbol resolution a dylib-side
 # malloc override would neither see nor safely interpose the engines' C
-# allocators, so the variant sweeps kodec's own C++ (operator-new) tier
-# only, exactly like the sanitizer build of the matrix above. kodec.h stays
+# allocators, so the engines' internal allocations stay uncountable here
+# exactly like in the sanitizer build; kodec's own allocations ARE covered —
+# the operator-new tier through the core's overrides and, under
+# KODEC_FAULT_SITES below, the encoder session's own allocation calls
+# through the per-site allocators. kodec.h stays
 # frozen: the hooks live in their own header and their own export allowlist
 # (the pinned config/exported_symbols.* of the main library are untouched).
 add_library(kodec_fault SHARED ${KODEC_SESSION_SOURCES} tests/fault_core.cpp)

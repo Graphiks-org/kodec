@@ -1056,37 +1056,51 @@ KODEC_FAULT_PROBE static void guards_survive_without_state(const char* test_data
 
 // ---------------------------------------------------------------------------
 
-/* The R2 sweep: the encoder session under per-k allocator exhaustion. The
- * bar — every k ends in NULL (the session itself could not be built) or a
- * sticky KDC_OUT_OF_MEMORY (the leaf abandoned the libpng/zlib state);
- * never a signal, never an escaped exception. The process surviving every k
- * IS the proof that the never-NULL allocator policy shields the vendored
- * zlib's unchecked window/prev zmemzero (deflate.c:479-489): under the armed
- * leaf a failed allocation png_errors into the leaf instead of returning
- * NULL into zlib's memset. Covers the untagged encode and the ICC shapes
- * (the profile copy at new, the in-leaf profile deflate). */
-/* The R2/K5c sweep: every encoder session shape under per-site allocator
- * exhaustion. The sites are the session's OWN allocation sites (the
- * armed-leaf machinery of plan 6's R2), renamed onto the shared fault core
- * under KODEC_FAULT_SITES — one named id per site (tests/fault_core.h) —
- * and the sweep denies each site by name and occurrence ("exhausted from
- * site k"), not by global allocation order: the old process-wide k counted
- * whatever the harness itself allocated inside the measured window (the
- * reference drain's vector growth), so some k's armed nothing of the
- * session at all. Every armed k here is a real denial at the named site,
- * which the sweep pins: an outcome that is neither NULL nor the sticky
- * KDC_OUT_OF_MEMORY would mean the denial was absorbed — the sweep is
- * blind — and fails. The bar stays R2's: never a signal, never an escaped
- * exception, never KDC_INTERNAL or a data-error status; each faulted pass
- * is followed by an unfaulted retry that must converge byte-identically.
- * The session's C++ sites are new-tier allocations whose denial is the R1
- * try-shield answering NULL; the PNG write path's whole C tier (libpng and
- * zlib) sits behind the session allocator (enc-png-alloc) and the iCCP
- * deflate (enc-iccp-zalloc), so a denial anywhere inside it surfaces
- * through the armed leaf. The libraries' own internals that kodec does not
- * allocate through its own sites (libjpeg's jmemnobs pools, libwebp's
- * internals) stay on the plain tier: they are not encoder allocation sites
- * and the global-order arm only ever denied them incidentally. */
+/* The R2/K5c encoder sweep, TWO tiers per shape (fix round 1 — neither tier
+ * alone covers the bar):
+ *
+ * Tier 1 — the dedicated per-site arm (K5c's precision): the session's OWN
+ * allocation sites, renamed onto the shared fault core under
+ * KODEC_FAULT_SITES — one named id per site (tests/fault_core.h) — denied
+ * by name and occurrence ("exhausted from site k"), with the phase-exact
+ * contract: a create-window k must answer NULL, a write-window k must make
+ * THE WRITE refuse (a swallowed "accepted" would strand undelivered rows
+ * behind a live session), a finish-window k must make the finish refuse.
+ * Every armed k is a real denial at the named site; the global-order arm
+ * this tier replaces counted whatever the harness itself allocated inside
+ * the measured window (the reference drain's vector growth), so some k's
+ * armed nothing of the session at all.
+ *
+ * Tier 2 — the library-internal/global arm (the pre-K5c sweep, restored):
+ * the process-wide arm(k) over the whole lifecycle window denies EVERYTHING
+ * from the k-th allocation on — kodec's sites AND the libraries' own
+ * internals the named sites never see (libjpeg's jmemnobs pools, libwebp's
+ * internals and mux), reachable only through the process malloc override.
+ * Its bar is the R2 bar at outcome level: every k ends in NULL, the sticky
+ * KDC_OUT_OF_MEMORY, or a truthful absorbed success (the armed failure sat
+ * in a window the faulted path never re-enters); never a signal, never an
+ * escaped exception, never KDC_INTERNAL or a data-error status. The
+ * libjpeg-pool and libwebp-internal OOM mappings (the leaf's
+ * JERR_OUT_OF_MEMORY classification, the VP8/import/mux error-code
+ * mapping) and the B1 error-manager-before-create ordering are pinned
+ * HERE, not in tier 1: denying kodec's own sites can never reach them.
+ *
+ * Both tiers end each faulted pass with an unfaulted retry converging
+ * byte-identically to the reference bytes. The never-NULL allocator proof
+ * ("the process surviving every k — under the armed leaf a failed
+ * allocation png_errors into the leaf instead of returning NULL into
+ * zlib's memset", deflate.c:479-489) lives in BOTH: tier 1 through the
+ * session-allocator sites, tier 2 through the process malloc the vendored
+ * zlib is reached by under the armed leaf.
+ *
+ * Knowingly partial, documented: no JPEG k lands in tier 1's finish phase
+ * for these fixtures — jpeg_finish_compress flushes only the bytes already
+ * in the grown destination buffer (term_destination records the size), so
+ * neither destination growth nor any other session site occurs at JPEG
+ * finish. The finish-JPEG denial path (a pool flush denial at
+ * finish_compress) is reachable only through libjpeg's own pools, which
+ * tier 2 arms outcome-level; the JPEG leaf's JERR_OUT_OF_MEMORY
+ * classification is pinned there. */
 namespace {
 uint8_t scratch_buf[64];
 uint8_t* buf_scratch() { return scratch_buf; }
@@ -1243,6 +1257,82 @@ KODEC_FAULT_PROBE static void sweep_one_shape(const SweepShape& shape,
     }
     std::printf("  encoder sweep (%s): NULL %d, write-refused %d, finish-refused %d — every k a real denial\n",
                 shape.label, null_paths, write_paths, finish_paths);
+
+    // Tier 2 — the library-internal/global arm (the pre-K5c sweep, the
+    // second pass of the fix-round-1 two-tier design): the process-wide
+    // exhausted-from-k arm over the whole lifecycle window. Its extra reach
+    // over tier 1 is exactly the libraries' own internals (libjpeg's
+    // jmemnobs pools, libwebp's internals and mux) plus kodec's sites in
+    // combined-denial patterns; its bar is outcome-level (see the header
+    // block) because a global k may sit in a window the faulted path never
+    // re-enters — that absorbed outcome is truthful, not blindness.
+    fault::reset();
+    kdc_status seen = KDC_INTERNAL;
+    std::vector<uint8_t> global_reference;
+    {
+        kdc_encoder* e = kdc_encoder_new(shape.format, 64, 64, 1, shape.profile,
+                                         shape.profile_size, shape.options.data(),
+                                         shape.option_count);
+        CHECK(e != nullptr);
+        CHECK(kdc_encoder_write(e, pixels.data(), pixels.size(), stride, 64) == KDC_INFO_READY);
+        seen = kdc_encoder_finish(e);
+        CHECK(seen == KDC_FRAME_DONE);
+        uint8_t buf[4096];
+        size_t written = 0;
+        while ((seen = kdc_encoder_read(e, buf, sizeof buf, &written)) == KDC_INFO_READY)
+            global_reference.insert(global_reference.end(), buf, buf + written);
+        CHECK(seen == KDC_FRAME_DONE);
+        kdc_encoder_free(e);
+    }
+    const size_t global_total = fault::count();
+    CHECK(global_total > 0 && global_total <= kSweepCap);
+    char tier2_label[128];
+    std::snprintf(tier2_label, sizeof tier2_label, "enc sweep %s tier=global", shape.label);
+    ProbeStamp tier2_stamp(tier2_label);
+    int g_oom_paths = 0, g_null_paths = 0, g_absorbed_paths = 0;
+    for (size_t k = 1; k <= global_total; ++k) {
+        tier2_stamp.at(k);
+        fault::arm(k);
+        kdc_encoder* e = kdc_encoder_new(shape.format, 64, 64, 1, shape.profile,
+                                         shape.profile_size, shape.options.data(),
+                                         shape.option_count);
+        kdc_status outcome;
+        if (e == nullptr) {
+            outcome = KDC_OUT_OF_MEMORY; // the session itself could not be built
+            ++g_null_paths;
+        } else {
+            kdc_status st = kdc_encoder_write(e, pixels.data(), pixels.size(), stride, 64);
+            if (st != KDC_OUT_OF_MEMORY) st = kdc_encoder_finish(e);
+            if (st == KDC_OUT_OF_MEMORY) {
+                ++g_oom_paths;
+                // Sticky: the repeats answer the same status.
+                CHECK(kdc_encoder_write(e, pixels.data(), pixels.size(), stride, 1) == KDC_OUT_OF_MEMORY ||
+                      kdc_encoder_finish(e) == KDC_OUT_OF_MEMORY);
+                CHECK(kdc_encoder_read(e, buf_scratch(), buf_scratch_size(), &scratch_written()) ==
+                      KDC_OUT_OF_MEMORY);
+            } else {
+                // The armed failure sat beyond this session's window: the
+                // encode completed truthfully. Safe either way — the bar is
+                // "never a signal, never an escaped exception, never
+                // KDC_INTERNAL".
+                ++g_absorbed_paths;
+                CHECK(st == KDC_FRAME_DONE || st == KDC_INFO_READY);
+            }
+            outcome = st;
+            kdc_encoder_free(e);
+        }
+        // Never a data-error/argument status from pure exhaustion, never a
+        // signal (the process surviving this k is the proof), never an
+        // escaped exception, never KDC_INTERNAL.
+        CHECK(outcome == KDC_OUT_OF_MEMORY || outcome == KDC_FRAME_DONE || outcome == KDC_INFO_READY);
+        fault::disarm();
+        // The unfaulted retry on the same inputs converges byte-identically.
+        std::vector<uint8_t> retry;
+        CHECK(run_encode_lifecycle(shape, pixels, stride, &retry) == KDC_FRAME_DONE);
+        CHECK(retry == global_reference);
+    }
+    std::printf("  encoder sweep (%s) tier=global: k=1..%zu — NULL %d, sticky-OOM %d, absorbed %d\n",
+                shape.label, global_total, g_null_paths, g_oom_paths, g_absorbed_paths);
 }
 
 KODEC_FAULT_PROBE static void encoder_session_oom_sweep(const std::vector<uint8_t>& icc) {
