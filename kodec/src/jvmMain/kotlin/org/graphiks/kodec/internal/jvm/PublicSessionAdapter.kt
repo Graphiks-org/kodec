@@ -235,9 +235,27 @@ internal object PublicSessionAdapter {
             val polled = session.info()
             verdict = polled.status
             if (verdict == Status.Success) native = polled.value
-            if (verdict != Status.NeedInput && verdict != Status.OutOfMemory) break // settled
+            if (verdict != Status.NeedInput && verdict != Status.OutOfMemory) {
+                // An animated container (frameCount > 1 at the headers — the
+                // acTL precedes IDAT, a D6 header fact) settles at END OF
+                // STREAM: the frame layout is end-of-stream-gated (kodec.h),
+                // and the public session's frames list reads the native
+                // frame table. Draining here puts the animated PNG on the
+                // whole-input path — exactly the animated-WebP regime — so
+                // a session never reports a frame list it cannot read yet.
+                if (verdict == Status.Success && native?.frameCount?.compareTo(1) == 1 && !eof) continue
+                break
+            }
         }
         if (verdict == Status.NeedInput && eof) {
+            session.eof()
+            val polled = session.info()
+            verdict = polled.status
+            if (verdict == Status.Success) native = polled.value
+        } else if (eof && verdict == Status.Success) {
+            // The animated drain above exhausted the source: signal EOF and
+            // re-poll so `native` is the end-of-stream info (same fields —
+            // D6 — but the frame table is now complete behind it).
             session.eof()
             val polled = session.info()
             verdict = polled.status
@@ -293,7 +311,9 @@ internal object PublicSessionAdapter {
     private fun openEngine(format: ImageFormat, source: RawSource): EngineOpen = when (format) {
         ImageFormat.GIF -> GifEngine.open(source, Buffer())
         ImageFormat.BMP -> BmpEngine.open(source, Buffer())
-        ImageFormat.ICO -> IcoEngine.open(source, Buffer())
+        // The K2 injection: PNG-typed ICO entries decode above the same native PNG
+        // route a top-level PNG streams through (NativeEmbeddedPngDecoder).
+        ImageFormat.ICO -> IcoEngine.open(source, Buffer(), NativeEmbeddedPngDecoder)
         ImageFormat.WBMP -> WbmpEngine.open(source, Buffer())
         else -> throw IllegalStateException("the engine route matched an unknown format: $format")
     }
@@ -418,11 +438,22 @@ internal object PublicSessionAdapter {
         return dst.copyOf(written.coerceAtMost(capacity))
     }
 
-    /** The native frame table (end-of-stream sessions). */
+    /** The native frame table (end-of-stream sessions). A table the session
+     *  cannot fully read (a truncated animation whose acTL declares more
+     *  frames than the container delivered — the layout is end-of-stream
+     *  gated) surfaces as the truthful TRUNCATED open failure, never a
+     *  synthetic frame and never a crash. */
     private fun nativeFrames(session: KodecSession, native: KdcInfo): List<FrameInfo> = buildList {
         for (index in 0 until native.frameCount) {
             val frame = session.frame(index)
-            check(frame.status == Status.Success) { "frame $index did not open (reason: ${frame.status})" }
+            if (frame.status != Status.Success) {
+                throw ImageDecodingException(
+                    DecodeError.TRUNCATED,
+                    "the frame table is incomplete (frame $index: ${frame.status}) — " +
+                        "the container ended before every frame's declaration arrived",
+                    null,
+                )
+            }
             val f = requireNotNull(frame.value) { "frame $index opened without a payload" }
             add(
                 FrameInfo(
@@ -559,14 +590,15 @@ internal class JvmDecodeDriver internal constructor(
                 null,
             )
         }
-        // F1 (the review): the planes are staged rows × stride — the native's own
-        // minimum ((h−1)·stride + lineWidth) is UNSOUND: libjpeg IDCTs the full
-        // 8-wide block of width_in_blocks on EVERY produced row, the last valid one
-        // included, so each written row occupies the whole stride and the block
-        // padding right of the last line lands stride − lineWidth bytes past the
-        // minimum (jpeg_backend's scratch row only shields rows BELOW the image).
-        // The staged array covers rows × stride; the caller's meaningful data stays
-        // the lineWidth prefix of each row (the YuvPlanes KDoc).
+        // F1 (the review): the planes are staged rows × stride — the native's
+        // minimum IS rows × stride: libjpeg IDCTs the full 8-wide block of
+        // width_in_blocks on EVERY produced row, the last valid one included,
+        // so each written row occupies the whole stride and the block padding
+        // right of the last line lives inside the strides (the backend's
+        // scratch row only shields rows BELOW the image; the native refused
+        // buffers below the rows × stride minimum since the plan-5 §12
+        // obligation landed). The caller's meaningful data stays the lineWidth
+        // prefix of each row (the YuvPlanes KDoc).
         val sizeY = encoded.height * planes.strideY
         val sizeU = planes.chromaHeight * planes.strideU
         val sizeV = planes.chromaHeight * planes.strideV
@@ -711,7 +743,7 @@ internal class JvmDecodeDriver internal constructor(
                     return settled(frame, buffer, before, total, read.status, read.value ?: 0)
                 Status.Unsupported -> throw ImageDecodingException(
                     DecodeError.UNSUPPORTED_FEATURE,
-                    "the image uses a feature kodec does not support (for example CMYK)",
+                    "the image uses a feature kodec does not support (for example an explicit to-sRGB colour conversion)",
                     null,
                 )
                 Status.Limit -> throw ImageDecodingException(

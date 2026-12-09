@@ -108,7 +108,7 @@ internal class EngineSessionDriver(
                 EngineStatus.Unsupported -> throw ImageDecodingException(
                     DecodeError.UNSUPPORTED_FEATURE,
                     "the image uses a feature kodec does not support (for example an ICO entry " +
-                        "carrying an embedded PNG image)",
+                        "carrying an RLE-compressed DIB)",
                     null,
                 )
                 EngineStatus.Limit -> throw ImageDecodingException(

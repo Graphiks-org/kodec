@@ -35,11 +35,13 @@ public class FrameInfo internal constructor(
     /**
      * How long the frame is displayed, in [kotlin.time.Duration] units.
      *
-     * GIF carries the file's real GCE delay here (engine → SPI → public);
-     * the other engine-routed formats (BMP/ICO/WBMP) and the native-routed
-     * ones report `0` — no per-frame timing on those paths. The remaining
-     * per-frame metadata (disposal/blend) is a small SPI addition queued
-     * after this plan (the README carries the same note).
+     * GIF carries the file's real GCE delay here (engine → SPI → public)
+     * and animated PNG the fcTL delay (num/den·1000, a zero denominator
+     * read as 100 per the APNG convention); the other engine-routed
+     * formats (BMP/ICO/WBMP) and static images report `0`. The
+     * disposal/blend axis flows for animated PNG too (the fcTL ops);
+     * the pure-Kotlin engines (BMP/ICO/WBMP) keep `NONE`/`SOURCE` until
+     * the queued SPI addition (the README carries the same note).
      */
     public val duration: kotlin.time.Duration,
 

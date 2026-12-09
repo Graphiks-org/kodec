@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -144,6 +145,87 @@ static void jpeg_planes_are_exposed(const char* test_data) {
     kdc_decoder_free(d);
 }
 
+static void jpeg_planes_minimum_is_rows_times_stride(const char* test_data) {
+    // <test_data>/images/jpeg.rgb.jpeg: 6 × 2, 4:2:0 — NOT a multiple of 8:
+    // the strides (width_in_blocks · 8 = 8 here) exceed the line widths
+    // (6 for Y, 3 for chroma), so the exact last-line minimum
+    // ((rows − 1) · stride + lineWidth) and the rows · stride rule differ.
+    // libjpeg IDCTs the whole 8-wide block of width_in_blocks on EVERY
+    // produced row, the last valid one included, so every written row
+    // occupies the whole stride: the minima are rows · stride (the plan-5
+    // §12 obligation — the exact-line minimum let the last row's block
+    // padding land stride − lineWidth bytes past the caller's buffer;
+    // the backend's scratch row only shields rows below the image).
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str());
+    kdc_planes planes{};
+    CHECK(kdc_decoder_planes(d, &planes) == KDC_INFO_READY);
+    CHECK(planes.stride_y == 8 && planes.stride_u == 8 && planes.stride_v == 8);
+    // The exact last-line minimum — the shape the plan-5 review measured
+    // overflowing (2 bytes past Y, 5 bytes past each chroma plane) — is
+    // REFUSED, never silently overrun.
+    {
+        std::vector<uint8_t> y((static_cast<size_t>(2) - 1) * planes.stride_y + 6);
+        std::vector<uint8_t> u((static_cast<size_t>(1) - 1) * planes.stride_u + 3);
+        std::vector<uint8_t> v((static_cast<size_t>(1) - 1) * planes.stride_v + 3);
+        CHECK(kdc_decoder_read_planes(d, y.data(), y.size(), u.data(), u.size(), v.data(), v.size()) ==
+              KDC_INVALID_ARGUMENT);
+    }
+    // One byte short of rows · stride on any plane: refused.
+    {
+        std::vector<uint8_t> y(static_cast<size_t>(planes.stride_y) * 2 - 1);
+        std::vector<uint8_t> u(static_cast<size_t>(planes.stride_u));
+        std::vector<uint8_t> v(static_cast<size_t>(planes.stride_v));
+        CHECK(kdc_decoder_read_planes(d, y.data(), y.size(), u.data(), u.size(), v.data(), v.size()) ==
+              KDC_INVALID_ARGUMENT);
+    }
+    {
+        std::vector<uint8_t> y(static_cast<size_t>(planes.stride_y) * 2);
+        std::vector<uint8_t> u(static_cast<size_t>(planes.stride_u) - 1);
+        std::vector<uint8_t> v(static_cast<size_t>(planes.stride_v));
+        CHECK(kdc_decoder_read_planes(d, y.data(), y.size(), u.data(), u.size(), v.data(), v.size()) ==
+              KDC_INVALID_ARGUMENT);
+    }
+    // One byte short of rows · stride on V: refused (the V refuse pin —
+    // each plane's minimum is checked on its own).
+    {
+        std::vector<uint8_t> y(static_cast<size_t>(planes.stride_y) * 2);
+        std::vector<uint8_t> u(static_cast<size_t>(planes.stride_u));
+        std::vector<uint8_t> v(static_cast<size_t>(planes.stride_v) - 1);
+        CHECK(kdc_decoder_read_planes(d, y.data(), y.size(), u.data(), u.size(), v.data(), v.size()) ==
+              KDC_INVALID_ARGUMENT);
+    }
+    // rows · stride exactly: served, with NO write beyond it (the last
+    // row's block padding lives INSIDE the strides).
+    {
+        std::vector<uint8_t> y(static_cast<size_t>(planes.stride_y) * 2);
+        std::vector<uint8_t> u(static_cast<size_t>(planes.stride_u));
+        std::vector<uint8_t> v(static_cast<size_t>(planes.stride_v));
+        CHECK(kdc_decoder_read_planes(d, y.data(), y.size(), u.data(), u.size(), v.data(), v.size()) ==
+              KDC_FRAME_DONE);
+    }
+    kdc_decoder_free(d);
+}
+
+static void jpeg_planes_ignore_scale_and_region(const char* test_data) {
+    // The raw planes are FULL-FRAME by contract (kodec.h): the configured
+    // scale and region do NOT apply — the planes always cover the whole
+    // encoded image, and their geometry is the encoded size's rows · stride
+    // whatever the session's output options say. Pinned: a 1/2-scale + crop
+    // configure still serves the 6 × 2 plane layout.
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str());
+    const kdc_output scaled_and_cropped{0, 3, 1, 0, 1, 0, 2, 1};  // 1/2 scale, crop 2 × 1 at (1, 0)
+    CHECK(kdc_decoder_configure(d, &scaled_and_cropped) == KDC_INFO_READY);
+    kdc_planes planes{};
+    CHECK(kdc_decoder_planes(d, &planes) == KDC_INFO_READY);
+    CHECK(planes.chroma == KDC_CHROMA_420 && planes.chroma_width == 3 && planes.chroma_height == 1);
+    CHECK(planes.stride_y == 8 && planes.stride_u == 8 && planes.stride_v == 8);
+    std::vector<uint8_t> y(static_cast<size_t>(planes.stride_y) * 2);
+    std::vector<uint8_t> u(static_cast<size_t>(planes.stride_u));
+    std::vector<uint8_t> v(static_cast<size_t>(planes.stride_v));
+    CHECK(kdc_decoder_read_planes(d, y.data(), y.size(), u.data(), u.size(), v.data(), v.size()) == KDC_FRAME_DONE);
+    kdc_decoder_free(d);
+}
+
 static void sessions_are_independent(const char* test_data) {
     // interleaved: A = png.rgba.png, B = jpeg.rgb.jpeg; read B then A
     std::string root(test_data);
@@ -204,21 +286,637 @@ static void webp_error_keeps_padding(const char* test_data) {
     kdc_decoder_free(d);
 }
 
-/* Spec §6.5: CMYK is the canonical unmanaged feature —
- * KDC_UNSUPPORTED, and a refused request writes nothing: *rows = 0 and the
- * 48 pre-filled 0x5a bytes (6×2 RGBA) must stay intact. */
-static void cmyk_writes_nothing(const char* test_data) {
-    // <test-data>/images/jpeg.cmyk.jpeg: 6 × 2, CMYK/JFIF color space
-    kdc_decoder* d = open_image((std::string(test_data) + "/images/jpeg.cmyk.jpeg").c_str());
+/* ---- CMYK/YCCK (K1): four-component JPEG decodes to RGBA through the
+ * session, byte-parity with the original-oracle captures embedded below
+ * (the corpus replays the same captures through expected.json). ---- */
+
+/* The corpus row bytes of the 32x32 fixtures: 32*4 pixel bytes + the 3
+ * padding bytes every non-final row carries (0x5a, like the capture). */
+static constexpr size_t kCmykRowBytes = 32 * 4 + 3;
+static constexpr size_t kCmykBufferSize = kCmykRowBytes * 32;
+
+static std::vector<uint8_t> hex_golden(const char* hex, size_t full_size) {
+    const size_t hex_bytes = std::strlen(hex) / 2;
+    std::vector<uint8_t> out(full_size, 0x5a);
+    for (size_t i = 0; i < hex_bytes; ++i) {
+        const char pair[3] = {hex[2 * i], hex[2 * i + 1], 0};
+        out[i] = static_cast<uint8_t>(std::strtoul(pair, nullptr, 16));
+    }
+    return out;  // the stripped final-row padding stays at the capture's fill
+}
+
+/* The original-oracle capture of jpeg.cmyk.adobe0 (test-data/expected.json): 4189 bytes, Success — 32 rows x 131, the last row's 0x5a padding stripped by the corpus convention. */
+static const char kGoldenJpegCmykAdobe0[] =
+    "5d3027ff13090dff43252fff010001ff769b88ff210f03ff231e3effcfa18fff"
+    "163787ff065897ff14584fff4d0d1aff294a5eff0f3849ff4f3a8cff040302ff"
+    "ce1731ff069a05ff0e2e32ff050f27ff110321ffafa68aff15081dff14130aff"
+    "021516ff1c6c0fff75255cff24859eff796bb6ff200f16ffa82a41ff18180cff"
+    "5a5a5a113646ff114125ff2c5b32ff3a323cff400b3dff255571ff091d1fff17"
+    "0331ff00484fff29404aff757d24ffccebb4ff2d272fffbd68b8ff201b23ff2a"
+    "025eff2a02aeff140a12ff565527ff6d362bff0b0103ff222929ff0b0901ff0e"
+    "7f3fff000204ffc8a44bff0d632eff112524ff83a634ff614824ff717927ff06"
+    "1369ff5a5a5a362623ff101490ff144a21ff6e1f97ff221c3affa37260ff0000"
+    "00ff586b9bff6a7458ff7a6e06ff231e03ff1c1e1fff1c152dff2d122eff5d63"
+    "4bff3a315dff122b9fff1a7162ff1a2e1cff28160cff882811ff786e62ffd59f"
+    "63ff66b3b3ff502604ff030b0fff2d4c09ff216815ff5c8521ffda5173ff6516"
+    "14ff279742ff5a5a5a010d1aff0a0f27ff393914ff160104ff3f2e00ff1d2325"
+    "ff249ea9ff010103ff432320ff070107ff1e142bff884e30ff080806ff957f3a"
+    "ff1e0954ff170506ff4d5040ffa6aa8cff16040bff1b3352ff596a45ff667b3c"
+    "ffa184a5ff242e13ff70aeacff0a4b90ff212020ff103995ff07744bff1b3221"
+    "ff051045ff522b09ff5a5a5abba99cff404740ff121005ff061d57ff010734ff"
+    "2d8754ff271066ff4c6762ff19241dff233813ff1a0808ff120308ff7d587cff"
+    "3fcab7ff02050fff7d1b09ff2d4327ff311c10ff071001ff37000fff5a2601ff"
+    "373b23ff2e4406ff544702ffa5271fff041500ff030803ff082a15ff175320ff"
+    "525d13ff00261fff014710ff5a5a5a5406abff370ddfff040004ff6ab849ff0a"
+    "090bffc32013ff25702affcaad90ff010500ff6c3c36ffa9b6d5ff345946ff5b"
+    "b507ff540d3dff12150eff620a24ff4a0f3eff91034fffdc59caff0a0505ff6a"
+    "6814ff505447ff537f21ff026fe2ff2b6f7aff2e5a75ff9c75bfff2e7415ff30"
+    "192aff000201ff010205ff070e04ff5a5a5a422c45ff142001ff6110a2ff2f43"
+    "0effd65241ff4b1723ff6e4774ff1f101eff8605f2ff0a1f01ff4c1844ff222e"
+    "02ff7f3f01ff3a7c4fff88d795ff2f1821ff0d2d1cff000000ff331079ff2459"
+    "5fff48014aff030810ff030d28ff13235eff0a330cffbc7681ff565134ff0406"
+    "01ff0a0d09ff645434ff88010aff70434dff5a5a5a1d0343ff878794ff790646"
+    "ff067131ff464774ff4a0a3dff594035ff460976ff5c914eff091e4cff9ca581"
+    "ff342b27ff1b8e39ff010612ff34899fff915d93ff0b0a0cff18570aff164b1f"
+    "ff1e4a74ff0a2335ff64431fff1c5125ff0c952cff1b3a32ff192036ff0ea470"
+    "ff196529ff010101ff6cc22cff2b5876ffa2032aff5a5a5a3e0871ff080b06ff"
+    "7b41a2ff010001ff6f672eff1d0e20ff0c3606ff4d8f2bff8bab26ffb9059fff"
+    "8b5c08ff1c2c46ff02051aff455562ff69ab8eff030202ffd60985ff1e8954ff"
+    "6e8b74ff1c0814ff0f0a06ff828e3aff0f1a16ff130912ff1c191eff0b048cff"
+    "1e5a88ffbe31a2ff200ed7ff1c2015ff763d15ff242f33ff5a5a5a09114fff15"
+    "0438ff49564aff5b2000ff221c46ff431822ff040612ff472835ff2d4c48ff43"
+    "2d29ff24532fffb0136fff3c3a28ff22ba80ff2b6a69ff5f2728ff27a68dff1b"
+    "1f0fff566d23ff272f40ff090700ff1d1c2dff000c07ff1f4628ff040502ff73"
+    "719aff1f6016ff222110ffb41cbaff43465fff2e654aff016584ff5a5a5a2e3c"
+    "0cff828641ff0c1201ff525483ff574000ff122b42ff000000ff3d5152ff2c0e"
+    "18ff011a0eff382a31ff450c37ff0e0f0bff1a2401ff6b7349ffb92150ff3069"
+    "2fff120513ff1e083fff37d8a6ff79aa55ff240e2bffd57148ffbe0d1bff9180"
+    "35ff2f055cff381221ff6b5a15ff9d6d38ffdb8b78ff1a4765ff9906f2ff5a5a"
+    "5a0f071cff1e242fff0c2222ff151412ff294003ff070c39ffa82f51ff040a03"
+    "ff45271dff050203ff342830ff636e01ff090b05ff007214ff333d29ff080916"
+    "ff021f25ff632082ff092908ff3f0408ff80a318ff18224aff52a422ff2e1c08"
+    "ff590c73ff85330cff010317ff95d925ff76791aff130240ff0f3e11ff012e19"
+    "ff5a5a5a6fa532ff314e13ff1c041dff1c6046ff20021cff641f3eff18a085ff"
+    "114732ff141239ff485e17ff0b0f18ff150e0fffd3a6e5fff123ecff0e2e0eff"
+    "6a2e00ff15294dff24352cff060809ff34867eff8f182fff472607ff4f719dff"
+    "2c3436ff1b9744ff110914ff060906ff013918ff435830ff216511ff211b15ff"
+    "0d9b90ff5a5a5a9ed4bbffa87713ff030201ff1c0da0ff05100bffb7eb6dff32"
+    "388aff8519a0ff150716ffc2919bff20ade2ff3a7828ff6f0bc2ff093726ff13"
+    "0a1eff1ed88fff463d31ff5f1647ff8090bdff0b0306ff0f7d88ff7e0959ff01"
+    "8954ffa545b8ff326557ff6f5a1fffde2e97ff22216dff3a0910ff000103ff03"
+    "0708ff060707ff5a5a5a6ca8b5ff3c4a39ffdee652ff2d2c07ff37cfc5ff3819"
+    "14ff697d06ff2a2b0bff6e3866ff112905ff976dbfffc92138ff171349ffac07"
+    "79ff092995ff14371aff04062aff000000ffa083d1ff30383bff5a1c66ff070a"
+    "0aff26551cff1d581bff392c21ffaf9c4fff525173ff030201ff04150eff0544"
+    "33ffa708b9ff6c032bff5a5a5a550f51ff1919b0ff152a6bff406472ff559b79"
+    "ff7f0681ff163211ff1d667eff2ca747ff258e0bff78538cff210319ff2c182a"
+    "ff0e060cff8d472eff89253aff02020aff324702ff741911ff818e94ff2f2423"
+    "ff31082cff040144ff7a8e0aff21261fff2b250cff3f034eff401c61ff010200"
+    "ffaaa78cff9591a8ff501354ff5a5a5a01303dff110a14ff305d69ff000000ff"
+    "4a7392ff14041bff193b0eff8f0fb3ff2f787bff6a22adff780f5eff3d7a6bff"
+    "092248ff760e08ff428e8bff040002ff3f8fd4ffaa6aa7ff2e4a20ff042801ff"
+    "1c1f11ff2132b8ff241f10ff030d00ff1d2100ff897e6fff264626ff6f17a0ff"
+    "7b8115ff1d1315ff057793ff2f1123ff5a5a5a412857ff1a2f4bff0a4964ff03"
+    "5d26ff696947ff122549ff0e0907ff1d2c3bff0e6343ff023606ff496737ff75"
+    "7533ff484721ff765a47ff6c441cff115456ffc61f6eff07120cff1c111aff84"
+    "0e56ff040509ff082e02ff090b0dff165611ff040100ff729ad6ff2f2704ff20"
+    "2726ff133f72ff155e1bff59776cff12260bff5a5a5a0f392eff371e01ff353a"
+    "47ff61696aff4d1744ff357b22ff000000ff918c05ff012d52ff901212ff400d"
+    "0cff20134eff1a3623ff1c040dff132e4dffb20e47ff716069ff71094dff2e3b"
+    "11ff677c4fff74918eff220e82ff7f002cff6ac062ff800d66ff3b2a49ff154a"
+    "3aff587319ff293e4eff840b6cff441b49ff6a7cabff5a5a5a101201ff060204"
+    "ff050b2dff0c1f1eff2a1c06ff371d13ffbe67e1ff030404ff3e3519ff070709"
+    "ff341b33ff7e0e90ff0c0c03ff5a8187ff382e53ff1d1002ff11490fff72656c"
+    "ff241904ff1b1414ff0d65b7ff666e6aff248f6fff21293aff223f3dff366e3f"
+    "ff01250eff57d69aff5b6a73ff1f1f1fff303c21ff26382aff5a5a5a9e43c7ff"
+    "464572ff1f1c12ff510238ff0f0e02ff712525ff6a2f9bff046103ff2c0518ff"
+    "264a1bff0b090cff120315ffbcda55ff6a9f2dff072b0cff244884ff044d07ff"
+    "150604ff0d0010ff4a3d3fff89425eff344435ff2a6a82ff0c7b69ff377069ff"
+    "0d090fff01050aff3f1618ff104d3dffa29011ff071809ff83355cff5a5a5a5e"
+    "73d1ff7ec538ff010301ff8c1217ff17080cffc961cbff8f7f4fff85c0afff01"
+    "0b15ff5a6f41ff0119efff37450bffac15b0ff131811ff1e060fff21cf09ff18"
+    "4d23ff861e38ff1ec1acff010b08ff3a3766ff573169ff4d6d8bffb3a98bff55"
+    "6b2eff061341ffad5862ff85001cff07343eff030301ff03040aff10020bff5a"
+    "5a5a1e1866ff3c1d1fff5ad008ff410a44ff499e50ff5d5a04ff200d16ff1403"
+    "25ff3287dbff1a1c06ff364d5bffbf5374ff368e8fff8b6b9eff83a696ff400d"
+    "19ff29290dff000000ffb42a54ff570111ff17571bff020703ff22130dff155e"
+    "3cff243238ffa43f2bff28b6b2ff060101ff011a13ff3c4531ffd04d84ff5a3a"
+    "05ff5a5a5a128160ff0b5219ff7e488fff61330affd2687fff008707ff05094e"
+    "ff028389ff810141ff1f1a56ff6f619aff2c2a09ff63141cff0e0b06ffc6369c"
+    "ff379e81ff0c0307ff353062ff468d08ff46a3afff324014ff2d1937ff463e10"
+    "ff5035a4ff09190cff14081dff93632cff14622eff030002ff37b324ff7f3411"
+    "ff023082ff5a5a5a572408ff12090dff017438ff010100ff60033bff1d1016ff"
+    "033115ffde154dffb25e19ffb698b6ff610b1aff3b5c94ff723104ff005223ff"
+    "85a188ff000302ff68b637ffa83b34ff6b0261ff2d0f21ff221c1bff0b6264ff"
+    "29180aff020508ff130808ff38024eff7e7951ff1a38a5ff31c835ff190d14ff"
+    "9f2c67ff0e2c13ff5a5a5a26185fff03525fff7d3779ff5c254cff265a4eff54"
+    "0c78ff08011aff380c41ff84873fff2e142eff664141ff3431f1ff244117ffa8"
+    "260aff4a426bff1b1e1cffba2048ff11020aff172511ff7b5d6bff000706ff05"
+    "0208ff010503ff11287cff040606ff6c412aff3f1b59ff151012ff66552bff39"
+    "0160ff6d2107ff568427ff5a5a5a2e1e16ff946e8bff196428ff045456ff3918"
+    "06ffba7ee4ff000000ff1b7f6aff215b11ffa1501aff33143cff153410ff241f"
+    "00ff1e281cff37034aff48113dff7610a6ff050a83ff441436ffe4e3e4ffcece"
+    "d9ff556946ffaf4207ff722fadff7f9394ff041937ff0a1001ff0d2e20ff9291"
+    "66ff619265ff0e102dffa00660ff5a5a5a121304ff1d110cff223739ff04230a"
+    "ff101508ff2b1e2aff4d5f83ff090405ff4f4b17ff010604ff1d2d37ff489f60"
+    "ff090b02ff42165aff2e3027ff141813ff293a88ff879e5aff300700ff121420"
+    "ff377486ffed6f84ff0435beff071e2fff1b8b05ff70357cff1f0607ff583221"
+    "ff7a4b49ff27093dff1f0134ff30423bff5a5a5ab1755aff543745ff110f07ff"
+    "480e25ff162f20ff0c8c0bff5657b4ff404b46ff080034ff696021ff180f1bff"
+    "090303ffbbe4b4ff614d67ff19380eff4e6677ff284a2bff331322ff070a06ff"
+    "a779aeff8ba08dff324a14ff6b3473ff0b789dffa55d8bff08140aff060602ff"
+    "380819ff0c384cff442410ff021f28ff199923ff5a5a5ad6960bff6a0c63ff02"
+    "0102ff14c76fff19090cffbc8928ff919814ff203cb7ff121214ff98a5acff44"
+    "05fdff3f3267ff960099ff55074dff12091eff8fcf76ff343d18ff351b24ff9d"
+    "e5a0ff0a050aff052945ff4a2081ff132c32ff5b985cff457c0bff417665ffdb"
+    "0637ff241273ff3b1224ff000303ff000402ff090c0eff5a5a5a61bb18ff433c"
+    "01ffa0b5aaff321e3dff74cfceff431c58ff0c7827ff112312ff57f458ff101f"
+    "08ff0b9edbff2fbfa8ff77382aff553712ff176e93ff293415ff000b1bff0000"
+    "00ff6ba0b3ff372557ff194e3aff000f0dff58246aff0f375cff644250ff4f45"
+    "d6ffa8b124ff060201ff111818ff145b2dff1abd43ff510457ff5a5a5a481370"
+    "ff1c7838ff2361b4ff918a48ff62818bff13c146ff1d2d2aff186007ff014638"
+    "ff597417ff7e0ba1ff202738ff75030fff111316ffc05e2dff697329ff050d05"
+    "ff5c1056ff3552acff6a92cdff312c03ff360744ff3b112fff6e4283ff36133c"
+    "ff38042eff556a0cff135663ff000101ff761484ff930846ffbc56aaff";
+
+/* The original-oracle capture of jpeg.cmyk.ycck (test-data/expected.json): 4189 bytes, Success — 32 rows x 131, the last row's 0x5a padding stripped by the corpus convention. */
+static const char kGoldenJpegCmykYcck[] =
+    "254f5aff0f8153ff374942ff3bf452ff190d11ff027cc8ff5a6208ff020607ff"
+    "413412ff140d07ff542933ff315d52ff5d3018ff754a38ff283212ff1b3464ff"
+    "020f0dff390e3cff5f4643ffb6922eff77c81aff07090fff76ac4fff3b4597ff"
+    "d1645eff501c57ff125827ff2e120aff0c0d06ff0e744aff024136ff6b6b97ff"
+    "5a5a5a834a30ff783c5cff50284cff384d39ff3a5a3dff5e280bffa11809ff7e"
+    "af35ff663435ff511904ff0f0957ff010002ff506146ff041304ff575756ff57"
+    "970aff252d06ff5c9d69ff22215cff1a474eff06d9b0ff3f2626ff4c69ddff6f"
+    "0341fff1a668ff010306ff82035aff7c0d17ff140d2cff243458ff150d59ff66"
+    "5e20ff5a5a5a114851ff2c2a0dff81246eff1c370dff616843ff070b0eff2063"
+    "1cff2a1c0cff140b20ff141b53ff6769a7ff757063ff617729ff2c8331ff1d1b"
+    "2eff25291dff4a3f0bff60111aff6f5277ff0d0d0eff091315ff121722ff0205"
+    "09ff140807ff11171aff998b83ff490898ff5d1b65ff240d46ff01110dff0d77"
+    "78ff090408ff5a5a5ad97a1cffa29639ff1d217fff52cdcaff3557a5ff624d45"
+    "ff180807ffdfe8b2ff21626eff48e136ff688843ff102a36ff645e82ff02143b"
+    "ff6f9803ff55b7b7ff36303fff09070bff7cbd9cff7a4709ff1d1921ff070609"
+    "ff0b110aff4a2c87ff190507ff3f2512ff2f3932ff171309ff73163cff6f3168"
+    "ffab8b00ff01579dff5a5a5a000000ff403840ff6f7fc0ff735f29ffc4ad05ff"
+    "440e2fff30351cff2c070eff6b4863ff6c4c7fff049c94ff54c29aff050706ff"
+    "060102ffbdad9aff026870ff533559ff337b97ff951fdbff374e4bff2a4458ff"
+    "2f2859ff392f4fff30375fff024145ffbd32dbffb23fb1ffa44c7aff730f61ff"
+    "2d2548ffd11b32ff482a44ff5a5a5a152109ff060701ff0af50cff120615ff88"
+    "9482ff000000ff472048ff020710ffd9b7e9ff19272aff010100ff4b263bff1d"
+    "062eff069231ff544e6cff141d1bff089029ff105a2fff010401ff3da19cff1c"
+    "2260ff2d2532ff341054ff040200ff541506ff511f0bff060904ff3a1b48ff3b"
+    "7755ffec598bffccce86ff8518a6ff5a5a5a2b332bff826ea4ff101809ff3203"
+    "96ff010405ff207f67ff133508ff458a42ff050b00ffaf37c7ff131c17ff2120"
+    "28ff17314bff2e1527ff070106ff397d65ff9d0358ff86e786ff1d2512ff5e22"
+    "12ff2d942affc37f00ff888059ff846909ff7f4a82ff05100eff202025ff7c2f"
+    "d3ff9b869bff041c4cff081211ff073932ff5a5a5a4f6037ff13110fff163b28"
+    "ff5b1d3dff191912ff273b2cff113a44ff386d15ff180c1bff655a32ff0b0715"
+    "ff24364aff590341ffe8aa3aff1b0e09ff0d2709ff314c1bff791b8cff472c44"
+    "ff231b12ff9b5f34ff0e3b66ff770061ff3d0d33ff761e34ff705d11ff49031c"
+    "ff73085bffbcc09dff18012aff322318ff09271fff5a5a5a43780eff886f9eff"
+    "173901ff27e26bff1e2035ff188306ff9d1ab1ff0c070fff10053aff051306ff"
+    "0d2863ff544837ff8a876cff362615ff1e0611ff1f9776ff021008ff331122ff"
+    "1d0c18ff59a77cff7e9eaeff110f22ff945e68ff409a4bff33482eff5d5f0bff"
+    "562902ff032a0bff161701ff2b0d55ff1a374bff411a08ff5a5a5a8b8519ff76"
+    "894dff332d39ff08679bff4f4c37ff3d6961ffc9b65fff04552dff4a3536ff0c"
+    "4955ff5e314cff020704ff32325dff210510ff4d1e1dff085f5cff260a0dff2b"
+    "0a83ff220363ff4f4d3dff2a5ff0ff4f5507ffe64684ff653b57ff754db4ff04"
+    "0403ff700f77ff2c3181ff023005ff3c391fff511c34ff6a240eff5a5a5a3104"
+    "a5ff12101eff8f7e93ff262515ff224285ff151311ffef4effff362b2dff5c78"
+    "72ff554750ff3d5448ff1d8e37ff96969cff704cc5ff090035ff042d1eff3c22"
+    "3eff6d7b63ff67942bff0c0104ff0a0710ff566653ff02080bff052221ff0a0c"
+    "13ff509711ff2b845fff1a2760ff042242ff000a0dff713309ff040b00ff5a5a"
+    "5a70b111ff4f3602ff9c646bff51616dff5b289affae9b02ff081712ff8e0899"
+    "ff145d69ff84cda7ff2a4a3dff221c43ff412798ff661a59ff473456ffa9a556"
+    "ff6c5653ff121a0fffa932a8ff2fa89eff14092bff0b0a08ff1b0928ff2c66a1"
+    "ff21371aff15313bffd2c963ff080115ff110e5eff8bb807ff951390ffa84c76"
+    "ff5a5a5a000000ff513663ff25c12aff65263cff55c368ff1d4e38ff350a14ff"
+    "7d3353ff918711ff270d73ff856723ff26725fff020301ff000600ff902090ff"
+    "1a5179ff776029ff5a303eff97837eff391216ff0e4d40ff005ba2ff2c200aff"
+    "454141ff4a0934ff4b8b2fff5b1852ffb22f7eff2b034bff41214cff2f4b6aff"
+    "430c10ff5a5a5a0a0105ff020407ff4386d6ff1c1e09ffb34e7cff000000ff3f"
+    "3f0aff132c0cff02a400ff04110eff020100ff47045aff152c01ff9a3b63ff5c"
+    "a400ff1c000dff11264aff275132ff030302ff33b675ff65120aff174829ff72"
+    "0029ff010301ff4a1f2bff0f2468ff010e06ff464421ff15a18bffe0c40affb1"
+    "5a48ff9f7f7eff5a5a5a1d0803ff291142ff020010ff3a40a2ff050102ff447a"
+    "74ff15027aff0d099dff060806ff7c00b5ff0a1104ff00231eff45422fff0243"
+    "17ff0e0c05ff83306fffc0b80affca5426ff090d01ff4f4c45ff0d7100ff885b"
+    "68ff612470ff6c116dff435068ff070b14ff1e1f16ff8da9caffce497aff9135"
+    "56ff051103ff0b895bff5a5a5a2d582eff413f00ff36311eff38241eff160b0f"
+    "ff173d17ff754f7dff60200eff20091bff530169ff1a2510ff5abd7bff4e5f4c"
+    "ff55a673ff0d181dff0f473bffcdcb4cff4b2a95ff1b4947ff110e0eff425b5f"
+    "ff518452ffa1ad20ff190f41ff615764ff3948a2ff35532fff38690eff8144ed"
+    "ff080912ff100f09ff182317ff5a5a5a7e5040ff2f6f0aff3f2820ffe2fd8aff"
+    "2a1a10ff5ac431ff780b94ff071105ff3a1617ff0b1206ff175b27ff3c141cff"
+    "856136ff007b82ff2e1010ff1ae982ff0d0702ff061b09ff483650ffbe23c6ff"
+    "322782ff272205ff2f4587ffd275e3ff3115d3ff0b1620ff573554ff19310aff"
+    "0b0b17ff225f5bff531a0dff1b8843ff5a5a5a335e13ff65532eff6d3919ffa0"
+    "035dff201f36ff725a2dff7fa3bdff6f4b1dff56263cffb431a7ff331549ff04"
+    "0406ff141b6aff11161aff1a3959ff821d18ff022616ffac658aff6b7870ff06"
+    "622affa38628ffab02c3ff735933ff682b71ff76d1f7ff040201ff4b6483ff33"
+    "1218ff352619ff632560ff260f12ff5a4e66ff5a5a5a990c2bff23292eff5042"
+    "38ff1f1b1dff326f3dff110a13ff4695e4ff0b0d4cff87522cff0b4f48ff2d97"
+    "96ff658017ff69064dff6db391ff725232ff063124ff1b2423ff187335ff4a38"
+    "83ff09070aff0c0909ff54680dff07100dff140514ff0b190eff3b5a24ff8708"
+    "37ff25125fff463b30ff0c190dff326c32ff070603ff5a5a5a5552daffb7c1bc"
+    "ffa8a13dff881d15ff567397ff105d87ff041000ffbe9a95ff2b407eff405327"
+    "ff266b21ff18410dff0a18b8ff2e120eff385206ff2b76c6ff603760ff0e1111"
+    "ff456dc4ff778281ff301906ff070607ff250f15ff583a0aff33282bff2e1d2c"
+    "ffd21886ff100109ff291c11ff646061ff3a1c66ff583854ff5a5a5a000000ff"
+    "3d3818ff29306cff2c774cff9d96c0ff1f494cff192a0dff870e89ff35ad6fff"
+    "5b2c6cff90a68dff4dc12fff020108ff040306ffb42c92ff573604ff92278fff"
+    "8aacaeff38ed04ff303838ff0f3625ff340f34ff412113ff581721ff3b1d21ff"
+    "73945dffda7f06ff1d8480ff83133bff02114bffb259a7ff163124ff5a5a5a14"
+    "1102ff030106ffb529adff0e1d1dff089e7cff000000ff0b1335ff130408ffde"
+    "7d0eff1c1623ff020200ff473c75ff082b07ff8e7b8dff05b870ff1c031fff75"
+    "0c5cff104b42ff050102ffe21b4fff414324ff2a3921ff2e1900ff010102ff25"
+    "184eff816d3aff060b0bff12564affab290aff230693ffb59a0eff00e04dff5a"
+    "5a5a393b1eff357771ff100218ff01a105ff040204ff100496ff5d746bff74c2"
+    "2aff080501ff5d50b5ff161413ff041b12ff370f0dff0d1b09ff060506ff1690"
+    "75ff1f1598ffded0adff062018ff218b7dff751b6bffc97fbbff677886ff7a05"
+    "3bff644d43ff09191cff250605ff33c9c5ffdb335fff392b53ff020c08ff1d45"
+    "85ff5a5a5a541326ff482741ff152810ff253e54ff021310ff3e153fff918b1c"
+    "ff720804ff10291cff575a2cff1e220cff353fa3ff1f5d5aff5f7eb1ff031b09"
+    "ff3d0514ff1eb770ff4f4e0bff30104dff1b0a07ff3e128cff537247ff1a298c"
+    "ff263009ff9e769bff88ab68ff0f243eff720c56ff15ee50ff27062dff152e37"
+    "ff271e10ff5a5a5a285d79ff1c8355ff581a3cff444aa7ff21412eff217650ff"
+    "b22f78ff02100dff012241ff050804ff245c55ff402905ff015084ff862962ff"
+    "150813ffdd3789ff0a040eff052a2cff226424ff199248ff10373bff2b1717ff"
+    "1f6aa3ffcdb998ff6aadadff3d6232ff0d0e2fff30290bff140213ff3a8753ff"
+    "074123ff942385ff5a5a5a617400ff89281bff10460eff01641cff4b2f39ff26"
+    "7200ffabd82aff2f9614ff0b0a3dff4b7f4aff19413eff060600ff641c7cff09"
+    "2025ff363d19ff726d72ff03271bff79d7aaff6e5a7cff0f261cffe9535cffbb"
+    "c5adffdba2caff705807ff91373fff050607ff3e6c14ff6e8479ff1c2330ff48"
+    "7526ff165b71ff2c0d4dff5a5a5a2d6886ff0f160dff70045eff402425ff466a"
+    "78ff040a00ff2910ccff3f161dff632174ff012e4aff477e33ff814896ff4259"
+    "bdff5b3c6cff4e8133ff213125ff1b4b06ff747200ff258538ff010101ff0203"
+    "03ff331d37ff040c0fff121c08ff0b0909ff977a40ff998eb0ff6c5057ff0707"
+    "1fff0f090fff807d52ff040b07ff5a5a5a5b49bbff5b8ba6ff5f2520ffca00a7"
+    "ff887e95ff2d6637ff13100bff289980ff05107effeb679fff683616ff2b071b"
+    "ff5625d7ff395c26ff514859ff624771ff524307ff0b0913ff11aacaff868170"
+    "ff26160fff000705ff2d2206ffab6428ff35123cff1c2e18ff43b1a8ff0f1315"
+    "ff0d383cff4aa70dff70ba2fff462038ff5a5a5a000000ff2e463eff7181b2ff"
+    "396f54ff741a58ff570959ff212104ff392e34ffa9c017ff000a65ff167007ff"
+    "94cecdff020003ff040504ff650196ff361b09ff583058ff348560ff906994ff"
+    "051a00ff0c0210ff40017dff20381aff591702ff042710ff943f8dff5f5dbcff"
+    "33a47fff8f3d18ff30434bffc42d06ff3e0c3cff5a5a5a010b21ff050704ff5f"
+    "c27bff1e0311ff0f946cff000000ff050359ff2a2306ff2b3011ff0f0908ff02"
+    "0200ff425019ff0b300cff079c10ff63a20eff0b020fff3d2a7eff425049ff02"
+    "0002ff51a144ff655035ff2b4018ff624a4bff030203ff36056fff3f0012ff02"
+    "120eff414e1cff178e59fffd2216ffe99eccff69451eff5a5a5a1f003aff2338"
+    "adff080506ff296618ff030101ff336b0bff75035dff81307aff070007ff833d"
+    "a1ff1c0902ff200407ff1d343bff222f3fff0c0805ff523984ffcea151ff3a4f"
+    "3eff130b07ff3e601cff7a2446ffee0f2fff1f6903ff824104ff083227ff1619"
+    "02ff080829ff2aabbcff6c343bff6f0f53ff11030cff2a8426ff5a5a5a38561f"
+    "ff3b1530ff322007ff0d0e2eff140f0eff38012aff6f5657ff60256fff291b1e"
+    "ff2b1363ff174507ff5b4c12ff126d63ff442b07ff05151dff1f1a44ff9d0c9a"
+    "ff118015ff392c03ff150d03ff3c48acff488739ff2d8449ff1d2b16ff268815"
+    "ff0fb227ff2a224fff7a190efff2b8a6ff193212ff0e3d2bff051707ff";
+
+/* The original-oracle capture of jpeg.cmyk.raw (test-data/expected.json): 4189 bytes, Success — 32 rows x 131, the last row's 0x5a padding stripped by the corpus convention. */
+static const char kGoldenJpegCmykRaw[] =
+    "5d3027ff13090dff43252fff010001ff769b88ff210f03ff231e3effcfa18fff"
+    "163787ff065897ff14584fff4d0d1aff294a5eff0f3849ff4f3a8cff040302ff"
+    "ce1731ff069a05ff0e2e32ff050f27ff110321ffafa68aff15081dff14130aff"
+    "021516ff1c6c0fff75255cff24859eff796bb6ff200f16ffa82a41ff18180cff"
+    "5a5a5a113646ff114125ff2c5b32ff3a323cff400b3dff255571ff091d1fff17"
+    "0331ff00484fff29404aff757d24ffccebb4ff2d272fffbd68b8ff201b23ff2a"
+    "025eff2a02aeff140a12ff565527ff6d362bff0b0103ff222929ff0b0901ff0e"
+    "7f3fff000204ffc8a44bff0d632eff112524ff83a634ff614824ff717927ff06"
+    "1369ff5a5a5a362623ff101490ff144a21ff6e1f97ff221c3affa37260ff0000"
+    "00ff586b9bff6a7458ff7a6e06ff231e03ff1c1e1fff1c152dff2d122eff5d63"
+    "4bff3a315dff122b9fff1a7162ff1a2e1cff28160cff882811ff786e62ffd59f"
+    "63ff66b3b3ff502604ff030b0fff2d4c09ff216815ff5c8521ffda5173ff6516"
+    "14ff279742ff5a5a5a010d1aff0a0f27ff393914ff160104ff3f2e00ff1d2325"
+    "ff249ea9ff010103ff432320ff070107ff1e142bff884e30ff080806ff957f3a"
+    "ff1e0954ff170506ff4d5040ffa6aa8cff16040bff1b3352ff596a45ff667b3c"
+    "ffa184a5ff242e13ff70aeacff0a4b90ff212020ff103995ff07744bff1b3221"
+    "ff051045ff522b09ff5a5a5abba99cff404740ff121005ff061d57ff010734ff"
+    "2d8754ff271066ff4c6762ff19241dff233813ff1a0808ff120308ff7d587cff"
+    "3fcab7ff02050fff7d1b09ff2d4327ff311c10ff071001ff37000fff5a2601ff"
+    "373b23ff2e4406ff544702ffa5271fff041500ff030803ff082a15ff175320ff"
+    "525d13ff00261fff014710ff5a5a5a5406abff370ddfff040004ff6ab849ff0a"
+    "090bffc32013ff25702affcaad90ff010500ff6c3c36ffa9b6d5ff345946ff5b"
+    "b507ff540d3dff12150eff620a24ff4a0f3eff91034fffdc59caff0a0505ff6a"
+    "6814ff505447ff537f21ff026fe2ff2b6f7aff2e5a75ff9c75bfff2e7415ff30"
+    "192aff000201ff010205ff070e04ff5a5a5a422c45ff142001ff6110a2ff2f43"
+    "0effd65241ff4b1723ff6e4774ff1f101eff8605f2ff0a1f01ff4c1844ff222e"
+    "02ff7f3f01ff3a7c4fff88d795ff2f1821ff0d2d1cff000000ff331079ff2459"
+    "5fff48014aff030810ff030d28ff13235eff0a330cffbc7681ff565134ff0406"
+    "01ff0a0d09ff645434ff88010aff70434dff5a5a5a1d0343ff878794ff790646"
+    "ff067131ff464774ff4a0a3dff594035ff460976ff5c914eff091e4cff9ca581"
+    "ff342b27ff1b8e39ff010612ff34899fff915d93ff0b0a0cff18570aff164b1f"
+    "ff1e4a74ff0a2335ff64431fff1c5125ff0c952cff1b3a32ff192036ff0ea470"
+    "ff196529ff010101ff6cc22cff2b5876ffa2032aff5a5a5a3e0871ff080b06ff"
+    "7b41a2ff010001ff6f672eff1d0e20ff0c3606ff4d8f2bff8bab26ffb9059fff"
+    "8b5c08ff1c2c46ff02051aff455562ff69ab8eff030202ffd60985ff1e8954ff"
+    "6e8b74ff1c0814ff0f0a06ff828e3aff0f1a16ff130912ff1c191eff0b048cff"
+    "1e5a88ffbe31a2ff200ed7ff1c2015ff763d15ff242f33ff5a5a5a09114fff15"
+    "0438ff49564aff5b2000ff221c46ff431822ff040612ff472835ff2d4c48ff43"
+    "2d29ff24532fffb0136fff3c3a28ff22ba80ff2b6a69ff5f2728ff27a68dff1b"
+    "1f0fff566d23ff272f40ff090700ff1d1c2dff000c07ff1f4628ff040502ff73"
+    "719aff1f6016ff222110ffb41cbaff43465fff2e654aff016584ff5a5a5a2e3c"
+    "0cff828641ff0c1201ff525483ff574000ff122b42ff000000ff3d5152ff2c0e"
+    "18ff011a0eff382a31ff450c37ff0e0f0bff1a2401ff6b7349ffb92150ff3069"
+    "2fff120513ff1e083fff37d8a6ff79aa55ff240e2bffd57148ffbe0d1bff9180"
+    "35ff2f055cff381221ff6b5a15ff9d6d38ffdb8b78ff1a4765ff9906f2ff5a5a"
+    "5a0f071cff1e242fff0c2222ff151412ff294003ff070c39ffa82f51ff040a03"
+    "ff45271dff050203ff342830ff636e01ff090b05ff007214ff333d29ff080916"
+    "ff021f25ff632082ff092908ff3f0408ff80a318ff18224aff52a422ff2e1c08"
+    "ff590c73ff85330cff010317ff95d925ff76791aff130240ff0f3e11ff012e19"
+    "ff5a5a5a6fa532ff314e13ff1c041dff1c6046ff20021cff641f3eff18a085ff"
+    "114732ff141239ff485e17ff0b0f18ff150e0fffd3a6e5fff123ecff0e2e0eff"
+    "6a2e00ff15294dff24352cff060809ff34867eff8f182fff472607ff4f719dff"
+    "2c3436ff1b9744ff110914ff060906ff013918ff435830ff216511ff211b15ff"
+    "0d9b90ff5a5a5a9ed4bbffa87713ff030201ff1c0da0ff05100bffb7eb6dff32"
+    "388aff8519a0ff150716ffc2919bff20ade2ff3a7828ff6f0bc2ff093726ff13"
+    "0a1eff1ed88fff463d31ff5f1647ff8090bdff0b0306ff0f7d88ff7e0959ff01"
+    "8954ffa545b8ff326557ff6f5a1fffde2e97ff22216dff3a0910ff000103ff03"
+    "0708ff060707ff5a5a5a6ca8b5ff3c4a39ffdee652ff2d2c07ff37cfc5ff3819"
+    "14ff697d06ff2a2b0bff6e3866ff112905ff976dbfffc92138ff171349ffac07"
+    "79ff092995ff14371aff04062aff000000ffa083d1ff30383bff5a1c66ff070a"
+    "0aff26551cff1d581bff392c21ffaf9c4fff525173ff030201ff04150eff0544"
+    "33ffa708b9ff6c032bff5a5a5a550f51ff1919b0ff152a6bff406472ff559b79"
+    "ff7f0681ff163211ff1d667eff2ca747ff258e0bff78538cff210319ff2c182a"
+    "ff0e060cff8d472eff89253aff02020aff324702ff741911ff818e94ff2f2423"
+    "ff31082cff040144ff7a8e0aff21261fff2b250cff3f034eff401c61ff010200"
+    "ffaaa78cff9591a8ff501354ff5a5a5a01303dff110a14ff305d69ff000000ff"
+    "4a7392ff14041bff193b0eff8f0fb3ff2f787bff6a22adff780f5eff3d7a6bff"
+    "092248ff760e08ff428e8bff040002ff3f8fd4ffaa6aa7ff2e4a20ff042801ff"
+    "1c1f11ff2132b8ff241f10ff030d00ff1d2100ff897e6fff264626ff6f17a0ff"
+    "7b8115ff1d1315ff057793ff2f1123ff5a5a5a412857ff1a2f4bff0a4964ff03"
+    "5d26ff696947ff122549ff0e0907ff1d2c3bff0e6343ff023606ff496737ff75"
+    "7533ff484721ff765a47ff6c441cff115456ffc61f6eff07120cff1c111aff84"
+    "0e56ff040509ff082e02ff090b0dff165611ff040100ff729ad6ff2f2704ff20"
+    "2726ff133f72ff155e1bff59776cff12260bff5a5a5a0f392eff371e01ff353a"
+    "47ff61696aff4d1744ff357b22ff000000ff918c05ff012d52ff901212ff400d"
+    "0cff20134eff1a3623ff1c040dff132e4dffb20e47ff716069ff71094dff2e3b"
+    "11ff677c4fff74918eff220e82ff7f002cff6ac062ff800d66ff3b2a49ff154a"
+    "3aff587319ff293e4eff840b6cff441b49ff6a7cabff5a5a5a101201ff060204"
+    "ff050b2dff0c1f1eff2a1c06ff371d13ffbe67e1ff030404ff3e3519ff070709"
+    "ff341b33ff7e0e90ff0c0c03ff5a8187ff382e53ff1d1002ff11490fff72656c"
+    "ff241904ff1b1414ff0d65b7ff666e6aff248f6fff21293aff223f3dff366e3f"
+    "ff01250eff57d69aff5b6a73ff1f1f1fff303c21ff26382aff5a5a5a9e43c7ff"
+    "464572ff1f1c12ff510238ff0f0e02ff712525ff6a2f9bff046103ff2c0518ff"
+    "264a1bff0b090cff120315ffbcda55ff6a9f2dff072b0cff244884ff044d07ff"
+    "150604ff0d0010ff4a3d3fff89425eff344435ff2a6a82ff0c7b69ff377069ff"
+    "0d090fff01050aff3f1618ff104d3dffa29011ff071809ff83355cff5a5a5a5e"
+    "73d1ff7ec538ff010301ff8c1217ff17080cffc961cbff8f7f4fff85c0afff01"
+    "0b15ff5a6f41ff0119efff37450bffac15b0ff131811ff1e060fff21cf09ff18"
+    "4d23ff861e38ff1ec1acff010b08ff3a3766ff573169ff4d6d8bffb3a98bff55"
+    "6b2eff061341ffad5862ff85001cff07343eff030301ff03040aff10020bff5a"
+    "5a5a1e1866ff3c1d1fff5ad008ff410a44ff499e50ff5d5a04ff200d16ff1403"
+    "25ff3287dbff1a1c06ff364d5bffbf5374ff368e8fff8b6b9eff83a696ff400d"
+    "19ff29290dff000000ffb42a54ff570111ff17571bff020703ff22130dff155e"
+    "3cff243238ffa43f2bff28b6b2ff060101ff011a13ff3c4531ffd04d84ff5a3a"
+    "05ff5a5a5a128160ff0b5219ff7e488fff61330affd2687fff008707ff05094e"
+    "ff028389ff810141ff1f1a56ff6f619aff2c2a09ff63141cff0e0b06ffc6369c"
+    "ff379e81ff0c0307ff353062ff468d08ff46a3afff324014ff2d1937ff463e10"
+    "ff5035a4ff09190cff14081dff93632cff14622eff030002ff37b324ff7f3411"
+    "ff023082ff5a5a5a572408ff12090dff017438ff010100ff60033bff1d1016ff"
+    "033115ffde154dffb25e19ffb698b6ff610b1aff3b5c94ff723104ff005223ff"
+    "85a188ff000302ff68b637ffa83b34ff6b0261ff2d0f21ff221c1bff0b6264ff"
+    "29180aff020508ff130808ff38024eff7e7951ff1a38a5ff31c835ff190d14ff"
+    "9f2c67ff0e2c13ff5a5a5a26185fff03525fff7d3779ff5c254cff265a4eff54"
+    "0c78ff08011aff380c41ff84873fff2e142eff664141ff3431f1ff244117ffa8"
+    "260aff4a426bff1b1e1cffba2048ff11020aff172511ff7b5d6bff000706ff05"
+    "0208ff010503ff11287cff040606ff6c412aff3f1b59ff151012ff66552bff39"
+    "0160ff6d2107ff568427ff5a5a5a2e1e16ff946e8bff196428ff045456ff3918"
+    "06ffba7ee4ff000000ff1b7f6aff215b11ffa1501aff33143cff153410ff241f"
+    "00ff1e281cff37034aff48113dff7610a6ff050a83ff441436ffe4e3e4ffcece"
+    "d9ff556946ffaf4207ff722fadff7f9394ff041937ff0a1001ff0d2e20ff9291"
+    "66ff619265ff0e102dffa00660ff5a5a5a121304ff1d110cff223739ff04230a"
+    "ff101508ff2b1e2aff4d5f83ff090405ff4f4b17ff010604ff1d2d37ff489f60"
+    "ff090b02ff42165aff2e3027ff141813ff293a88ff879e5aff300700ff121420"
+    "ff377486ffed6f84ff0435beff071e2fff1b8b05ff70357cff1f0607ff583221"
+    "ff7a4b49ff27093dff1f0134ff30423bff5a5a5ab1755aff543745ff110f07ff"
+    "480e25ff162f20ff0c8c0bff5657b4ff404b46ff080034ff696021ff180f1bff"
+    "090303ffbbe4b4ff614d67ff19380eff4e6677ff284a2bff331322ff070a06ff"
+    "a779aeff8ba08dff324a14ff6b3473ff0b789dffa55d8bff08140aff060602ff"
+    "380819ff0c384cff442410ff021f28ff199923ff5a5a5ad6960bff6a0c63ff02"
+    "0102ff14c76fff19090cffbc8928ff919814ff203cb7ff121214ff98a5acff44"
+    "05fdff3f3267ff960099ff55074dff12091eff8fcf76ff343d18ff351b24ff9d"
+    "e5a0ff0a050aff052945ff4a2081ff132c32ff5b985cff457c0bff417665ffdb"
+    "0637ff241273ff3b1224ff000303ff000402ff090c0eff5a5a5a61bb18ff433c"
+    "01ffa0b5aaff321e3dff74cfceff431c58ff0c7827ff112312ff57f458ff101f"
+    "08ff0b9edbff2fbfa8ff77382aff553712ff176e93ff293415ff000b1bff0000"
+    "00ff6ba0b3ff372557ff194e3aff000f0dff58246aff0f375cff644250ff4f45"
+    "d6ffa8b124ff060201ff111818ff145b2dff1abd43ff510457ff5a5a5a481370"
+    "ff1c7838ff2361b4ff918a48ff62818bff13c146ff1d2d2aff186007ff014638"
+    "ff597417ff7e0ba1ff202738ff75030fff111316ffc05e2dff697329ff050d05"
+    "ff5c1056ff3552acff6a92cdff312c03ff360744ff3b112fff6e4283ff36133c"
+    "ff38042eff556a0cff135663ff000101ff761484ff930846ffbc56aaff";
+
+/* The original-oracle capture of jpeg.cmyk.truncated (test-data/expected.json): 4189 bytes, IncompleteInput — 32 rows x 131, the last row's 0x5a padding stripped by the corpus convention. */
+static const char kGoldenJpegCmykTruncated[] =
+    "5d3027ff13090dff43252fff010001ff769b88ff210f03ff231e3effcfa18fff"
+    "163787ff065897ff14584fff4d0d1aff294a5eff0f3849ff4f3a8cff040302ff"
+    "ce1731ff069a05ff0e2e32ff050f27ff110321ffafa68aff15081dff14130aff"
+    "021516ff1c6c0fff75255cff24859eff796bb6ff200f16ffa82a41ff18180cff"
+    "5a5a5a113646ff114125ff2c5b32ff3a323cff400b3dff255571ff091d1fff17"
+    "0331ff00484fff29404aff757d24ffccebb4ff2d272fffbd68b8ff201b23ff2a"
+    "025eff2a02aeff140a12ff565527ff6d362bff0b0103ff222929ff0b0901ff0e"
+    "7f3fff000204ffc8a44bff0d632eff112524ff83a634ff614824ff717927ff06"
+    "1369ff5a5a5a362623ff101490ff144a21ff6e1f97ff221c3affa37260ff0000"
+    "00ff586b9bff6a7458ff7a6e06ff231e03ff1c1e1fff1c152dff2d122eff5d63"
+    "4bff3a315dff122b9fff1a7162ff1a2e1cff28160cff882811ff786e62ffd59f"
+    "63ff66b3b3ff502604ff030b0fff2d4c09ff216815ff5c8521ffda5173ff6516"
+    "14ff279742ff5a5a5a010d1aff0a0f27ff393914ff160104ff3f2e00ff1d2325"
+    "ff249ea9ff010103ff432320ff070107ff1e142bff884e30ff080806ff957f3a"
+    "ff1e0954ff170506ff4d5040ffa6aa8cff16040bff1b3352ff596a45ff667b3c"
+    "ffa184a5ff242e13ff70aeacff0a4b90ff212020ff103995ff07744bff1b3221"
+    "ff051045ff522b09ff5a5a5abba99cff404740ff121005ff061d57ff010734ff"
+    "2d8754ff271066ff4c6762ff19241dff233813ff1a0808ff120308ff7d587cff"
+    "3fcab7ff02050fff7d1b09ff2d4327ff311c10ff071001ff37000fff5a2601ff"
+    "373b23ff2e4406ff544702ffa5271fff041500ff030803ff082a15ff175320ff"
+    "525d13ff00261fff014710ff5a5a5a5406abff370ddfff040004ff6ab849ff0a"
+    "090bffc32013ff25702affcaad90ff010500ff6c3c36ffa9b6d5ff345946ff5b"
+    "b507ff540d3dff12150eff620a24ff4a0f3eff91034fffdc59caff0a0505ff6a"
+    "6814ff505447ff537f21ff026fe2ff2b6f7aff2e5a75ff9c75bfff2e7415ff30"
+    "192aff000201ff010205ff070e04ff5a5a5a422c45ff142001ff6110a2ff2f43"
+    "0effd65241ff4b1723ff6e4774ff1f101eff8605f2ff0a1f01ff4c1844ff222e"
+    "02ff7f3f01ff3a7c4fff88d795ff2f1821ff0d2d1cff000000ff331079ff2459"
+    "5fff48014aff030810ff030d28ff13235eff0a330cffbc7681ff565134ff0406"
+    "01ff0a0d09ff645434ff88010aff70434dff5a5a5a1d0343ff878794ff790646"
+    "ff067131ff464774ff4a0a3dff594035ff460976ff5c914eff091e4cff9ca581"
+    "ff342b27ff1b8e39ff010612ff34899fff915d93ff0b0a0cff18570aff164b1f"
+    "ff1e4a74ff0a2335ff64431fff1c5125ff0c952cff1b3a32ff192036ff0ea470"
+    "ff196529ff010101ff6cc22cff2b5876ffa2032aff5a5a5a3e0871ff080b06ff"
+    "7b41a2ff010001ff6f672eff1d0e20ff0c3606ff4d8f2bff8bab26ffb9059fff"
+    "8b5c08ff1c2c46ff02051aff455562ff69ab8eff030202ffd60985ff1e8954ff"
+    "6e8b74ff1c0814ff0f0a06ff828e3aff0f1a16ff130912ff1c191eff0b048cff"
+    "1e5a88ffbe31a2ff200ed7ff1c2015ff763d15ff242f33ff5a5a5a09114fff15"
+    "0438ff49564aff5b2000ff221c46ff431822ff040612ff472835ff2d4c48ff43"
+    "2d29ff24532fffb0136fff3c3a28ff22ba80ff2b6a69ff5f2728ff27a68dff1b"
+    "1f0fff566d23ff272f40ff090700ff1d1c2dff000c07ff1f4628ff040502ff73"
+    "719aff1f6016ff222110ffb41cbaff43465fff2e654aff016584ff5a5a5a2e3c"
+    "0cff828641ff0c1201ff525483ff574000ff122b42ff000000ff3d5152ff2c0e"
+    "18ff011a0eff382a31ff450c37ff0e0f0bff1a2401ff6b7349ffb92150ff3069"
+    "2fff120513ff1e083fff37d8a6ff79aa55ff240e2bffd57148ffbe0d1bff9180"
+    "35ff2f055cff381221ff6b5a15ff9d6d38ffdb8b78ff1a4765ff9906f2ff5a5a"
+    "5a0f071cff1e242fff0c2222ff151412ff294003ff070c39ffa82f51ff040a03"
+    "ff45271dff050203ff342830ff636e01ff090b05ff007214ff333d29ff080916"
+    "ff021f25ff632082ff092908ff3f0408ff80a318ff18224aff52a422ff2e1c08"
+    "ff590c73ff85330cff010317ff95d925ff76791aff130240ff0f3e11ff012e19"
+    "ff5a5a5a6fa532ff314e13ff1c041dff1c6046ff20021cff641f3eff18a085ff"
+    "114732ff141239ff485e17ff0b0f18ff150e0fffd3a6e5fff123ecff0e2e0eff"
+    "6a2e00ff15294dff24352cff060809ff34867eff8f182fff472607ff4f719dff"
+    "2c3436ff1b9744ff110914ff060906ff013918ff435830ff216511ff211b15ff"
+    "0d9b90ff5a5a5a9ed4bbffa87713ff030201ff1c0da0ff05100bffb7eb6dff32"
+    "388aff8519a0ff150716ffc2919bff20ade2ff3a7828ff6f0bc2ff093726ff13"
+    "0a1eff1ed88fff463d31ff5f1647ff8090bdff0b0306ff0f7d88ff7e0959ff01"
+    "8954ffa545b8ff326557ff6f5a1fffde2e97ff22216dff3a0910ff000103ff03"
+    "0708ff060707ff5a5a5a6ca8b5ff3c4a39ffdee652ff2d2c07ff37cfc5ff3819"
+    "14ff697d06ff2a2b0bff6e3866ff112905ff976dbfffc92138ff171349ffac07"
+    "79ff092995ff14371aff04062aff000000ffa083d1ff30383bff5a1c66ff070a"
+    "0aff26551cff1d581bff392c21ffaf9c4fff525173ff030201ff04150eff0544"
+    "33ffa708b9ff6c032bff5a5a5a550f51ff1919b0ff152a6bff406472ff559b79"
+    "ff7f0681ff163211ff1d667eff2ca747ff258e0bff78538cff210319ff2c182a"
+    "ff0e060cff8d472eff89253aff02020aff324702ff741911ff818e94ff2f2423"
+    "ff31082cff040144ff7a8e0aff21261fff2b250cff3f034eff401c61ff010200"
+    "ffaaa78cff9591a8ff501354ff5a5a5a00000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000005a5a5a00000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000005a5a5a00000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000005a5a5a00000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000005a5a5a00000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000005a5a5a00"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000005a"
+    "5a5a000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "00005a5a5a000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "00000000005a5a5a000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "00000000000000005a5a5a000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "00000000000000000000005a5a5a000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "00000000000000000000000000005a5a5a000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "00000000000000000000000000000000005a5a5a000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "00000000000000000000000000000000000000005a5a5a000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "00000000000000000000000000000000000000000000005a5a5a000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "00000000000000000000000000000000000000000000000000005a5a5a000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000";
+
+
+/* One whole-file push, the first read before end of stream (the streaming
+ * regime), then — unless the frame already settled — end of stream and the
+ * settled read. The truncated fixture pins its truthful mid-flight delivery:
+ * 16 fully decoded MCU rows cross before end of stream, the 16 zero-filled
+ * remainder rows under the settled verdict. */
+static void cmyk_decode_case(const char* test_data, const char* fixture,
+                             const char* golden_hex, kdc_status expected_status,
+                             int32_t expected_rows, int32_t midflight_rows) {
+    const std::vector<uint8_t> file =
+        read_file((std::string(test_data) + "/images/" + fixture).c_str());
+    CHECK(!file.empty());
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    CHECK(kdc_decoder_push(d, file.data(), file.size()) == KDC_NEED_INPUT);
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.format == KDC_FORMAT_JPEG && info.width == 32 && info.height == 32);
     const kdc_output base{0, 0, 0, 0};
     CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
-    std::vector<uint8_t> buf(48, 0x5a);
-    const std::vector<uint8_t> intact(buf);
-    int32_t rows = 0;
-    CHECK(kdc_decoder_read(d, buf.data(), buf.size(), 24, 2, &rows) == KDC_UNSUPPORTED);
-    CHECK(rows == 0);
-    CHECK(buf == intact);
+    std::vector<uint8_t> buf(kCmykBufferSize, 0x5a);
+    int32_t rows = -1;
+    kdc_status status = kdc_decoder_read(d, buf.data(), buf.size(), kCmykRowBytes, 32, &rows);
+    if (midflight_rows >= 0) {
+        CHECK(rows == midflight_rows);
+        // Continue: end of stream settles the verdict and the remaining
+        // rows cross (zero-filled beyond the decoded rows).
+        kdc_decoder_eof(d);
+        int32_t more = -1;
+        status = kdc_decoder_read(d, buf.data() + static_cast<size_t>(rows) * kCmykRowBytes,
+                                  kCmykBufferSize - static_cast<size_t>(rows) * kCmykRowBytes,
+                                  kCmykRowBytes, 32 - rows, &more);
+        CHECK(status == expected_status);
+        CHECK(more == expected_rows);
+        rows += more;
+        CHECK(rows == 32);
+    } else {
+        CHECK(status == expected_status);
+        CHECK(rows == expected_rows);
+    }
+    CHECK(buf == hex_golden(golden_hex, kCmykBufferSize));
     kdc_decoder_free(d);
+}
+
+/* Adobe APP14 transform=0 (raw CMYK components): the full RGBA conversion,
+ * pixel-exact against the capture. */
+static void cmyk_adobe_transform0_decodes_rgba(const char* test_data) {
+    cmyk_decode_case(test_data, "jpeg.cmyk.adobe0.jpeg", kGoldenJpegCmykAdobe0,
+                     KDC_FRAME_DONE, 32, -1);
+}
+
+/* Adobe transform=2 (YCCK components): libjpeg converts YCCK→CMYK, the
+ * session converts CMYK→RGBA — pixel-exact against the capture. */
+static void cmyk_ycck_decodes_rgba(const char* test_data) {
+    cmyk_decode_case(test_data, "jpeg.cmyk.ycck.jpeg", kGoldenJpegCmykYcck,
+                     KDC_FRAME_DONE, 32, -1);
+}
+
+/* The same component bytes without the APP14 marker: the oracle's
+ * conversion is marker-blind (inverted CMYK assumed for every
+ * four-component file), so the RGBA is IDENTICAL to the Adobe twin —
+ * a marker-conditioned inversion would break this. */
+static void cmyk_non_adobe_not_inverted(const char* test_data) {
+    cmyk_decode_case(test_data, "jpeg.cmyk.raw.jpeg", kGoldenJpegCmykRaw,
+                     KDC_FRAME_DONE, 32, -1);
+    const std::vector<uint8_t> adobe = hex_golden(kGoldenJpegCmykAdobe0, kCmykBufferSize);
+    const std::vector<uint8_t> raw = hex_golden(kGoldenJpegCmykRaw, kCmykBufferSize);
+    CHECK(adobe == raw);
+}
+
+/* The Adobe fixture cut at 3/5 of the scan (headers complete, no EOI):
+ * KDC_TRUNCATED with the truthful delivery — the 16 fully decoded MCU rows
+ * as captured, the rest zero-filled, row pads untouched. */
+static void cmyk_truncated_incomplete(const char* test_data) {
+    cmyk_decode_case(test_data, "jpeg.cmyk.truncated.jpeg", kGoldenJpegCmykTruncated,
+                     KDC_TRUNCATED, 16, 16);
 }
 
 /* Animated WebP + premultiplication: the engine refuses the combination
@@ -1445,44 +2143,6 @@ static void progressive_truncated_pre_eof_is_truncated(const char* test_data) {
     kdc_decoder_free(b);
 }
 
-/* The engine's color-space gate holds in the streaming decode: a CMYK/YCCK
- * JPEG passes the open verdict (the engine opens CMYK fine — KDC_INFO_READY)
- * but cannot convert to RGBA. The engine refuses it at read time with
- * InvalidConversion (KDC_UNSUPPORTED — cmyk_writes_nothing's regime-A pin);
- * the streaming decode must refuse identically, at the same point of the
- * protocol (between read_header and start_decompress): libjpeg's own
- * conversion refusal (JERR_CONVERSION_NOTIMPL) would otherwise surface as
- * a generic data error (KDC_CORRUPT). A refusal writes nothing, and the
- * same verdict leads through end of stream (the same bytes decide). */
-static void cmyk_streams_as_unsupported(const char* test_data) {
-    const std::vector<uint8_t> file =
-        read_file((std::string(test_data) + "/images/jpeg.cmyk.jpeg").c_str());
-    CHECK(!file.empty());
-    kdc_decoder* d = kdc_decoder_new();
-    CHECK(d != nullptr);
-    CHECK(kdc_decoder_push(d, file.data(), file.size()) == KDC_NEED_INPUT);
-    kdc_info info{};
-    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);  // the open verdict passes
-    const kdc_output base{0, 0, 0, 0};
-    CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
-    std::vector<uint8_t> buf(48, 0x5a);
-    const std::vector<uint8_t> intact(buf);
-    int32_t rows = -1;
-    // Regime B: the read runs BEFORE end of stream — the gate fires in the
-    // streaming decode (KDC_UNSUPPORTED, nothing written).
-    CHECK(kdc_decoder_read(d, buf.data(), buf.size(), 24, 2, &rows) == KDC_UNSUPPORTED);
-    CHECK(rows == 0);
-    CHECK(buf == intact);
-    // The refusal leads through end of stream, unchanged.
-    kdc_decoder_eof(d);
-    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
-    rows = -1;
-    CHECK(kdc_decoder_read(d, buf.data(), buf.size(), 24, 2, &rows) == KDC_UNSUPPORTED);
-    CHECK(rows == 0);
-    CHECK(buf == intact);
-    kdc_decoder_free(d);
-}
-
 /* End-of-stream calls that precede the first read (info here; profile/
  * configure/output_size/frame/planes go through the same ensure_open) must
  * not cost the streaming decode its input: the JPEG stream settles its
@@ -1934,18 +2594,725 @@ static void configure_served_before_eof(const char* test_data) {
     kdc_decoder_free(v);
 }
 
+/* ── APNG (acTL/fcTL/fdAT) through the frame surface ──
+ *
+ * The fixtures come from scripts/gen_apng_fixtures.py (hand-assembled
+ * chunks; Pillow's independent APNG parser confirmed the structure at
+ * generation time). The pixel pins below are that generator's exact
+ * output: LCG(42) noise rows tinted per frame, committed bytes are the
+ * pin. Every frame delivers its RAW rect pixels — the compositor is the
+ * consumer's job (Phase B) — so a frame read writes the rect pixels into
+ * the caller's canvas-size buffer at the frame's rect and leaves the rest
+ * of the buffer alone (the facade zero-fills it). */
+
+/* Hex pixels → bytes (the pasted generator pins). */
+static std::vector<uint8_t> hex_pixels(const char* hex) {
+    std::vector<uint8_t> out;
+    for (const char* p = hex; p[0] && p[1]; p += 2) {
+        auto nib = [](char c) -> uint8_t {
+            if (c >= '0' && c <= '9') return static_cast<uint8_t>(c - '0');
+            if (c >= 'a' && c <= 'f') return static_cast<uint8_t>(c - 'a' + 10);
+            return static_cast<uint8_t>(c - 'A' + 10);
+        };
+        out.push_back(static_cast<uint8_t>(nib(p[0]) << 4 | nib(p[1])));
+    }
+    return out;
+}
+
+/* Places a frame's tight RGBA rows (fw-wide rows, as many as the buffer
+ * holds) at the rect position of a w-wide canvas buffer, leaving the rest
+ * untouched — a truncated pin pins exactly the rows it carries. */
+static void place_rect(std::vector<uint8_t>& canvas, int w,
+                       int x, int y, int fw, const std::vector<uint8_t>& pixels) {
+    const size_t cell = static_cast<size_t>(fw) * 4;
+    const size_t rows = pixels.size() / cell;
+    for (size_t r = 0; r < rows; ++r)
+        std::memcpy(canvas.data() + (static_cast<size_t>(y) + r) * w * 4 + x * 4,
+                    pixels.data() + r * cell, cell);
+}
+
+static const char* kTwoF1Pixels =
+    
+    
+    "40f684ff833df1ff9192baff1e174bff30c834ff6d687aff1b215dffd127e5ff567033ff27fc1aff"
+    "0a586fffaaea00fff1da4aff8a955aff5a70e6ffbe71e8ffb9b1faff71c1fdff764426ffedd052ff"
+    "1dd3dcff0d3809ffee8d76ff12fbbcffe2e7c6ff38f598ffa91fabfffb519dffaa3996ff47bc44ff"
+    "4fda98ff0f767dff8491c1ffb97d26ff135d0bff25007dff6ea864ff8cfb05ffc3c418ff7faf87ff"
+    "b58659ff7d5024ffd30290ffef77cfffc99773ffd6968bff776f03ff9d5076ff2f4339ffce584cff"
+    "28d7c8ff4291aeff7d692effc6964fffbca4a3ff2fda27ffcc784dffeb8c9cff48cc7eff92ed76ff"
+    "b1b641ff00430fff34fe86ff45e0b5ff"
+;
+
+static const char* kThreeF1Pixels =
+    
+    
+    "7cad79ff52a324ffcfdc7bff740d18ff9c3f0cff42a5b0ffae95ceff5a672dff1bc609ff3ab422ff"
+    "167f46ffbbfe98ffe06ef4ff189c2cffd4c606ff534f2eff5ff892ff2f4cc4ff28c372ff1fc804ff"
+    "c802e5ff6a4a1dffc8e62eff7e5f6dff2d8433ff0e61abff63d51fff1067feffb39c00ff4b9e22ff"
+    "41d368ffc59f89ff108c0eff147b77ffea646dff9d8d24ffd10163ffee5bddfff230d2fff30b22ff"
+    "399742ffaf37c8ff55257cff6d2018ffae9b2fff5c97edff00e18effd312d8ff0911efff9fc43eff"
+    "73506cff81b978ff40f684ff833df1ff9192baff1e174bff30c834ff6d687aff1b215dffd127e5ff"
+    "924483ff8c8b8bff5d3178ff36f31bff567033ff27fc1aff0a586fffaaea00fff1da4aff8a955aff"
+    "5a70e6ffbe71e8ff"
+;
+
+static const char* kThreeF2Pixels =
+    
+    
+    "54fa84ff0a73c3ffb99889ff9a7501ffefe975ff9c7b54ff3fb056ffd7b278ff9ca064ffa08fcdff"
+    "7678c3ff29a17aff5d15b9ff7a6f33ff7e4428ff7f1f78ffe139d2fff9346eff3aaf85ffe8ab43ff"
+    "8cf5e4ff5f262eff952545ff2bd894ffcc0adaff0f5147ff1da610ffaa2ba1ffbcdc8afff97cd0ff"
+    "a735b3ff5d3b3bffe945ceffc20771ffe28489ffb31070ff966cc5ff36fe56ff7deea0ff16a9b0ff"
+    "e63461ff067f15ff62cd18ff7accbdff45c550fffdd553ff02587cff79e4a8ff7aa1ccff9e0f12ff"
+    "2ef90affef5d6cffe87cadff52594fff6efb1cffc409eeff364decffd3d09affdbeeeeff9b8ad3ff"
+    "c2b63eff94e162fff354d7ff2a1f01ff"
+;
+
+static const char* kPlays7F1Pixels =
+    
+    
+    "63d51fff1067feffb39c00ff4b9e22ff41d368ffc59f89ffea646dff9d8d24ffd10163ffee5bddff"
+    "f230d2fff30b22ff55257cff6d2018ffae9b2fff5c97edff00e18effd312d8ff73506cff81b978ff"
+    "40f684ff833df1ff9192baff1e174bff1b215dffd127e5ff924483ff8c8b8bff5d3178ff36f31bff"
+    "0a586fffaaea00fff1da4aff8a955aff5a70e6ffbe71e8ff"
+;
+
+static const char* kTruncatedF1Rows0To2 =
+    
+    
+    "40f684ff833df1ff9192baff1e174bff30c834ff6d687aff1b215dffd127e5ff567033ff27fc1aff"
+    "0a586fffaaea00fff1da4aff8a955aff5a70e6ffbe71e8ffb9b1faff71c1fdff764426ffedd052ff"
+    "1dd3dcff0d3809ffee8d76ff12fbbcff"
+;
+
+static const char* kBaseFirstRowPixels =
+    
+    
+    "4099b1ff168f5cff93c8b3ff38f950ff602b44ff0691e8ff728106ff1e5365ffdfb241fffea05aff"
+    "da6b7eff7fead0ff"
+;
+
+/* png.anim.two.png: 12×12, 2 frames, num_plays 0. Frame 0 = the base IDAT
+ * image (full canvas); frame 1 = the raw 8×8 rect at (4,4). The base image
+ * is exactly png.anim.statictwin.png's decode, so the static twin doubles
+ * as frame 0's pixel truth. */
+static void apng_two_frame_decodes(const char* test_data) {
+    const std::string path = std::string(test_data) + "/images/png.anim.two.png";
+    const std::string twin = std::string(test_data) + "/images/png.anim.statictwin.png";
+    kdc_decoder* d = open_image(path.c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.format == KDC_FORMAT_PNG && info.width == 12 && info.height == 12);
+    CHECK(info.frame_count == 2);
+    const size_t stride = 48, size = stride * 12;
+    int32_t rows = 0;
+    // Frame 0 (the default read): the base image, byte-identical to the
+    // static twin's decode — Skia's whole-animation view is kodec's frame 0.
+    const kdc_output f0{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+    std::vector<uint8_t> frame0(size, 0);
+    CHECK(kdc_decoder_read(d, frame0.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    CHECK(rows == 12);
+    kdc_decoder* t = open_image(twin.c_str());
+    kdc_info tinfo{};
+    CHECK(kdc_decoder_info(t, &tinfo) == KDC_INFO_READY);
+    CHECK(tinfo.frame_count == 1 && tinfo.repetition == 0);
+    CHECK(kdc_decoder_configure(t, &f0) == KDC_INFO_READY);
+    std::vector<uint8_t> twin0(size, 0);
+    CHECK(kdc_decoder_read(t, twin0.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    CHECK(frame0 == twin0);
+    kdc_decoder_free(t);
+    // A few exact base pixels (the generator pin).
+    const std::vector<uint8_t> base_row = hex_pixels(kBaseFirstRowPixels);
+    CHECK(std::memcmp(frame0.data(), base_row.data(), base_row.size()) == 0);
+    // Frame 1: the raw rect pixels at (4,4), zeros elsewhere.
+    const kdc_output f1{1, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &f1) == KDC_INFO_READY);
+    std::vector<uint8_t> frame1(size, 0), expected(size, 0);
+    CHECK(kdc_decoder_read(d, frame1.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    CHECK(rows == 12);
+    place_rect(expected, 12, 4, 4, 8, hex_pixels(kTwoF1Pixels));
+    CHECK(frame1 == expected);
+    // Determinism: a solo session's frame 1 is byte-identical.
+    kdc_decoder* s = open_image(path.c_str());
+    CHECK(kdc_decoder_configure(s, &f1) == KDC_INFO_READY);
+    std::vector<uint8_t> solo(size, 0);
+    CHECK(kdc_decoder_read(s, solo.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    CHECK(solo == expected);
+    kdc_decoder_free(s);
+    kdc_decoder_free(d);
+}
+
+/* png.anim.three.png: the full per-frame metadata table — bounds, duration
+ * (num/den·1000; the denominator 0 reads as 100), disposal and blend in the
+ * kdc_disposal/kdc_blend tables, required_frame −1 (independent frames). */
+static void apng_frame_metadata(const char* test_data) {
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/png.anim.three.png").c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.frame_count == 3);
+    struct Expected { int32_t x, y, w, h, duration, disposal, blend; };
+    const Expected table[3] = {
+        {0, 0, 12, 12, 100, KDC_DISPOSE_NONE, KDC_BLEND_SOURCE},      // delay 10/100
+        {0, 0, 12, 6, 10, KDC_DISPOSE_BACKGROUND, KDC_BLEND_OVER},    // delay 1/0 -> den 100
+        {2, 2, 8, 8, 70, KDC_DISPOSE_PREVIOUS, KDC_BLEND_OVER},       // delay 7/100
+    };
+    kdc_frame frame{};
+    for (int32_t index = 0; index < 3; ++index) {
+        CHECK(kdc_decoder_frame(d, index, &frame) == KDC_INFO_READY);
+        const Expected& e = table[index];
+        CHECK(frame.x == e.x && frame.y == e.y && frame.width == e.w && frame.height == e.h);
+        CHECK(frame.duration_ms == e.duration);
+        CHECK(frame.disposal == e.disposal);
+        CHECK(frame.blend == e.blend);
+        CHECK(frame.required_frame == -1);
+    }
+    CHECK(kdc_decoder_frame(d, 3, &frame) == KDC_INVALID_ARGUMENT); // no frame 3
+    kdc_decoder_free(d);
+    // plays7's frame table: a sub-rect frame with dispose 1, blend 1.
+    kdc_decoder* p = open_image((std::string(test_data) + "/images/png.anim.plays7.png").c_str());
+    kdc_frame plays_frame{};
+    CHECK(kdc_decoder_frame(p, 1, &plays_frame) == KDC_INFO_READY);
+    CHECK(plays_frame.x == 2 && plays_frame.y == 3 && plays_frame.width == 6 && plays_frame.height == 6);
+    CHECK(plays_frame.duration_ms == 50);
+    CHECK(plays_frame.disposal == KDC_DISPOSE_BACKGROUND && plays_frame.blend == KDC_BLEND_OVER);
+    CHECK(plays_frame.required_frame == -1);
+    kdc_decoder_free(p);
+}
+
+/* num_plays mapping (the controller ruling, WebP-consistent): num_plays is
+ * the TOTAL number of plays per the APNG spec, and kodec's repetition is
+ * EXTRA loop iterations — so 0 → −1 (infinite), N ≥ 1 → N−1. */
+static void apng_repetition_mapping(const char* test_data) {
+    struct Case { const char* file; int32_t repetition; };
+    const Case cases[] = {
+        {"png.anim.two.png", -1},   // num_plays 0: infinite
+        {"png.anim.three.png", 1},  // num_plays 2: one extra loop
+        {"png.anim.plays7.png", 6}, // num_plays 7: six extra loops
+    };
+    for (const Case& c : cases) {
+        kdc_decoder* d = open_image((std::string(test_data) + "/images/").append(c.file).c_str());
+        kdc_info info{};
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        CHECK(info.repetition == c.repetition);
+        kdc_decoder_free(d);
+    }
+}
+
+/* The same image WITHOUT an acTL keeps every static verdict: one frame,
+ * zero repetition, the synthesized full-canvas frame, identical pixels. */
+static void apng_static_png_unchanged(const char* test_data) {
+    const std::string twin = std::string(test_data) + "/images/png.anim.statictwin.png";
+    kdc_decoder* d = open_image(twin.c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.frame_count == 1 && info.repetition == 0);
+    kdc_frame frame{};
+    CHECK(kdc_decoder_frame(d, 0, &frame) == KDC_INFO_READY);
+    CHECK(frame.x == 0 && frame.y == 0 && frame.width == 12 && frame.height == 12);
+    CHECK(frame.duration_ms == 0 && frame.disposal == KDC_DISPOSE_NONE &&
+          frame.blend == KDC_BLEND_SOURCE && frame.required_frame == -1);
+    const kdc_output f0{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+    std::vector<uint8_t> pixels(48 * 12, 0);
+    int32_t rows = 0;
+    CHECK(kdc_decoder_read(d, pixels.data(), pixels.size(), 48, 12, &rows) == KDC_FRAME_DONE);
+    const std::vector<uint8_t> first_row = hex_pixels(kBaseFirstRowPixels);
+    CHECK(std::memcmp(pixels.data(), first_row.data(), first_row.size()) == 0);
+    const kdc_output f1{1, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &f1) == KDC_INVALID_ARGUMENT);
+    kdc_decoder_free(d);
+}
+
+/* The review-focus malformations: a declared animation without any fcTL, a
+ * datastream sequence gap, and an acTL lying about num_frames in both
+ * directions. All refuse at open with the malformed-data verdict
+ * (KDC_CORRUPT — the C surface mapping of the engine's InvalidInput), the
+ * verdict is sticky, and no frame is served. */
+static void apng_malformed_shapes_refuse(const char* test_data) {
+    const char* files[] = {
+        "png.anim.nofctl.png",       // acTL, no fcTL anywhere
+        "png.anim.seqgap.png",       // fdAT sequence number jumps
+        "png.anim.lying.more.png",   // num_frames 2, three fcTLs
+        "png.anim.lying.fewer.png",  // num_frames 3, two fcTLs, complete file
+    };
+    for (const char* name : files) {
+        kdc_decoder* d = kdc_decoder_new();
+        CHECK(d != nullptr);
+        push_file(d, (std::string(test_data) + "/images/").append(name).c_str());
+        kdc_info info{};
+        CHECK(kdc_decoder_info(d, &info) == KDC_CORRUPT);
+        kdc_frame frame{};
+        CHECK(kdc_decoder_frame(d, 0, &frame) == KDC_CORRUPT);   // sticky, no frames
+        const kdc_output f0{0, 0, 0, 0};
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_CORRUPT);     // sticky
+        uint8_t buf[64] = {};
+        int32_t rows = -1;
+        CHECK(kdc_decoder_read(d, buf, sizeof buf, 48, 1, &rows) == KDC_CORRUPT);
+        kdc_decoder_free(d);
+    }
+}
+
+/* png.anim.truncated.png (the container cut mid-fdAT of frame 1, no IEND):
+ * the base frame still decodes complete; frame 1 delivers the truthful
+ * partial rect — exactly the 3 rows the partial datastream inflates, zeros
+ * beyond — under KDC_TRUNCATED (the §6.13 discipline). */
+static void apng_truncated_mid_fdat_incomplete(const char* test_data) {
+    const std::string path = std::string(test_data) + "/images/png.anim.truncated.png";
+    kdc_decoder* d = open_image(path.c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.frame_count == 2);
+    const size_t stride = 48, size = stride * 12;
+    int32_t rows = 0;
+    // Frame 0 (the base IDAT) is complete: FRAME_DONE, full canvas.
+    const kdc_output f0{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+    std::vector<uint8_t> frame0(size, 0);
+    CHECK(kdc_decoder_read(d, frame0.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    CHECK(rows == 12);
+    // Frame 1: the container ended inside its datastream — 3 truthful rows,
+    // the truncated verdict, and the repetition on the next read.
+    const kdc_output f1{1, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &f1) == KDC_INFO_READY);
+    std::vector<uint8_t> frame1(size, 0x5a), expected(48 * 12, 0);
+    CHECK(kdc_decoder_read(d, frame1.data(), size, stride, 12, &rows) == KDC_TRUNCATED);
+    CHECK(rows == 3);
+    place_rect(expected, 12, 4, 4, 8, hex_pixels(kTruncatedF1Rows0To2));
+    CHECK(frame1 == expected);
+    CHECK(kdc_decoder_read(d, frame1.data(), size, stride, 12, &rows) == KDC_TRUNCATED);
+    CHECK(rows == 0);  // the terminal status repeats, nothing re-written
+    kdc_decoder_free(d);
+    // The verdict does not depend on the feeding: byte-wise pushes decide
+    // the same way, byte for byte.
+    const std::vector<uint8_t> file = read_file(path.c_str());
+    kdc_decoder* w = kdc_decoder_new();
+    CHECK(w != nullptr);
+    for (size_t i = 0; i < file.size(); ++i)
+        CHECK(kdc_decoder_push(w, file.data() + i, 1) == KDC_NEED_INPUT);
+    kdc_decoder_eof(w);
+    kdc_info winfo{};
+    CHECK(kdc_decoder_info(w, &winfo) == KDC_INFO_READY && winfo.frame_count == 2);
+    CHECK(kdc_decoder_configure(w, &f1) == KDC_INFO_READY);
+    std::vector<uint8_t> wframe(size, 0x5a);
+    CHECK(kdc_decoder_read(w, wframe.data(), size, stride, 12, &rows) == KDC_TRUNCATED);
+    CHECK(rows == 3 && wframe == frame1);
+    kdc_decoder_free(w);
+    // A cut inside frame 1's fcTL: the acTL still declares 2 frames (a
+    // header fact) but only frame 0's declaration arrived — the frame
+    // table read reports the truthful truncation, and so does a read.
+    size_t fctl1 = 8;
+    int seen_fcTL = 0;
+    while (fctl1 + 8 <= file.size()) {
+        const uint32_t length = uint32_t(file[fctl1]) << 24 | uint32_t(file[fctl1 + 1]) << 16 |
+                                uint32_t(file[fctl1 + 2]) << 8 | file[fctl1 + 3];
+        if (std::memcmp(file.data() + fctl1 + 4, "fcTL", 4) == 0 && ++seen_fcTL == 2) break;
+        fctl1 += 12 + length;
+    }
+    CHECK(seen_fcTL == 2 && fctl1 + 12 + 10 < file.size());
+    kdc_decoder* c = kdc_decoder_new();
+    CHECK(c != nullptr);
+    CHECK(kdc_decoder_push(c, file.data(), fctl1 + 12 + 10) == KDC_NEED_INPUT);
+    kdc_decoder_eof(c);
+    kdc_info cinfo{};
+    CHECK(kdc_decoder_info(c, &cinfo) == KDC_INFO_READY);
+    CHECK(cinfo.frame_count == 2);  // the acTL's declared count, a header fact
+    kdc_frame cframe{};
+    CHECK(kdc_decoder_frame(c, 0, &cframe) == KDC_INFO_READY);
+    CHECK(kdc_decoder_frame(c, 1, &cframe) == KDC_TRUNCATED);  // its fcTL never arrived
+    // I-6: the undelivered frame's read reports rows = 0 — never a stale
+    // row count from the base frame's decode (read frame 0 first so the
+    // stale value would be 12).
+    CHECK(kdc_decoder_configure(c, &f0) == KDC_INFO_READY);
+    std::vector<uint8_t> cbase(size, 0);
+    CHECK(kdc_decoder_read(c, cbase.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    CHECK(rows == 12);
+    CHECK(kdc_decoder_configure(c, &f1) == KDC_INFO_READY);
+    std::vector<uint8_t> cframe_pixels(size, 0);
+    CHECK(kdc_decoder_read(c, cframe_pixels.data(), size, stride, 12, &rows) == KDC_TRUNCATED);
+    CHECK(rows == 0);
+    kdc_decoder_free(c);
+}
+
+/* The frame facts are header data: an APNG session reports frame_count and
+ * repetition at the first IDAT header [D6] — BEFORE end of stream — and the
+ * pre-EOF info equals the end-of-stream one field by field. The frame table
+ * itself stays end-of-stream-gated (kodec.h: the frame layout needs the
+ * full stream). */
+static void apng_info_is_header_data(const char* test_data) {
+    const std::vector<uint8_t> file =
+        read_file((std::string(test_data) + "/images/png.anim.three.png").c_str());
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    kdc_info pre{}, info{};
+    bool ready = false;
+    size_t ready_offset = 0;
+    for (size_t i = 0; i < file.size() && !ready; ++i) {
+        CHECK(kdc_decoder_push(d, file.data() + i, 1) == KDC_NEED_INPUT);
+        if (kdc_decoder_info(d, &pre) == KDC_INFO_READY) {
+            ready = true;
+            ready_offset = i + 1;
+        }
+    }
+    CHECK(ready);
+    // Pre-EOF: the animation's header facts, the frame table still gated.
+    CHECK(pre.frame_count == 3 && pre.repetition == 1);
+    kdc_frame frame{};
+    CHECK(kdc_decoder_frame(d, 0, &frame) == KDC_NEED_INPUT);
+    kdc_decoder_eof(d);
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    // The at-EOF info equals the pre-EOF one, field by field (D6).
+    CHECK(info.format == pre.format && info.width == pre.width && info.height == pre.height);
+    CHECK(info.has_alpha == pre.has_alpha && info.orientation == pre.orientation);
+    CHECK(info.profile_kind == pre.profile_kind && info.profile_size == pre.profile_size);
+    CHECK(info.frame_count == pre.frame_count && info.repetition == pre.repetition);
+    // And the byte offset of the first READY is the IDAT header: the facts
+    // arrive with the headers, not with the pixels.
+    size_t idat_offset = 8;
+    while (idat_offset + 8 <= file.size()) {
+        const uint32_t length = uint32_t(file[idat_offset]) << 24 | uint32_t(file[idat_offset + 1]) << 16 |
+                                uint32_t(file[idat_offset + 2]) << 8 | file[idat_offset + 3];
+        if (std::memcmp(file.data() + idat_offset + 4, "IDAT", 4) == 0) break;
+        idat_offset += 12 + length;
+    }
+    CHECK(ready_offset == idat_offset + 8);
+    kdc_decoder_free(d);
+}
+
+/* PNG has no engine scale, animated or not: a scaled configure on an APNG
+ * session refuses with KDC_UNSUPPORTED (the static-PNG rule, unchanged). */
+static void apng_scaled_configure_refused(const char* test_data) {
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/png.anim.two.png").c_str());
+    const kdc_output scaled{0, 6, 6, 0}, premul{0, 0, 0, 1}, f1{1, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &scaled) == KDC_UNSUPPORTED);
+    CHECK(kdc_decoder_configure(d, &premul) == KDC_INFO_READY);  // premul is not scaling
+    CHECK(kdc_decoder_configure(d, &f1) == KDC_INFO_READY);
+    std::vector<uint8_t> pixels(48 * 12, 0);
+    int32_t rows = 0;
+    CHECK(kdc_decoder_read(d, pixels.data(), pixels.size(), 48, 12, &rows) == KDC_FRAME_DONE);
+    kdc_decoder_free(d);
+}
+
+/* png.anim.interlaced.png: a VALID animation over an Adam7 base image —
+ * outside the managed decode scope (the unmanaged-feature verdict,
+ * KDC_UNSUPPORTED, sticky), never a decode and never a data error. */
+static void apng_interlaced_animation_refused(const char* test_data) {
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    push_file(d, (std::string(test_data) + "/images/png.anim.interlaced.png").c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_UNSUPPORTED);
+    CHECK(kdc_decoder_info(d, &info) == KDC_UNSUPPORTED);  // sticky
+    kdc_decoder_free(d);
+}
+
+/* I-1: the streaming regime entered pre-EOF must never serve the base
+ * image for another frame. The exact sequence: byte-wise pushes, at READY
+ * configure(frame 0) and read one row (the regime enters), push the rest,
+ * EOF, configure(frame 1) and read — the read must decode frame 1's own
+ * pixels (FRAME_DONE), never the base image; on the truncated fixture the
+ * same sequence must settle frame 1 TRUNCATED with the truthful partial
+ * rows, never FRAME_DONE. */
+static void apng_pre_eof_read_then_frame_switch(const char* test_data) {
+    struct Shape { const char* file; kdc_status verdict; int32_t rows; bool base_pixels; };
+    const Shape shapes[] = {
+        {"png.anim.two.png", KDC_FRAME_DONE, 12, false},
+        {"png.anim.truncated.png", KDC_TRUNCATED, 3, false},
+    };
+    for (const Shape& shape : shapes) {
+        const std::vector<uint8_t> file =
+            read_file((std::string(test_data) + "/images/").append(shape.file).c_str());
+        kdc_decoder* d = kdc_decoder_new();
+        CHECK(d != nullptr);
+        const kdc_output f0{0, 0, 0, 0}, f1{1, 0, 0, 0};
+        // Push to the first READY, enter the streaming regime with frame 0.
+        kdc_info info{};
+        bool ready = false;
+        size_t i = 0;
+        for (; i < file.size() && !ready; ++i) {
+            CHECK(kdc_decoder_push(d, file.data() + i, 1) == KDC_NEED_INPUT);
+            if (kdc_decoder_info(d, &info) == KDC_INFO_READY) ready = true;
+        }
+        CHECK(ready);
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+        const size_t stride = 48, size = stride * 12;
+        std::vector<uint8_t> rowbuf(stride, 0);
+        int32_t rows = -1;
+        const kdc_status first = kdc_decoder_read(d, rowbuf.data(), rowbuf.size(), stride, 1, &rows);
+        CHECK(first == KDC_NEED_INPUT || first == KDC_ROWS);
+        // Push the rest, signal EOF, switch to frame 1.
+        for (; i < file.size(); ++i)
+            CHECK(kdc_decoder_push(d, file.data() + i, 1) == KDC_NEED_INPUT);
+        kdc_decoder_eof(d);
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        CHECK(kdc_decoder_configure(d, &f1) == KDC_INFO_READY);
+        std::vector<uint8_t> frame1(size, 0), expected(size, 0);
+        CHECK(kdc_decoder_read(d, frame1.data(), size, stride, 12, &rows) == shape.verdict);
+        CHECK(rows == shape.rows);
+        // Each shape pins its own rect pixels: the complete frame's 8
+        // rows, the truncated frame's 3 truthful rows.
+        place_rect(expected, 12, 4, 4, 8,
+                   hex_pixels(shape.rows == 12 ? kTwoF1Pixels : kTruncatedF1Rows0To2));
+        CHECK(frame1 == expected);
+        kdc_decoder_free(d);
+    }
+}
+
+/* I-2 + I-3: palette frames. The fdAT datastreams inherit the base image's
+ * PLTE (and tRNS), so every frame ≥ 1 decodes through the palette (never a
+ * corrupt verdict) and carries the tRNS alpha per palette entry. */
+static void apng_palette_and_trns_frames(const char* test_data) {
+    // png.anim.palette.png: 12×12 palette base, 8×8 rect frame at (4,4).
+    // The palette index rule is (x + y) % 4; the palette is
+    // red/green/blue/yellow, all alphas 255.
+    kdc_decoder* d = open_image((std::string(test_data) + "/images/png.anim.palette.png").c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.frame_count == 2);
+    const size_t stride = 48, size = stride * 12;
+    int32_t rows = 0;
+    const kdc_output f1{1, 0, 0, 0};
+    CHECK(kdc_decoder_configure(d, &f1) == KDC_INFO_READY);
+    std::vector<uint8_t> frame1(size, 0);
+    CHECK(kdc_decoder_read(d, frame1.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    CHECK(rows == 12);
+    const auto px = [&frame1](int x, int y, int c) {
+        return frame1[(static_cast<size_t>(y) * 12 + x) * 4 + c];
+    };
+    // Rect pixel (4,4): index (4+4)%4 = 0 → red, opaque.
+    CHECK(px(4, 4, 0) == 250 && px(4, 4, 1) == 0 && px(4, 4, 2) == 0 && px(4, 4, 3) == 255);
+    // (5,4): index 1 → green; (6,4): index 2 → blue; (11,11): index (22)%4=2 → blue.
+    CHECK(px(5, 4, 0) == 0 && px(5, 4, 1) == 250 && px(5, 4, 3) == 255);
+    CHECK(px(6, 4, 2) == 250 && px(6, 4, 3) == 255);
+    CHECK(px(11, 11, 2) == 250 && px(11, 11, 3) == 255);
+    kdc_decoder_free(d);
+    // png.anim.trns.png: the same layout with tRNS alphas [0, 128, 255, 255].
+    kdc_decoder* t = open_image((std::string(test_data) + "/images/png.anim.trns.png").c_str());
+    CHECK(kdc_decoder_info(t, &info) == KDC_INFO_READY);
+    CHECK(kdc_decoder_configure(t, &f1) == KDC_INFO_READY);
+    std::vector<uint8_t> trns1(size, 0);
+    CHECK(kdc_decoder_read(t, trns1.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    const auto tpx = [&trns1](int x, int y, int c) {
+        return trns1[(static_cast<size_t>(y) * 12 + x) * 4 + c];
+    };
+    // (4,4): index 0 → alpha 0; (5,4): index 1 → alpha 128; (6,4): index 2 → 255.
+    CHECK(tpx(4, 4, 0) == 250 && tpx(4, 4, 3) == 0);
+    CHECK(tpx(5, 4, 1) == 250 && tpx(5, 4, 3) == 128);
+    CHECK(tpx(6, 4, 3) == 255);
+    kdc_decoder_free(t);
+}
+
+/* I-4: the spec's two single-frame layouts. The default image as the sole
+ * frame (fcTL 0 before IDAT, no fdAT) is a valid single-frame APNG whose
+ * frame 0 is the base image — with the spec's first-fcTL dispose
+ * normalization (PREVIOUS treated as BACKGROUND). The default image NOT
+ * part of the animation (the spec's second layout: IDAT, then fcTL 0 +
+ * one fdAT) is equally valid, and its frame 0 is the fdAT image — never
+ * the default image the old pre-IDAT requirement silently identified. */
+static void apng_default_image_layouts(const char* test_data) {
+    const size_t stride = 48, size = stride * 12;
+    int32_t rows = 0;
+    // stillonly: the default image is the sole frame; its fcTL says
+    // dispose PREVIOUS — normalized to BACKGROUND per the spec.
+    kdc_decoder* s = open_image((std::string(test_data) + "/images/png.anim.stillonly.png").c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(s, &info) == KDC_INFO_READY);
+    CHECK(info.frame_count == 1);
+    kdc_frame frame{};
+    CHECK(kdc_decoder_frame(s, 0, &frame) == KDC_INFO_READY);
+    CHECK(frame.width == 12 && frame.height == 12);
+    CHECK(frame.disposal == KDC_DISPOSE_BACKGROUND);  // PREVIOUS normalized
+    const kdc_output f0{0, 0, 0, 0};
+    CHECK(kdc_decoder_configure(s, &f0) == KDC_INFO_READY);
+    std::vector<uint8_t> base(size, 0);
+    CHECK(kdc_decoder_read(s, base.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    kdc_decoder_free(s);
+    // staticnotframe: the default image is NOT part of the animation; the
+    // sole frame is the fdAT image (a 12×6 rect at (0,0)) — a frame-0 read
+    // must deliver THAT image, never the default image.
+    kdc_decoder* n = open_image((std::string(test_data) + "/images/png.anim.staticnotframe.png").c_str());
+    CHECK(kdc_decoder_info(n, &info) == KDC_INFO_READY);
+    CHECK(info.frame_count == 1);
+    CHECK(kdc_decoder_frame(n, 0, &frame) == KDC_INFO_READY);
+    CHECK(frame.x == 0 && frame.y == 0 && frame.width == 12 && frame.height == 6);
+    CHECK(kdc_decoder_configure(n, &f0) == KDC_INFO_READY);
+    std::vector<uint8_t> frame0(size, 0);
+    CHECK(kdc_decoder_read(n, frame0.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+    // The frame's own pixels stand out against the default image: the
+    // frame rows are the tinted rect rows (row 0 differs from the base's
+    // row 0), and the frame rect covers the top half — row 6 is outside it.
+    // (`base` above is stillonly's decode — the same generator base image
+    // is staticnotframe's default image.)
+    bool differs = false;
+    for (int x = 0; x < 12; ++x)
+        if (frame0[x * 4] != base[x * 4] || frame0[x * 4 + 1] != base[x * 4 + 1]) { differs = true; break; }
+    CHECK(differs);  // frame 0's row 0 is the fdAT image's, not the base's
+    for (int x = 0; x < 12; ++x) {
+        CHECK(frame0[6 * stride + x * 4 + 3] == 0);   // outside the frame rect: zero fill
+        CHECK(frame0[11 * stride + x * 4 + 3] == 0);
+    }
+    kdc_decoder_free(n);
+}
+
+/* I-5: num_frames above the spec's unsigned-int range (0..2^31-1) and the
+ * ABI's int32 field refuses as malformed (a count the session cannot
+ * represent truthfully), sticky, never a negative frame_count. */
+static void apng_huge_frame_count_refused(const char* test_data) {
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    push_file(d, (std::string(test_data) + "/images/png.anim.hugeframes.png").c_str());
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_CORRUPT);
+    CHECK(info.frame_count == 0);  // no info on a failed open — never a negative count
+    kdc_frame frame{};
+    CHECK(kdc_decoder_frame(d, 0, &frame) == KDC_CORRUPT);
+    kdc_decoder_free(d);
+}
+
+/* FIX ROUND 2 — the three re-review findings, pinned at the session level.
+
+ * I-4 RESIDUE: the static-image-as-frame-0 animation (stillonly) must not
+ * settle its frame pre-EOF — the spec's determination (num_frames vs the
+ * final fcTL count) lands at stream end. Pre-EOF reads deliver canvas rows
+ * but stay NEED_INPUT; FRAME_DONE lands at EOF.
+ * N-1: a fcTL-designated frame 0 whose data is pending (layout 2, the fcTL
+ * after IDAT) must never stream the default image as its pixels — pre-EOF
+ * reads stay NEED_INPUT until the whole-frame path decodes the frame at
+ * end of stream; every readFrame(0) call delivers identical true pixels.
+ * N-2: an acTL with no fcTL (num_frames >= 1) is legally indeterminate
+ * pre-EOF (the info stays unreported — NEED_INPUT) and CORRUPT at end of
+ * stream — never "complete then corrupt". */
+static void apng_fix_round2_eof_truthfulness(const char* test_data) {
+    const size_t stride = 48, size = stride * 12;
+    int32_t rows = -1;
+    // I-4 residue: stillonly pre-EOF — rows stream, the frame never
+    // settles before end of stream.
+    {
+        const std::vector<uint8_t> file =
+            read_file((std::string(test_data) + "/images/png.anim.stillonly.png").c_str());
+        kdc_decoder* d = kdc_decoder_new();
+        CHECK(d != nullptr);
+        const kdc_output f0{0, 0, 0, 0};
+        kdc_info info{};
+        bool ready = false;
+        size_t i = 0;
+        for (; i < file.size() && !ready; ++i) {
+            CHECK(kdc_decoder_push(d, file.data() + i, 1) == KDC_NEED_INPUT);
+            if (kdc_decoder_info(d, &info) == KDC_INFO_READY) ready = true;
+        }
+        CHECK(ready);  // the layout-1 fcTL precedes IDAT: the headers are complete
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+        std::vector<uint8_t> all(size, 0);
+        // Push the rest chunk-wise, reading between pushes: every pre-EOF
+        // read must stay NEED_INPUT (or deliver rows under KDC_ROWS) —
+        // never FRAME_DONE, never a settled verdict. The streaming
+        // contract: each read writes THIS call's rows at dst[0..rows) —
+        // the caller advances the window (offset = delivered × stride).
+        bool saw_rows = false;
+        bool settled_pre_eof = false;
+        int32_t delivered = 0;
+        while (i < file.size()) {
+            size_t chunk = 64;
+            if (chunk > file.size() - i) chunk = file.size() - i;
+            CHECK(kdc_decoder_push(d, file.data() + i, chunk) == KDC_NEED_INPUT);
+            i += chunk;
+            if (delivered < 12) {
+                const kdc_status st = kdc_decoder_read(
+                    d, all.data() + static_cast<size_t>(delivered) * stride,
+                    size - static_cast<size_t>(delivered) * stride, stride, 12 - delivered, &rows);
+                if (st == KDC_ROWS) { saw_rows = true; delivered += rows; }
+                if (st == KDC_FRAME_DONE) settled_pre_eof = true;
+                CHECK(st == KDC_NEED_INPUT || st == KDC_ROWS);
+            }
+        }
+        CHECK(saw_rows);  // canvas rows streamed
+        CHECK(!settled_pre_eof);  // the acceptance never lands before EOF
+        CHECK(delivered == 12);  // every row crossed (truthful streaming rows)
+        kdc_decoder_eof(d);
+        // The acceptance lands at EOF only: the verdict settles over the
+        // rows that already crossed (the EOF read itself writes no new
+        // rows — the frame was fully delivered pre-EOF).
+        CHECK(kdc_decoder_read(d, all.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+        CHECK(rows == 0);
+        const std::vector<uint8_t> base_first_row = hex_pixels(kBaseFirstRowPixels);
+        CHECK(std::memcmp(all.data(), base_first_row.data(), base_first_row.size()) == 0);
+        kdc_decoder_free(d);
+    }
+    // N-1: layout 2 pre-EOF — the fcTL-designated frame 0 has no pixels to
+    // stream; the read stays NEED_INPUT (never the default image), and at
+    // EOF the whole-frame path decodes the frame's own pixels.
+    {
+        const std::vector<uint8_t> file =
+            read_file((std::string(test_data) + "/images/png.anim.staticnotframe.png").c_str());
+        kdc_decoder* d = kdc_decoder_new();
+        CHECK(d != nullptr);
+        const kdc_output f0{0, 0, 0, 0};
+        kdc_info info{};
+        bool ready = false;
+        size_t i = 0;
+        for (; i < file.size(); ++i) {
+            CHECK(kdc_decoder_push(d, file.data() + i, 1) == KDC_NEED_INPUT);
+            if (kdc_decoder_info(d, &info) == KDC_INFO_READY) { ready = true; break; }
+        }
+        CHECK(!ready);  // the frame-0 declaration is pending: no READY yet
+        // The suspended session: the info does not report and a read
+        // answers NEED_INPUT without a configure (nothing delivered,
+        // nothing written).
+        std::vector<uint8_t> nothing(size, 0x5a);
+        const std::vector<uint8_t> intact(nothing);
+        CHECK(kdc_decoder_read(d, nothing.data(), size, stride, 12, &rows) == KDC_NEED_INPUT);
+        CHECK(rows == 0 && nothing == intact);  // suspended: nothing delivered, nothing written
+        kdc_decoder_eof(d);
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_INFO_READY);
+        CHECK(kdc_decoder_read(d, nothing.data(), size, stride, 12, &rows) == KDC_FRAME_DONE);
+        CHECK(rows == 12);
+        // The frame's own pixels: the tinted rect rows — NOT the default image.
+        CHECK(nothing[0] == 0x9a && nothing[1] == 0x2f && nothing[2] == 0xcf);
+        for (int x = 0; x < 12; ++x)
+            CHECK(nothing[6 * stride + x * 4 + 3] == 0);  // outside the rect: zero fill
+        kdc_decoder_free(d);
+    }
+    // N-2: an acTL with no fcTL — legally indeterminate pre-EOF (the info
+    // stays unreported), CORRUPT at end of stream. One verdict, never
+    // "complete then corrupt".
+    {
+        const std::vector<uint8_t> file =
+            read_file((std::string(test_data) + "/images/png.anim.nofctl.png").c_str());
+        kdc_decoder* d = kdc_decoder_new();
+        CHECK(d != nullptr);
+        const kdc_output f0{0, 0, 0, 0};
+        kdc_info info{};
+        bool ready = false;
+        for (size_t i = 0; i < file.size(); ++i) {
+            CHECK(kdc_decoder_push(d, file.data() + i, 1) == KDC_NEED_INPUT);
+            if (kdc_decoder_info(d, &info) == KDC_INFO_READY) ready = true;
+        }
+        CHECK(!ready);  // "no fcTL yet" is legally indeterminate: no READY pre-EOF
+        std::vector<uint8_t> buf(size, 0x5a);
+        const std::vector<uint8_t> intact(buf);
+        CHECK(kdc_decoder_read(d, buf.data(), size, stride, 12, &rows) == KDC_NEED_INPUT);
+        CHECK(buf == intact);  // nothing delivered pre-EOF
+        kdc_decoder_eof(d);
+        CHECK(kdc_decoder_info(d, &info) == KDC_CORRUPT);
+        CHECK(kdc_decoder_configure(d, &f0) == KDC_CORRUPT);   // sticky
+        CHECK(kdc_decoder_read(d, buf.data(), size, stride, 12, &rows) == KDC_CORRUPT);
+        kdc_decoder_free(d);
+    }
+}
+
 int main(int argc, char** argv) {
-    const char* test_data = argc > 1 ? argv[1] : ".";
-    lifetime_is_safe();
+    const char* test_data = argc > 1 ? argv[1] : ".";    lifetime_is_safe();
     arguments_are_validated();
     null_arguments_are_rejected();
     frame_table_and_configure(test_data);
     profile_roundtrip(test_data);
     jpeg_planes_are_exposed(test_data);
+    jpeg_planes_minimum_is_rows_times_stride(test_data);
+    jpeg_planes_ignore_scale_and_region(test_data);
     sessions_are_independent(test_data);
     read_repeats_terminal_status(test_data);
     webp_error_keeps_padding(test_data);
-    cmyk_writes_nothing(test_data);
     animated_premul_maps_unsupported(test_data);
     reconfigure_redecodes(test_data);
     webp_resume_and_frameswitch_no_crash(test_data);
@@ -1962,7 +3329,10 @@ int main(int argc, char** argv) {
     rows_stream_before_eof(test_data);
     streaming_at_eof_matches_whole_frame(test_data);
     progressive_truncated_pre_eof_is_truncated(test_data);
-    cmyk_streams_as_unsupported(test_data);
+    cmyk_adobe_transform0_decodes_rgba(test_data);
+    cmyk_ycck_decodes_rgba(test_data);
+    cmyk_non_adobe_not_inverted(test_data);
+    cmyk_truncated_incomplete(test_data);
     post_eof_info_and_read_agree(test_data);
     truncated_png_delivers_partial_adam7(test_data);
     rejected_read_keeps_whole_frame_at_eof(test_data);
@@ -1970,6 +3340,20 @@ int main(int argc, char** argv) {
     lossless_jpeg_refuses_scale(test_data);
     profile_is_stream_metadata(test_data);
     configure_served_before_eof(test_data);
+    apng_two_frame_decodes(test_data);
+    apng_frame_metadata(test_data);
+    apng_repetition_mapping(test_data);
+    apng_static_png_unchanged(test_data);
+    apng_malformed_shapes_refuse(test_data);
+    apng_truncated_mid_fdat_incomplete(test_data);
+    apng_info_is_header_data(test_data);
+    apng_scaled_configure_refused(test_data);
+    apng_interlaced_animation_refused(test_data);
+    apng_pre_eof_read_then_frame_switch(test_data);
+    apng_palette_and_trns_frames(test_data);
+    apng_default_image_layouts(test_data);
+    apng_huge_frame_count_refused(test_data);
+    apng_fix_round2_eof_truthfulness(test_data);
     if (failures) std::printf("kodec_api: %d failure(s)\n", failures);
     else std::printf("kodec_api: OK\n");
     return failures ? 1 : 0;

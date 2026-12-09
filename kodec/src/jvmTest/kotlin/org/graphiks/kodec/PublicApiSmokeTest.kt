@@ -270,13 +270,29 @@ class PublicApiSmokeTest {
     }
 
     @Test
-    fun cmykSurfacesUnsupportedFeature() {
+    fun cmykDecodesThroughThePublicApi() {
+        // K1: the four-component JPEG decodes to RGBA (the UNSUPPORTED_FEATURE
+        // refusal this test used to pin is replaced by the SkCodec-captured
+        // parity, arbitrated by the corpus's common/jpeg.cmyk row).
         val dataDir = requireNotNull(System.getProperty("kodec.test.data"))
         val bytes = Files.readAllBytes(Path.of(dataDir, "images/jpeg.cmyk.jpeg"))
-        val thrown = assertFailsWith<ImageDecodingException> {
-            ImageDecoder.decode(Buffer().apply { write(bytes, 0, bytes.size) })
+        val image = ImageDecoder.decode(Buffer().apply { write(bytes, 0, bytes.size) })
+        assertEquals(ImageSize(6, 2), image.size)
+        // The first pixels of the capture (test-data/expected.json, jpeg.cmyk):
+        // opaque RGBA — R,G,B from the inverted-CMYK formula, alpha 255.
+        val expected = byteArrayOf(
+            0x00, 0x10, 0x20, 0xff.toByte(), 0x02, 0x02, 0x03, 0xff.toByte(),
+            0x18, 0x2d, 0x44, 0xff.toByte(), 0x1f, 0x25, 0x01, 0xff.toByte(),
+            0x3b, 0x58, 0x74, 0xff.toByte(), 0x4a, 0x03, 0x0f, 0xff.toByte(),
+        )
+        for (row in 0 until 2) {
+            for (i in expected.indices) {
+                assertEquals(
+                    expected[i], image.pixels[row * 6 * 4 + i],
+                    "pixel ($i, row $row)",
+                )
+            }
         }
-        assertEquals(DecodeError.UNSUPPORTED_FEATURE, thrown.reason)
     }
 
     @Test

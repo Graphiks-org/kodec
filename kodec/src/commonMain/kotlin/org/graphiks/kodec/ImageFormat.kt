@@ -7,10 +7,10 @@ package org.graphiks.kodec
  * - [PNG], [JPEG] and [WEBP] decode through the native engine and encode
  *   through the native encoders.
  * - [GIF], [BMP], [ICO] and [WBMP] decode through the pure-Kotlin engines
- *   (ICO entries carrying an embedded PNG image refuse as
- *   [DecodeError.UNSUPPORTED_FEATURE]: kodec has no Kotlin PNG decoder — a
- *   documented, reversible gap). Encoding is not offered for them
- *   ([canEncode] is `false`).
+ *   (an ICO entry whose payload is an embedded PNG image decodes through the
+ *   same native PNG route a top-level PNG streams through; an entry carrying an
+ *   RLE-compressed DIB refuses as [DecodeError.UNSUPPORTED_FEATURE]). Encoding
+ *   is not offered for them ([canEncode] is `false`).
  */
 public enum class ImageFormat(
     /** The IANA media type of the format. */

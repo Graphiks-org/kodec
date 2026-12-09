@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #include <cstdio>
@@ -20,6 +21,10 @@ namespace kodec {
  * into payload bytes. IEND terminates even if partial. */
 inline uint32_t be32(const uint8_t* p) {
     return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+}
+
+inline uint32_t be16(const uint8_t* p) {
+    return (uint32_t(p[0]) << 8) | p[1];
 }
 
 struct Chunk {
@@ -104,6 +109,130 @@ inline void transforms(png_structp p, png_infop i) {
  * png_backend.cpp next to its only other user, open_png. */
 std::vector<uint8_t> raw_icc(const uint8_t* data, size_t size);
 
+/* ── The APNG animation scan (acTL/fcTL/fdAT) ─────────────────────────
+ * One definition for both PNG paths (the engine's open_png and the
+ * session's PngStream): the chunk walk each of them already runs feeds
+ * complete chunks to ApngScan::feed, which builds the frame table and
+ * settles the animation's malformed-shape verdicts. The rules follow the
+ * APNG specification:
+ *   - the acTL must be complete, after IHDR and before IDAT, exactly 8
+ *     payload bytes, at most once; num_frames is 0-invalid and the spec
+ *     caps its "unsigned int" at 2^31-1, so a count outside that range
+ *     (or beyond the ABI's int32) refuses the file as malformed;
+ *   - fcTL/fdAT sequence numbers are consecutive from 0 (the fdAT gap is
+     the malformed shape), a second fcTL before IDAT is a lie about the
+     base frame, an fcTL carrying a frame beyond num_frames proves the
+ *     acTL lies (the violating chunk settles the verdict);
+ *   - every frame must lie within the IHDR canvas with a positive size,
+ *     dispose_op ≤ 2 and blend_op ≤ 1; the default image's fcTL (the one
+ *     before IDAT) must cover the whole canvas at (0,0); the first fcTL's
+ *     dispose_op PREVIOUS is treated as BACKGROUND;
+ *   - the default image MAY or MAY NOT be part of the animation: an fcTL
+ *     before IDAT makes it frame 0 (its datastream is the IDAT); an
+ *     animation whose first fcTL comes after the IDAT chunks has all its
+ *     frames in fdAT chunks, and the default image belongs to no frame;
+ *   - a COMPLETE container (IEND reached) carrying fewer frames than
+ *     declared settles the lie; a truncated container stays a truncation
+ *     (the frames it delivered still decode).
+ * The verdicts are Status values the caller latches as its definitive
+ * verdicts: InvalidInput (malformed, KDC_CORRUPT) and Unimplemented (a
+ * valid animation over an interlaced base image — outside the managed
+ * pixel-format scope, KDC_UNSUPPORTED).
+ *
+ * The frame metadata uses the engine's internal FrameMeta convention
+ * (codec_backend.h): disposal 1/2/3 = keep/background/previous and blend
+ * 0/1 = srcOver/src — the facade's existing kdc_frame mapping (kodec_api)
+ * converts them so that dispose_op 0/1/2 → KDC_DISPOSE_NONE/BACKGROUND/
+ * PREVIOUS and blend_op 0/1 → KDC_BLEND_SOURCE/OVER hold numerically.
+ * duration_ms = delay_num·1000 / (delay_den ? delay_den : 100), plain
+ * integer division (the GIF GCE delay mapping's exact-integer style),
+ * clamped to INT32_MAX. num_plays counts TOTAL plays per the spec; kodec's
+ * repetition is EXTRA loop iterations (the WebP sibling's semantics):
+ * num_plays 0 → −1, N ≥ 1 → N−1 (clamped to INT32_MAX). Every frame is
+ * independent: required_frame −1.
+ *
+ * The fdAT payloads (sequence numbers stripped) accumulate into one
+ * buffer; each frame's datastream is the span [data_begin, data_end).
+ * The base image's PLTE and tRNS payloads are captured verbatim: each
+ * frame "inherits every property specified by any critical or ancillary
+ * chunk before the first IDAT" (the APNG spec), and the synthetic
+ * single-image stream a frame decodes through carries them. */
+struct ApngFrame {
+    size_t data_begin = 0, data_end = 0;  // the frame's zlib stream in ApngScan::data
+};
+
+struct ApngScan {
+    bool active = false;          // a complete, well-formed acTL was parsed
+    uint32_t num_frames = 0;
+    uint32_t num_plays = 0;
+    uint32_t expected_seq = 0;    // the next fcTL/fdAT sequence number
+    bool saw_idat = false;        // frame 0's fcTL must precede it
+    /* TRUE only once an fcTL BEFORE IDAT has been fed: the default image
+     * is that fcTL's frame 0. FALSE while the frame-0 identity is
+     * undetermined (no fcTL yet — the spec's second layout legitimately
+     * declares every frame after the IDAT chunks) and for every frame the
+     * default image does not carry. The streaming regime gates on it:
+     * until TRUE, the canvas rows are nobody's frame pixels. */
+    bool default_image_is_frame0 = false;
+    int canvas_width = 0, canvas_height = 0;  // the IHDR canvas (set at IHDR)
+    std::vector<ApngFrame> frame_data;
+    std::vector<FrameMeta> frames;
+    std::vector<uint8_t> data;    // concatenated fdAT payloads, sequence numbers stripped
+    std::vector<uint8_t> plte;    // the base image's PLTE payload (captured verbatim)
+    std::vector<uint8_t> trns;    // the base image's tRNS payload (captured verbatim)
+
+    /* num_plays is the TOTAL play count; repetition is EXTRA loops (the
+     * WebP sibling's semantics — the controller ruling): 0 → −1, N ≥ 1 →
+     * N−1, clamped to the int32 the ABI carries. */
+    int repetition() const {
+        if (num_plays == 0) return -1;
+        const uint64_t extra = uint64_t(num_plays) - 1;
+        return extra > uint64_t(std::numeric_limits<int32_t>::max())
+                   ? std::numeric_limits<int32_t>::max() : int(extra);
+    }
+
+    /* Feed one COMPLETE chunk of the walked container. Returns Success
+     * (fact gathered), InvalidInput (malformed animation) or Unimplemented
+     * (valid animation, interlaced base). Chunks the scan does not own
+     * (IHDR sets the canvas; IDAT marks the base frame's position) return
+     * Success. The canvas dimensions must be set (from the IHDR) before
+     * the first fcTL — PNG order guarantees it. */
+    Status feed(const Chunk& chunk, const uint8_t* data_bytes);
+};
+
+/* The animation verdict at the IDAT transition: an active scan over an
+ * interlaced base image is outside the managed pixel-format scope (a
+ * valid animation, so the unmanaged-feature verdict, not a data error).
+ * Whether the base frame's fcTL has arrived is NOT checked here — the
+ * spec's second layout puts every fcTL after the IDAT chunks; the
+ * declared-vs-delivered count settles at the complete container.
+ * Success continues the open. */
+Status apng_at_idat(const ApngScan& scan, int interlace_type);
+
+/* The animation verdict at a COMPLETE container (IEND fed): every declared
+ * frame must be present. */
+Status apng_settled(const ApngScan& scan);
+
+/* Decode one APNG frame's zlib datastream (the concatenated fdAT payload,
+ * sequence numbers stripped — ApngScan::data[begin, end)) as a standalone
+ * image of the frame's geometry under the base image's pixel format: a
+ * synthetic single-image PNG (signature, IHDR with the frame's size, the
+ * data as IDAT — deliberately no IEND, see below) through the same libpng
+ * progressive policy as the base frame, so the corpus-pinned conversion
+ * set (png_policy::transforms) converts every pixel format identically.
+ * dst receives the tight w×4×h RGBA image, prefilled like the engine's
+ * decode target (zeros, or opaque alpha when the base image is opaque);
+ * *decoded_rows receives the rows libpng actually combined. Truncated
+ * frame data settles IncompleteInput over the rows decoded; a pixel-phase
+ * png_error settles ErrorInInput; bad_alloc propagates (transient).
+ * Declared here, defined in png_backend.cpp next to read_pixels' policy —
+ * both engines (PngDecoder and PngStream) serve their frame reads through
+ * it. */
+Status apng_decode_frame(const uint8_t* zdata, size_t size, int frame_width, int frame_height,
+                         int depth, int color_type, bool opaque, const std::vector<uint8_t>* plte,
+                         const std::vector<uint8_t>* trns, std::vector<uint8_t>& dst,
+                         int* decoded_rows);
+
 /* Origin of the first valid eXIf chunk after IHDR within the given span:
  * EXIF 1..8, 1 when absent or malformed. The streaming session calls it
  * on the pre-IDAT prefix [D6: a late eXIf is ignored]; the legacy
@@ -145,11 +274,13 @@ int exif_origin(const uint8_t* data, size_t size);
  * at end of stream); OutOfMemory — transient BY CONTRACT, like the
  * JPEG stream: libpng's state is discarded wholesale, the feed restarts
  * from byte 0 on the next call (the input retains the whole stream); or a
- * definitive verdict (Unimplemented: acTL before IDAT, the engine's
- * open_png animation scan; InvalidInput: malformed IHDR; LimitExceeded:
- * dimensions outside the engine's open envelope — the session maps it
- * to KDC_LIMIT). A definitive verdict is sticky; the session
- * reports it identically at end of stream.
+ * definitive verdict (InvalidInput: malformed IHDR or a malformed
+ * animation — an acTL lie about the frames, a sequence gap, an animation
+ * without its base frame; Unimplemented: a valid animation over an
+ * interlaced base image, outside the managed pixel-format scope;
+ * LimitExceeded: dimensions outside the engine's open envelope — the
+ * session maps it to KDC_LIMIT). A definitive verdict is sticky; the
+ * session reports it identically at end of stream.
  *
  * All state lives in public fields following the engine's ReadState
  * pattern: the libpng callbacks (png_stream.cpp) receive the stream
@@ -199,13 +330,56 @@ private:
 public:
     /* Decoder over the staged pixels (the session serves read from it
        after end of stream). metadata() is valid once progress() returned
-       true; frame_count/repetition_count are the Decoder defaults (a
-       static image: 1 frame, 0 extra loops). */
+       true; frame_count/repetition_count carry the animation facts (an
+       acTL before IDAT) or the static defaults (1 frame, 0 extra
+       loops). */
     const Metadata& metadata() const override { return metadata_; }
     Status decode_rgba(uint8_t* dst, size_t size, size_t stride) override;
     /* Final-pass rows combined so far; the session reports it as the
        delivered row count when the verdict is not Success. */
-    int decoded_rows() const override { return rows_complete_; }
+    int decoded_rows() const override { return last_decode_rows_; }
+    /* The animation surface (the WebP mirror): 1 frame / 0 repetition for
+       a static image; the acTL facts for an animated one. frame_count is
+       the DECLARED count (the acTL precedes IDAT — a header fact, so the
+       pre-EOF info equals the at-EOF one); frame_info holds the frames
+       the container actually delivered. */
+    int frame_count() const override { return anim_.active ? int(anim_.num_frames) : 1; }
+    int repetition_count() const override { return anim_.active ? anim_.repetition() : 0; }
+    bool frame_info(int index, FrameMeta* out) const override {
+        if (!anim_.active || index < 0 || index >= int(anim_.frames.size()) || !out) return false;
+        *out = anim_.frames[index];
+        return true;
+    }
+    /* One frame's RAW rect pixels at the rect position of the canvas-size
+       dst (the compositor is the consumer's job — Phase B). Frame 0 is
+       the default image when the animation declared it (an fcTL before
+       IDAT); otherwise every frame — frame 0 included — inflates its own
+       fdAT datastream through the shared apng_decode_frame. */
+    Status decode_frame_rgba(uint8_t* dst, size_t size, size_t stride, int index) override;
+
+    /* Whether frame 0's pixels are the default image (the base decode).
+       TRUE for a static image and for an animation that declared the
+       default image as frame 0 (an fcTL before IDAT — fed before the IDAT
+       header, so the answer is settled at regime entry). FALSE while the
+       frame-0 identity is undetermined (no fcTL yet) and for an animation
+       whose frames live entirely in fdAT chunks (the spec's "default
+       image not part of the animation" layout) — the facade gates the
+       streaming regime on it: until TRUE, the canvas rows are nobody's
+       frame pixels, and a frame whose data is pending stays suspended
+       until the whole-frame path decodes it at end of stream. */
+    bool frame0_is_default_image() const { return !anim_.active || anim_.default_image_is_frame0; }
+
+    /* Whether an acTL made this an animated PNG session (the streaming
+       regime's completion rule: an animation's frame settles at end of
+       stream — the num_frames-vs-fcTL-count determination is a
+       whole-stream property — while a static image's rows decide, as the
+       corpus pins). */
+    bool animated() const { return anim_.active; }
+
+    /* The IDAT header was walked (the canvas geometry is known): the
+       end-of-stream open arms the deferred canvas from it, whether or
+       not the animation's readiness has settled. */
+    bool header_seen() const { return header_ok_; }
 
     struct PngOwner;  // libpng read struct; defined in png_stream.cpp
 
@@ -219,8 +393,9 @@ public:
     size_t fed_ = 0;
     size_t walk_pos_ = 8;
     bool walk_ihdr_ = false, walk_plte_ = false, walk_idat_ = false;
-    bool feeding_done_ = false;   // IEND processed by libpng, or a pixel error
-    bool aborted_ = false;        // header-phase png_error: no further feeding
+    bool feeding_done_ = false;        // IEND processed by libpng, or a pixel error
+    bool container_complete_ = false;  // true only when libpng processed IEND
+    bool aborted_ = false;             // header-phase png_error: no further feeding
 
     Status status_ = Status::IncompleteInput;  // the header verdict
     bool definitive_ = false;     // Unimplemented / InvalidInput / Limit: sticky
@@ -230,6 +405,19 @@ public:
     size_t idat_offset_ = 0;      // where the IDAT chunk starts
     bool dims_parsed_ = false;    // a complete IHDR payload was walked
     uint32_t dims_width_ = 0, dims_height_ = 0;  // raw IHDR dimensions
+    int dims_depth_ = 8, dims_color_type_ = 6, dims_interlace_ = 0;  // raw IHDR pixel format
+
+    /* The animation scan (png_stream.h): fed every complete chunk the walk
+     * reaches; the animation's verdicts settle here and the frame table
+     * serves the session's frame surface at end of stream. The fdAT
+     * payloads accumulate into the scan's own buffer — the ring is
+     * released at open, the stream must own its frames' bytes. */
+    ApngScan anim_;
+
+    /* Rows of the LAST decode this engine served (the base canvas rows for
+     * decode_rgba, the frame's decoded rows for a frame read): the facade
+     * reports truthful delivered rows from it. */
+    int last_decode_rows_ = 0;
 
     /* Metadata at the IDAT transition; the staging canvas and decoder
        state, armed later by arm_canvas(). */

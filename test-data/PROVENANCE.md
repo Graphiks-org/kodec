@@ -78,6 +78,18 @@ decode oracles — not part of the as-is import above:
 - `images/webp.20x20.webp`: the same solid colour as a lossless WebP
   (libwebp): exact colour at every scale.
 
+Generated for the owned ICC profile compiler (task K4, 2026-12-08) —
+`icc-golden/` is not part of the as-is import either:
+
+- `icc-golden/{srgb,display-p3,adobe-rgb}.icc`: the minimal ICC v2 profiles
+  the owned compiler emits (`IccProfile.srgb` / `displayP3` / `adobeRgb`,
+  572 and 572 and 548 bytes — the piecewise type 4 TRC payload carries all
+  seven ICC parameters, the pure-gamma type 0 payload one). Written and
+  byte-pinned by the JVM suite
+  (`IccProfileTest.goldenFilesMatchCompilerOutput`); this inventory pins
+  their bytes, and the native littleCMS2 oracle (`icc_lcms_test`, TEST-only)
+  reads them through lcms2 against independently computed primaries.
+
 Generated for the final-review fix wave (2026-12-01), as the lossless-JPEG
 scale-refusal oracle — not part of the as-is import above:
 
@@ -86,3 +98,122 @@ scale-refusal oracle — not part of the as-is import above:
   the same solid P6 PPM. Pins the configure-time refusal of a scaled
   request (lossless JPEG has no DCT scale: KDC_UNSUPPORTED) and the exact
   identity decode.
+
+Generated for the CMYK/YCCK decode round (2026-12-08), as decode inputs and
+original-oracle expectations for four-component JPEG — not part of the
+as-is import above:
+
+- `images/jpeg.cmyk.adobe0.jpeg`, `images/jpeg.cmyk.ycck.jpeg`,
+  `images/jpeg.cmyk.raw.jpeg`, `images/jpeg.cmyk.truncated.jpeg`: four
+  deterministic 32×32 four-component JPEGs (LCG(42) CMYK noise, baseline
+  SOF0, quality 92, 1×1 sampling), written by `scripts/gen_cmyk_fixtures.py`:
+  an APP14 Adobe transform=0 CMYK file (Pillow), an APP14 Adobe transform=2
+  YCCK file (the same CMYK values through the vendored, revision-locked
+  reference libjpeg), the Adobe file with its APP14 marker spliced out
+  (component bytes otherwise identical), and the Adobe file cut at 3/5 of
+  the entropy-coded scan (no EOI).
+- The `decode` expectations of the four `jpeg.cmyk.*` cases in
+  `cases.json`/`expected.json` were captured from the original oracle (the
+  predecessor harness's SkCodec consumer, built per its own documented
+  procedure) and are not regenerable here. Before capture, the consumer
+  build replayed the five committed JPEG cases (`jpeg.rgb`, `jpeg.cmyk`,
+  `jpeg.gray`, `jpeg.progressive`, `jpeg.truncated`) byte-identically to
+  their committed expectations.
+- The `jpeg.cmyk` case's `unsupportedRequest` was cleared: the refusal it
+  recorded is the behaviour this round replaces; its pixel expectations
+  (captured with the original import) are unchanged and now arbitrated.
+
+## PNG-payload ICO decode round (2026-12-08)
+
+Generated for the PNG-typed-ICO decode round, as decode inputs and
+original-oracle expectations for ICO entries whose payload is an embedded
+PNG image — not part of the as-is import above:
+
+- `images/ico.mixed.ico`: one 5354-byte icon carrying two BMP entries
+  (16×16 8-bpp palette, 32×32 32-bpp alpha, hand-built DIBs) and two
+  Pillow-written PNG payloads (64×64, 128×128), stored smallest-first —
+  written by `scripts/gen_ico_fixtures.py` (Pillow 13.0.0; the committed
+  bytes are the pin).
+- `images/ico.png.truncated.ico`: one entry declaring a 64×64 PNG payload
+  whose file ends at 3/5 of the payload — the directory's `bytesInRes`
+  extends past end of stream (the entry's window holds only a prefix).
+- `images/ico.png.lying.ico`: one entry whose directory declaration says
+  32×32 while the embedded PNG's IHDR declares 64×64 — a complete window
+  (IEND present) whose IDAT carries two valid scanlines and then corrupt
+  image data.
+- The `decode` expectations of the `ico.mixed` case in
+  `cases.json`/`expected.json` were captured from the original oracle (the
+  predecessor harness's SkCodec consumer, built per its own documented
+  procedure) and are not regenerable here. Before capture, the consumer
+  build replayed eight committed corpus rows (`jpeg.rgb`, `jpeg.gray`,
+  `jpeg.cmyk.adobe0`, `jpeg.cmyk.ycck`, `jpeg.truncated`, `png.rgba`,
+  `png.icc`, `webp.lossy`) byte-identically to their committed
+  expectations (8/8, each row's own capture padding).
+- `ico.png.truncated.ico` and `ico.png.lying.ico` are engine-fixture
+  inputs only (no corpus rows): the original oracle refuses the truncated
+  window at open (`IncompleteInput`) while the per-entry decode settles it
+  at the frame read (the design §6.5 granularity), and the lying entry's
+  mid-inflate failure leaves a decoder-defined partial-row count (the
+  original oracle 0 rows, kodec's own route 1) — both shapes are pinned by
+  kodec's own truthful-verdict tests, not by oracle parity.
+
+## Animated-PNG decode round (2026-12-08)
+
+Generated for the animated-PNG decode round, as decode inputs and kodec-pinned
+expectations for the acTL/fcTL/fdAT container — not part of the as-is import
+above:
+
+- `images/png.anim.two.png`, `png.anim.three.png`, `png.anim.plays7.png`,
+  `png.anim.statictwin.png`, `png.anim.nofctl.png`, `png.anim.seqgap.png`,
+  `png.anim.lying.more.png`, `png.anim.lying.fewer.png`,
+  `png.anim.truncated.png`, `png.anim.interlaced.png`: ten deterministic
+  12×12 RGBA containers written by `scripts/gen_apng_fixtures.py` (the chunks
+  are hand-assembled — the PNG chunk layout libpng writes; Pillow confirmed
+  the structure of the valid animations at generation time). Two valid
+  animations (dispose/blend/delay variations, sub-rect frames), one plain
+  static twin of the same base image, the review-focus malformations (a
+  declared animation without frames, a datastream sequence gap, an acTL
+  lying about `num_frames` in both directions), a container cut mid-fdAT,
+  and a valid animation whose IHDR declares Adam7 interlacing on a
+  datastream that is not Adam7-encoded (the fixture sets the IHDR byte
+  only — the rows are the static twin's plain filtered rows; the interlace
+  refusal's pin, outside the managed pixel-format scope). The committed
+  bytes are the pin.
+- The `png.anim.*` case rows in `cases.json`/`expected.json` are kodec's own
+  truthful-verdict pins, NOT original-oracle captures: the oracle serves
+  only a static view of these containers, so the rows pin kodec's verdicts
+  (the frame-0 pixels equal the static twin's decode, which the original
+  oracle's `png.animated` capture already arbitrated for the shared base
+  image). The `png.animated` case's `unsupportedRequest` was cleared: the
+  refusal it recorded is the behaviour this round replaces; its pixel
+  expectations (captured with the original import) are unchanged and now
+  arbitrated as frame 0.
+- Fix rounds (still 2026-12-08): the corpus row `png.anim.nofctl` —
+  Review Focus 3's first shape (an acTL, no fcTL anywhere) — carries its
+  truthful open cell, `InvalidInput`: the spec's second layout (the
+  default image not part of the animation — every fcTL after IDAT) makes
+  "no fcTL yet" legally indeterminate at the headers, so the session
+  withholds its info pre-EOF and the declared frame's absence settles
+  CORRUPT at end of stream (the probe drives the suspended session to EOF
+  and the verdict throws through it). `png.anim.hugeframes` (num_frames
+  above the spec's unsigned-int range) refuses at the acTL scan, before
+  any READY — a different class (the range refusal), so both rows are
+  carried beside each other. The corpus carries six `png.anim.*` rows in
+  total: the three valid animations (`two`, `three`, `plays7`), the
+  truncated container, the no-fcTL shape, and the huge count — each with
+  its truthful open/decode cells. The malformed shapes whose verdicts
+  surface mid-container or only at end of stream (the datastream sequence
+  gap, the acTL lying about `num_frames` in either direction) are
+  native-session pins (kodec_api_test / ApngPublicTest), not corpus rows;
+  the remaining engine-fixture pins are the static twin and the
+  interlaced shape.
+- More fix-round fixtures (same generator, same pin discipline):
+  `png.anim.palette.png` and `png.anim.trns.png` (a valid animation over an
+  8-bpp palette base, the latter with per-entry tRNS alphas — the fdAT
+  frames inherit PLTE/tRNS per the spec), `png.anim.stillonly.png`
+  (num_frames 1 with the default image as the sole frame, its fcTL carrying
+  dispose_op PREVIOUS — the spec's first-fcTL normalization pin),
+  `png.anim.staticnotframe.png` (the default image NOT part of the
+  animation — the spec's second layout — whose sole frame is an fdAT
+  frame), and `png.anim.hugeframes.png` (num_frames above the spec's
+  unsigned-int range, refused as malformed).

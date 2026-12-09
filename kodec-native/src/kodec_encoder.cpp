@@ -24,6 +24,29 @@
 #include <new>
 #include <vector>
 
+/* The encoder session's dedicated fault-variant sites (K5c, test-only).
+ *
+ * In the FAULT builds — the C++ fault-matrix binary and the libkodec_fault
+ * variant, the only targets that define KODEC_FAULT_SITES — the session's
+ * own allocation calls rename onto the shared fault core's per-site
+ * allocators (tests/fault_core.h): one named id per armed-leaf site, so
+ * the encoder sweep denies each site by name and occurrence instead of by
+ * global allocation order (which counted whatever the harness itself
+ * allocated inside the window). In the SHIPPING build KODEC_FAULT_SITES
+ * is never defined: the macros expand to the plain allocator calls, no
+ * fault header is included and no fault symbol exists in libkodec — the
+ * shipped bytes and exports are exactly the pre-K5c ones. */
+#if defined(KODEC_FAULT_SITES)
+#include "fault_core.h"
+#define KDC_ENC_SESSION_NEW() fault::site_new<EncoderSession>(fault::kSiteEncSessionNew)
+#define KDC_ENC_MALLOC(site, n) fault::site_alloc((site), (n), fault::C_TIER)
+#define KDC_ENC_REALLOC(site, p, n) fault::site_realloc((site), (p), (n), fault::C_TIER)
+#else
+#define KDC_ENC_SESSION_NEW() new EncoderSession
+#define KDC_ENC_MALLOC(site, n) std::malloc(n)
+#define KDC_ENC_REALLOC(site, p, n) std::realloc((p), (n))
+#endif
+
 namespace {
 using kodec::Status;
 
@@ -52,11 +75,22 @@ using kodec::Status;
  * deflate runs inside the first write's leaf for the same reason (its zlib
  * allocations go through the same allocator), into a session-owned staging
  * buffer; on the OOM abandon path the staging is freed from the error handler
- * (heap-stable) while libpng/zlib state is intentionally abandoned — a
- * bounded, documented leak (202 656 B by the reviewer's computation from the
- * vendored zlib at the locked revision with libpng's defaults —
- * deflate_state 6 048 + window 65 536 + prev 65 536 + head 65 536; ABI-
- * dependent, MSVC's 32-bit long shrinks deflate_state) that beats a signal. The caller-visible contract for that path is the sticky
+ * (heap-stable). The third-party state the unwind crosses is RELEASED, not
+ * abandoned: a denial landing inside the vendored zlib's deflateInit2 would
+ * otherwise orphan the half-built deflate_state. The release is EXACT BY
+ * CONSTRUCTION — the init's blocks are recorded session-side as they are
+ * handed out and the abort frees exactly those, because plain deflateEnd on
+ * the half-built state is not safe (this zlib assigns each buffer pointer
+ * immediately after allocating it and never clears the rest, so its TRY_FREE
+ * walk would free the unassigned fields' garbage — measured: a wild free
+ * that SEGVs the sanitizer runtimes). Two release paths: the iCCP stream
+ * rolls back through iccp_release in its allocator's failure path, and
+ * libpng's IDAT stream (allocating through the session-recorded wrapper
+ * zalloc installed by kodec_png_zstream_harden) is released at the landing
+ * pad before the destroy through kodec_png_zstream_release, compiled into
+ * the codec_png target where pngpriv.h is readable; both NULL the state so
+ * the destroy's gated deflateEnd refuses and frees nothing twice.
+ * The caller-visible contract for the path is the sticky
  * KDC_OUT_OF_MEMORY. */
 
 constexpr int32_t kMaxDimension = 1000000;    // libpng's default user limit
@@ -147,6 +181,23 @@ struct EncoderSession {
     // session-owned, freed from the guards and the session).
     uint8_t* staging = nullptr;
     size_t staging_size = 0;
+    // The in-flight deflate block registries — the EXACT release of a
+    // half-built stream. The vendored zlib assigns each buffer pointer
+    // (window/prev/head/pending_buf) immediately after allocating it and
+    // never clears the ones a mid-init abort has not reached, so a rollback
+    // must free the blocks the init actually RECEIVED — deflateEnd's
+    // TRY_FREE walk would free the unassigned fields' garbage (measured: a
+    // wild free that SEGVs the sanitizer runtimes; macOS's zone-checked
+    // real_free merely ignores it, hiding the bug from the darwin builds).
+    // PNG: the wrapped zstream allocators (kodec_png_wrap_alloc, installed
+    // by kodec_png_zstream_harden at create); iCCP: iccp_zalloc's own
+    // allocator. Both registries reset when their init starts and clear
+    // when it ends; deflateEnd through the wrappers unrecords as it frees.
+    static constexpr int kDeflateBlockCap = 8;  // the init allocates 5: state, window, prev, head, pending_buf
+    void* png_wrap_blocks[kDeflateBlockCap] = {};
+    int png_wrap_count = 0;
+    void* iccp_blocks[kDeflateBlockCap] = {};
+    int iccp_block_count = 0;
 
     // JPEG (embedded zero-init; created at the first write's leaf — libjpeg's
     // jmem failures raise JERR_OUT_OF_MEMORY through the error manager, which
@@ -173,7 +224,7 @@ void jpeg_dest_init(j_compress_ptr c) {
     auto* d = reinterpret_cast<EncoderSession::JpegDest*>(c->dest);
     EncoderSession* s = d->session;
     const size_t capacity = 4096;
-    s->out = static_cast<uint8_t*>(std::malloc(capacity));
+    s->out = static_cast<uint8_t*>(KDC_ENC_MALLOC(fault::kSiteEncJpegDestInit, capacity));
     if (!s->out) {
         s->oom = true;
         s->leaf_status = Status::OutOfMemory;
@@ -194,7 +245,7 @@ boolean jpeg_dest_empty(j_compress_ptr c) {
         longjmp(s->jerr.jump, 1);
     }
     const size_t capacity = used * 2;
-    auto* next = static_cast<uint8_t*>(std::realloc(s->out, capacity));
+    auto* next = static_cast<uint8_t*>(KDC_ENC_REALLOC(fault::kSiteEncJpegDestGrow, s->out, capacity));
     if (!next) {
         s->oom = true;
         s->leaf_status = Status::OutOfMemory;
@@ -226,15 +277,19 @@ Status jpeg_leaf_status(const JpegErrorLocal& e) {
     return Status::InternalError;
 }
 
-/* The zlib allocator of the encode: while a leaf is ARMED it never returns
+/* libpng's own allocator (the zstream's is the session-recorded wrapper
+ * kodec_png_wrap_alloc, installed by kodec_png_zstream_harden — see the
+ * registry note in the session comment): it serves libpng's direct blocks
+ * (row_buf, prev_row, the compression buffer list) with the same site and
+ * the same policy. While a leaf is ARMED it never returns
  * NULL — a failure latches OOM and png_errors into the armed leaf (R2: the
  * vendored zlib's deflateInit2 zmemzeros its window/prev without a NULL
- * check, so a NULL here would signal; the png_error longjmp unwinds only C
+ * check, so a NULL into that init would signal; the png_error longjmp unwinds only C
  * frames, which hold no destructors). Outside a leaf (create) it returns NULL
  * normally: the create path answers NULL. */
 void* encoder_png_malloc_fn(png_structp p, png_alloc_size_t size) {
     auto* s = static_cast<EncoderSession*>(png_get_mem_ptr(p));
-    void* ptr = std::malloc(size);
+    void* ptr = KDC_ENC_MALLOC(fault::kSiteEncPngAlloc, size);
     if (!ptr && s) {
         s->oom = true;
         s->leaf_status = Status::OutOfMemory;
@@ -244,15 +299,30 @@ void* encoder_png_malloc_fn(png_structp p, png_alloc_size_t size) {
 }
 void encoder_png_free_fn(png_structp, void* ptr) { std::free(ptr); }
 
+/* The exact release of the iCCP stream's recorded blocks (the session
+ * registry note above): frees what the init actually received — the state
+ * struct first, then whichever buffers were assigned — and clears the
+ * registry. Never reads the state's unassigned fields. */
+void iccp_release(EncoderSession* s) {
+    while (s->iccp_block_count > 0) std::free(s->iccp_blocks[--s->iccp_block_count]);
+}
+
 /* The zlib-side allocator pair for the iCCP deflate (opaque = the session):
  * under the armed leaf the same never-NULL rule holds — a failure latches OOM
- * and png_errors into the leaf. */
+ * and png_errors into the leaf. Successes are recorded session-side; the
+ * failure path releases exactly those blocks (a denial INSIDE deflateInit2
+ * orphans the half-built deflate_state unless rolled back here — the longjmp
+ * abandons the leaf-local frame that owns the z_stream) and never lets the
+ * unwind cross an unrolled-back partial state. */
 void* iccp_zalloc(void* opaque, uInt items, uInt size) {
     auto* s = static_cast<EncoderSession*>(opaque);
-    void* ptr = std::malloc(size_t(items) * size_t(size));
+    void* ptr = KDC_ENC_MALLOC(fault::kSiteEncIccpZalloc, size_t(items) * size_t(size));
+    if (ptr && s && s->iccp_block_count < EncoderSession::kDeflateBlockCap)
+        s->iccp_blocks[s->iccp_block_count++] = ptr;
     if (!ptr && s) {
         s->oom = true;
         s->leaf_status = Status::OutOfMemory;
+        iccp_release(s);
         png_error(s->png, "allocation failed");
     }
     return ptr;
@@ -287,7 +357,7 @@ void encoder_write_fn(png_structp p, png_bytep data, png_size_t count) {
             if (capacity > kMaxEncoded / 2) { capacity = kMaxEncoded; break; }
             capacity *= 2;
         }
-        auto* next = static_cast<uint8_t*>(std::realloc(s->out, capacity));
+        auto* next = static_cast<uint8_t*>(KDC_ENC_REALLOC(fault::kSiteEncPngOut, s->out, capacity));
         if (!next) {
             s->oom = true;
             s->leaf_status = Status::OutOfMemory;
@@ -315,7 +385,7 @@ void build_iccp_in_leaf(EncoderSession* s) {
         png_error(s->png, "the profile exceeds the embeddable size");
     }
     const uint8_t name[] = "kodec";
-    s->staging = static_cast<uint8_t*>(std::malloc(size_t(bound) + 7));
+    s->staging = static_cast<uint8_t*>(KDC_ENC_MALLOC(fault::kSiteEncIccpStaging, size_t(bound) + 7));
     if (!s->staging) {
         s->oom = true;
         s->leaf_status = Status::OutOfMemory;
@@ -328,10 +398,12 @@ void build_iccp_in_leaf(EncoderSession* s) {
     z.zalloc = iccp_zalloc;
     z.zfree = iccp_zfree;
     z.opaque = s;
+    s->iccp_block_count = 0; // the registry tracks this init from scratch
     if (deflateInit2_(&z, s->compression, Z_DEFLATED, 15, 8, Z_DEFAULT_STRATEGY,
                             ZLIB_VERSION, static_cast<int>(sizeof(z_stream))) != Z_OK) {
         // The allocation failures already longjmped (the allocator never
-        // returns NULL under the leaf); any other init failure is internal.
+        // returns NULL under the leaf, and it releases the recorded blocks
+        // first); any other init failure is internal.
         s->leaf_status = Status::InternalError;
         png_error(s->png, "the deflate init failed");
     }
@@ -341,6 +413,7 @@ void build_iccp_in_leaf(EncoderSession* s) {
     z.avail_out = static_cast<uInt>(bound);
     const int compressed = deflate(&z, Z_FINISH);
     deflateEnd(&z);
+    s->iccp_block_count = 0; // ended normally: deflateEnd freed through iccp_zfree
     if (compressed != Z_STREAM_END) {
         s->leaf_status = Status::InternalError;
         png_error(s->png, "the profile deflate failed");
@@ -425,7 +498,7 @@ kdc_status jpeg_write_leaf(EncoderSession* s, const uint8_t* rgba, size_t stride
             }
         }
         if (s->has_alpha && s->alpha_policy == 0 && !s->rgb_row) {
-            s->rgb_row = static_cast<uint8_t*>(std::malloc(size_t(s->width) * 3));
+            s->rgb_row = static_cast<uint8_t*>(KDC_ENC_MALLOC(fault::kSiteEncJpegRgbRow, size_t(s->width) * 3));
             if (!s->rgb_row) {
                 s->oom = true;
                 s->leaf_status = Status::OutOfMemory;
@@ -467,7 +540,7 @@ kdc_status webp_stage_rows(EncoderSession* s, const uint8_t* rgba, size_t stride
     if (need > s->staging_size) {
         size_t capacity = s->staging_size ? s->staging_size : 4096;
         while (capacity < need) capacity *= 2;
-        auto* next = static_cast<uint8_t*>(std::realloc(s->staging, capacity));
+        auto* next = static_cast<uint8_t*>(KDC_ENC_REALLOC(fault::kSiteEncWebpStaging, s->staging, capacity));
         if (!next) {
             // M5: sticky per the session convention (the row was not accepted;
             // the session is failed and every later call repeats the OOM).
@@ -489,12 +562,67 @@ kdc_status webp_stage_rows(EncoderSession* s, const uint8_t* rgba, size_t stride
  * path — jpeg_destroy_compress frees every pool through libjpeg's own
  * self_destruct; the pull buffer and the composite row stay for the
  * reads/free). */
+/* The wrapped IDAT zstream allocators and the release hooks, compiled into
+ * the codec_png target (pngpriv.h — the zstream, its mem_ptr and the
+ * ZSTREAM_INITIALIZED flag png_write_destroy's deflateEnd is gated on — is
+ * includable only inside the libpng build; see kodec_png_zstream_release.c).
+ * The wrappers preserve encoder_png_malloc_fn's exact semantics — the same
+ * site, the same items*size sizes, the same armed-leaf never-NULL png_error —
+ * and add the session-side recording the exact mid-init release needs: the
+ * vendored zlib leaves a half-built state's unassigned buffer pointers as
+ * garbage, so the release frees the RECORDED blocks and NULLs the state
+ * instead of walking the state. */
+extern "C" void kodec_png_zstream_harden(png_structp png_ptr);
+extern "C" void kodec_png_zstream_release(png_structp png_ptr);
+
+extern "C" void* kodec_png_wrap_alloc(voidpf opaque, uInt items, uInt size) {
+    auto* s = static_cast<EncoderSession*>(png_get_mem_ptr(static_cast<png_structp>(opaque)));
+    void* ptr = KDC_ENC_MALLOC(fault::kSiteEncPngAlloc, size_t(items) * size_t(size));
+    if (ptr && s && s->png_wrap_count < EncoderSession::kDeflateBlockCap)
+        s->png_wrap_blocks[s->png_wrap_count++] = ptr;
+    if (!ptr && s) {
+        s->oom = true;
+        s->leaf_status = Status::OutOfMemory;
+        if (s->leaf_armed) png_error(static_cast<png_structp>(opaque), "allocation failed");
+    }
+    return ptr;
+}
+
+extern "C" void kodec_png_wrap_free(voidpf opaque, voidpf block) {
+    auto* s = static_cast<EncoderSession*>(png_get_mem_ptr(static_cast<png_structp>(opaque)));
+    if (s) {
+        for (int i = 0; i < s->png_wrap_count; ++i) {
+            if (s->png_wrap_blocks[i] == block) {
+                s->png_wrap_blocks[i] = s->png_wrap_blocks[--s->png_wrap_count];
+                break;
+            }
+        }
+    }
+    std::free(block);
+}
+
+extern "C" void kodec_png_wrap_release(void* session, z_streamp zstream) {
+    auto* s = static_cast<EncoderSession*>(session);
+    if (!s) return;
+    while (s->png_wrap_count > 0) std::free(s->png_wrap_blocks[--s->png_wrap_count]);
+    if (zstream) zstream->state = Z_NULL;
+}
+
 void free_encoder_libs(EncoderSession* s) {
     if (s->png) {
         png_structp p = s->png;
         png_infop i = s->info;
         s->png = nullptr;
         s->info = nullptr;
+        // Release the zstream BEFORE the destroy: a png_error unwinding from
+        // inside deflateInit2 (the armed-leaf allocator's denial path) leaves
+        // PNG_FLAG_ZSTREAM_INITIALIZED unset, so png_write_destroy's own
+        // deflateEnd is skipped and the half-built state would leak through
+        // the destroy. The hook dispatches: no state — nothing; a fully
+        // initialized stream — deflateEnd (exact, idempotent); a mid-init
+        // state — the recorded blocks' exact release (deflateEnd would free
+        // the unassigned fields' garbage).
+        kodec_png_zstream_release(p);
         png_destroy_write_struct(&p, i ? &i : nullptr);
     }
     if (s->jpeg_created) {
@@ -529,7 +657,7 @@ kdc_encoder* kdc_encoder_new(int32_t format, int32_t width, int32_t height, int3
     // an allocation failure returns NULL.
     EncoderSession* session = nullptr;
     try {
-        session = new EncoderSession;
+        session = KDC_ENC_SESSION_NEW();
         if (format != KDC_FORMAT_PNG && format != KDC_FORMAT_JPEG && format != KDC_FORMAT_WEBP) {
             session->refused = Status::InvalidParameters;
             return reinterpret_cast<kdc_encoder*>(session);
@@ -618,6 +746,9 @@ kdc_encoder* kdc_encoder_new(int32_t format, int32_t width, int32_t height, int3
             delete session;
             return nullptr; // the create allocations failed: NULL (OOM) — never a contract refusal
         }
+        // The wrapped zstream allocators (exact mid-init release): installed
+        // before any claim can run — the create path itself never claims.
+        kodec_png_zstream_harden(session->png);
         session->info = png_create_info_struct(session->png);
         if (!session->info) {
             png_destroy_write_struct(&session->png, nullptr);
@@ -828,7 +959,7 @@ kdc_status kdc_encoder_finish(kdc_encoder* encoder) {
                         if (capacity > kMaxEncoded / 2) { capacity = kMaxEncoded; break; }
                         capacity *= 2;
                     }
-                    auto* next = static_cast<uint8_t*>(std::realloc(session->out, capacity));
+                    auto* next = static_cast<uint8_t*>(KDC_ENC_REALLOC(fault::kSiteEncWebpOut, session->out, capacity));
                     if (!next) { session->oom = true; return 0; }
                     session->out = next;
                     session->out_capacity = capacity;

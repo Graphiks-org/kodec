@@ -1,6 +1,8 @@
 package org.graphiks.kodec.internal.engines
 
 import kotlinx.io.Buffer
+import org.graphiks.kodec.AlphaMode
+import org.graphiks.kodec.ImageFormat
 
 /**
  * The shared ICO test fixtures: an ICO file is built from an ICONDIR type and a list
@@ -59,6 +61,151 @@ internal fun icoBmpEntry(
 internal fun icoPngEntry(): ByteArray = byteArrayOf(
     0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // the PNG signature
 ) + ByteArray(16)
+
+// ── embedded PNG entries with real structure (the K2 fake-injected tests) ──
+
+/** The CRC-32 of [data] (the PNG chunk checksum). */
+internal fun pngCrc32(data: ByteArray): Int {
+    var crc = -1
+    for (b in data) {
+        var c = crc xor (b.toInt() and 0xFF)
+        repeat(8) { c = (c ushr 1) xor (-0x12477CE0 and (-(c and 1))) }
+        crc = c
+    }
+    return crc.inv()
+}
+
+internal fun pngChunk(kind: String, payload: ByteArray): ByteArray {
+    fun be32(v: Int): ByteArray = byteArrayOf(
+        (v shr 24).toByte(), (v shr 16).toByte(), (v shr 8).toByte(), v.toByte(),
+    )
+    val body = kind.encodeToByteArray() + payload
+    return be32(payload.size) + body + be32(pngCrc32(body))
+}
+
+/**
+ * A minimal valid-structure PNG entry: the signature, an IHDR declaring
+ * [width]×[height] (8-bit RGBA), an IDAT of stored (uncompressed) zlib blocks
+ * carrying [rows] filter-0 scanlines of the given pixel pattern, and IEND. The
+ * pattern generator [pixel] answers (r, g, b, a) for (x, y). A fake decoder only
+ * needs the header to parse; the bytes are still a structurally complete PNG.
+ */
+internal fun icoPngEntryBytes(
+    width: Int,
+    height: Int,
+    rows: Int = height,
+    pixel: (x: Int, y: Int) -> IntArray = { _, _ -> intArrayOf(0, 0, 0, 255) },
+): ByteArray {
+    val signature = byteArrayOf(
+        0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+    )
+    val ihdr = ByteArray(13)
+    ihdr[0] = (width shr 24).toByte(); ihdr[1] = (width shr 16).toByte()
+    ihdr[2] = (width shr 8).toByte(); ihdr[3] = width.toByte()
+    ihdr[4] = (height shr 24).toByte(); ihdr[5] = (height shr 16).toByte()
+    ihdr[6] = (height shr 8).toByte(); ihdr[7] = height.toByte()
+    ihdr[8] = 8 // bit depth
+    ihdr[9] = 6 // color type RGBA
+    val raw = ByteArray(rows * (width * 4 + 1))
+    var at = 0
+    for (y in 0 until rows) {
+        raw[at++] = 0 // filter None
+        for (x in 0 until width) {
+            val rgba = pixel(x, y)
+            raw[at++] = rgba[0].toByte(); raw[at++] = rgba[1].toByte()
+            raw[at++] = rgba[2].toByte(); raw[at++] = rgba[3].toByte()
+        }
+    }
+    // zlib stored blocks (BTYPE=00): a final block per ≤65535 bytes. Capacity:
+    // the 2-byte zlib header + per block 1 byte BFINAL/BTYPE + 4 bytes LEN/NLEN +
+    // the bytes themselves + the 4-byte adler32 tail (at least one block).
+    val blocks = maxOf(1, (raw.size + 65534) / 65535)
+    val idat = ByteArray(2 + raw.size + 4 + 5 * blocks)
+    idat[0] = 0x78; idat[1] = 0x01
+    var out = 2
+    var from = 0
+    while (from < raw.size || raw.isEmpty() && from == 0) {
+        val len = minOf(65535, raw.size - from)
+        idat[out] = if (from + len >= raw.size) 1.toByte() else 0.toByte()
+        idat[out + 1] = len.toByte(); idat[out + 2] = (len shr 8).toByte()
+        idat[out + 3] = len.inv().toByte(); idat[out + 4] = (len.inv() shr 8).toByte()
+        raw.copyInto(idat, out + 5, from, from + len)
+        out += 5 + len
+        from += len
+        if (len == 0) break
+    }
+    // adler32 of raw
+    var a = 1L
+    var b = 0L
+    for (byte in raw) {
+        a = (a + (byte.toLong() and 0xFF)) % 65521
+        b = (b + a) % 65521
+    }
+    val adler = ((b shl 16) or a).toInt()
+    idat[out] = (adler shr 24).toByte(); idat[out + 1] = (adler shr 16).toByte()
+    idat[out + 2] = (adler shr 8).toByte(); idat[out + 3] = adler.toByte()
+    return signature +
+        pngChunk("IHDR", ihdr) +
+        pngChunk("IDAT", idat.copyOf(out + 4)) +
+        pngChunk("IEND", ByteArray(0))
+}
+
+/** An [EmbeddedPngDecoder] fake over one pre-built [ImageEngine]. */
+internal fun fakePngDecoder(engine: ImageEngine): EmbeddedPngDecoder = EmbeddedPngDecoder { _ ->
+    EngineOpen.Ready(engine)
+}
+
+/**
+ * The fake embedded-PNG engine: [width]×[height] RGBA rows from [rowFill] (called
+ * per row index with the row's slice to write), delivered in batches of
+ * [batchRows] per read; when [settledRows] is below [height] the read past it
+ * settles `IncompleteInput` with the decoded count (the truncation fake). The
+ * single-frame surface of `BmpEngine.openEmbeddedDib`'s product, mirrored.
+ */
+internal class FakePngEngine(
+    frameWidth: Int,
+    frameHeight: Int,
+    private val rowFill: (y: Int) -> ByteArray,
+    private val batchRows: Int = frameHeight,
+    private val settledRows: Int = frameHeight,
+) : ImageEngine {
+    override val format = ImageFormat.PNG
+    override val alphaMode = AlphaMode.UNPREMULTIPLIED
+    override val width = frameWidth
+    override val height = frameHeight
+
+    private var cursor = 0
+    private var latch: EngineStatus? = null
+
+    override fun read(frame: Int, dst: ByteArray, offset: Int, stride: Int, maxRows: Int): EngineRead {
+        latch?.let { return EngineRead(it, 0) }
+        if (maxRows < 1) return EngineRead(EngineStatus.InvalidArgument, 0)
+        var written = 0
+        while (cursor < height && cursor < settledRows && written < maxRows && written < batchRows) {
+            rowFill(cursor).copyInto(dst, offset + written * stride, 0, width * 4)
+            cursor++
+            written++
+        }
+        return when {
+            cursor >= height -> {
+                latch = EngineStatus.Done
+                EngineRead(EngineStatus.Done, written)
+            }
+            cursor >= settledRows -> {
+                latch = EngineStatus.IncompleteInput
+                EngineRead(EngineStatus.IncompleteInput, written)
+            }
+            else -> EngineRead(EngineStatus.Rows, written)
+        }
+    }
+
+    override fun restart(frame: Int) {
+        cursor = 0
+        latch = null
+    }
+
+    override fun close() {}
+}
 
 /**
  * Builds the ICO: the directory cites each entry's [IcoEntry.offset] when explicit

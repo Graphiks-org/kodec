@@ -185,6 +185,7 @@ private:
     Phase phase_ = Phase::Idle;
     bool progressive_ = false;
     bool output_open_ = false;   // progressive: jpeg_start_output ran at last_scan_
+    bool cmyk_ = false;          // four-component decode: scratch-row conversion
     int last_scan_ = 0;
     int rows_written_ = 0;
     kodec::Status decode_status_ = kodec::Status::IncompleteInput;
@@ -192,4 +193,8 @@ private:
     uint8_t* dst_ = nullptr;
     size_t stride_ = 0;
     int expected_w_ = 0, expected_h_ = 0;
+    /* CMYK/YCCK: one libjpeg row (four bytes per pixel) converting into the
+     * RGBA staging (cmyk_row_to_rgba). Set and sized in Starting, cleared
+     * in decode_reset. */
+    std::vector<uint8_t> cmyk_row_;
 };

@@ -10,19 +10,19 @@ import org.junit.Assume
 import org.graphiks.kodec.internal.jvm.KodecLibrary
 
 /**
- * Replays the frozen decode corpus (4168 cases, `decode.tsv`) through the PUBLIC API —
+ * Replays the frozen decode corpus (4179 cases, `decode.tsv`) through the PUBLIC API —
  * [ImageDecoder.probe] for the open verdict, [ImageDecoder.open] + [ImageDecodeSession.read]
  * for the decode verdict and the golden bytes — the same cases and comparisons as the
  * internal `CorpusJvmTest` (which stays the authority and is untouched), with the public
  * verdict mapping: native Success → `Complete`, IncompleteInput → `TRUNCATED`,
  * InvalidInput/ErrorInInput → `CORRUPT`, Unimplemented/Unsupported → `UNSUPPORTED_FEATURE`.
  *
- * Same accounting discipline, hard-gated: 4168 cases, 0 failures, 347 skipped (342 BGRA
+ * Same accounting discipline, hard-gated: 4179 cases, 0 failures, 345 skipped (342 BGRA
  * rows replayed for the OPEN verdict only — their decode is the Kotlin `toPixelFormat`
- * layer, spec §2; 5 capability ids not executed at all), 2645 golden
- * comparisons (2131 rows against their own golden + 514 re-comparisons against the
- * aligned sibling's), 768 Complete decodes (580 replayed as themselves + 188 resolved
- * rows whose sibling decodes completely; every delivered row is byte-compared).
+ * layer, spec §2; 3 capability ids not executed at all), 2656 golden
+ * comparisons (2137 rows against their own golden + 514 re-comparisons against the
+ * aligned sibling's + the Kotlin-route row's + the K3 rows), 778 Complete decodes (584 replayed as themselves + 188 resolved
+ * rows whose sibling decodes completely + the Kotlin-route row's + the five K3 rows; every delivered row is byte-compared).
  * Exact-target sizing is not part of the replay: the corpus replays identity-size
  * decodes; the scaled oracles live in the T4 tests.
  *
@@ -39,8 +39,6 @@ class CorpusPublicTest {
 
     /** The harness's closed capability-skip list (corpus_decode_test.cpp:66). */
     private val capabilitySkips = setOf(
-        "common/png.animated",           // APNG is out of scope (KDC_UNSUPPORTED)
-        "common/jpeg.cmyk",              // CMYK decoding is out of scope
         "common/png.icc.to-srgb",        // colourimetric conversion to sRGB is out of scope
         "common/jpeg.icc.split.to-srgb",
         "common/webp.icc.to-srgb",
@@ -121,7 +119,7 @@ class CorpusPublicTest {
                     bgraSkipped++
                 }
                 case.id in capabilitySkips -> {
-                    println("SKIPPED ${case.id} (spec §2 non-goal: APNG / CMYK / colour conversion)")
+                    println("SKIPPED ${case.id} (spec §2 non-goal: colour conversion)")
                     capabilitySeen.merge(case.id, 1, Int::plus)
                     capabilitySkipped++
                 }
@@ -166,26 +164,31 @@ class CorpusPublicTest {
         // The stride-artifact class is a property of the frozen capture: gate it.
         assertEquals(514, strideResolved, "unaligned-stride sibling-resolved count drifted")
         // The frozen-corpus gates — any drift is an unexamined change.
-        assertEquals(4168, cases.size, "case count drifted")
+        assertEquals(4179, cases.size, "case count drifted")
         assertEquals(342, bgraSkipped, "BGRA skip count drifted")
-        assertEquals(5, capabilitySkipped, "capability skip count drifted")
+        assertEquals(3, capabilitySkipped, "capability skip count drifted")
         // The non-native disposition is gone (the T7 flip): every format decodes
         // through the public API — GIF/BMP/ICO/WBMP route to the pure-Kotlin
-        // engines, and the corpus carries no non-native row to disposition.
-        assertEquals(347, bgraSkipped + capabilitySkipped, "total skip count drifted")
-        assertEquals(2645, comparedGoldens, "compared-golden count drifted")
-        // 2131 rows against their own golden + 514 re-comparisons against the
+        // engines, and since the K2 round the corpus carries a Kotlin-route row
+        // (ico.mixed) that replays END-TO-END here (its row is the oracle truth
+        // of exactly the route the public API serves). Since the K3 round
+        // png.animated replays too (kodec's frame 0 IS the oracle golden).
+        assertEquals(345, bgraSkipped + capabilitySkipped, "total skip count drifted")
+        assertEquals(2656, comparedGoldens, "compared-golden count drifted")
+        // 2136 rows against their own golden + 514 re-comparisons against the
         // aligned sibling's (the unaligned rows' own goldens are all-pad refusal
-        // records, not pixel truth).
-        assertEquals(2131, ownGoldens, "own-golden count drifted")
+        // records, not pixel truth) + the Kotlin-route row's own golden
+        // + the K3 rows (png.animated's own golden + the four png.anim.* pins).
+        assertEquals(2142, ownGoldens, "own-golden count drifted")
         assertEquals(514, siblingGoldens, "sibling-golden count drifted")
-        // 580 rows replayed as themselves + 188 unaligned-stride rows whose
-        // aligned sibling decodes completely (the public verdict for the class).
-        assertEquals(768, completeDecodes, "Complete-decode count drifted")
-        // 3821 replayed rows + 342 BGRA rows: every case's open verdict goes
+        // 584 rows replayed as themselves + 188 unaligned-stride rows whose
+        // aligned sibling decodes completely + the Kotlin-route row (the public
+        // verdict for the class) + the five K3 replays.
+        assertEquals(778, completeDecodes, "Complete-decode count drifted")
+        // 3831 replayed rows + 342 BGRA rows: every case's open verdict goes
         // through the public mapping exactly once.
-        assertEquals(4163, openVerdictsAsserted, "open-verdict count drifted")
-        assertEquals(1200, failedOpenProbes, "failed-open probe count drifted")
+        assertEquals(4176, openVerdictsAsserted, "open-verdict count drifted")
+        assertEquals(1202, failedOpenProbes, "failed-open probe count drifted")
         val dashRows = cases.count { it.decode == "-" }
         val failedOpens = cases.count { it.open != "Success" }
         println(

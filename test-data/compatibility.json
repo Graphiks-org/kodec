@@ -93,11 +93,11 @@
         },
         {
           "case": "png.animated",
-          "information": "unsupported",
-          "pixels": "unsupported",
-          "rawICC": "unsupported",
+          "information": "exact",
+          "pixels": "exact",
+          "rawICC": "exact",
           "encodedBinary": "unsupported",
-          "cause": "animations are outside the candidate API",
+          "cause": "the oracle serves the base frame; kodec's frame 0 replays its pixels byte-identically (the animated PNG decode round)",
           "reference": "expected.json#/decode/png.animated"
         },
         {

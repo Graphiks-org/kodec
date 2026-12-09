@@ -356,6 +356,14 @@ internal class ResampledEngine internal constructor(
         if (maxRows < 1) return EngineRead(EngineStatus.InvalidArgument, 0)
         latches[frame]?.let { return EngineRead(it, 0) } // terminal repeat: rows = 0
         if (stagedFrame != frame) stage(frame)
+        if (stagedFrame != frame) {
+            // The staging rolled back (the transient allocation refusal): nothing
+            // is staged or latched — answer OutOfMemory WITHOUT settle so the
+            // driver throws the named transient OOM and a disarmed same-session
+            // retry re-stages (re-decodes) in place, byte-identically (the
+            // embedded route's transient disposition, mirrored at the wrapper).
+            return EngineRead(EngineStatus.OutOfMemory, 0)
+        }
         val failure = stagedStatus
         if (failure == EngineStatus.Unsupported || failure == EngineStatus.Limit) {
             // kodec.h delivery rules: conversion refusals write NOTHING, rows = 0.
@@ -460,6 +468,19 @@ internal class ResampledEngine internal constructor(
                 staged = null // kodec.h: the refusals write nothing
                 stagedRows = 0
                 stagedStatus = status
+            }
+            EngineStatus.OutOfMemory -> {
+                // The transient allocation refusal is NOT a verdict: roll the
+                // staging back entirely (stagedFrame = -1 → `read` answers
+                // OutOfMemory without settle, and the next read re-stages = the
+                // inner re-decodes — the embedded route's transient disposition,
+                // mirrored; the inner already rolled its own pass back).
+                staged = null
+                stagedRows = 0
+                stagedTruthRows = 0
+                stagedStatus = null
+                stagedOutW = 0
+                stagedFrame = -1
             }
             else -> {
                 if (topRows > 0) {

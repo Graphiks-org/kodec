@@ -326,7 +326,11 @@ KODEC_FAULT_PROBE static void jpeg_header_stream_denial_is_transient(const char*
  * window, the staging canvas): same transient contract — wholesale restart,
  * replay from byte 0, INFO_READY on the next call, byte-identical decode.
  * No pending error may survive the restart (the predecessor's
- * pending-error-consistency probe). */
+ * pending-error-consistency probe).
+ * The K3 round adds an animated PNG: the walk's APNG scan allocations (the
+ * frame table, the fdAT payload buffer) are NEW-tier vectors inside the
+ * same replay — a denial must restart and replay byte-identically like any
+ * other transient leaf. */
 KODEC_FAULT_PROBE static void png_stream_denial_is_transient(const char* path) {
     ProbeStamp stamp((std::string("png stream ") + leaf(path)).c_str());
     const std::vector<uint8_t> file = read_file(path);
@@ -390,6 +394,88 @@ KODEC_FAULT_PROBE static void png_stream_denial_is_transient(const char* path) {
     }
     std::printf("  png stream %s: k=1..%zu (new %zu, c %zu)\n", leaf(path), total,
                 tiers.new_tier, tiers.c_tier);
+}
+
+/* The animated PNG's frame read (the K3 round): the whole-frame regime's
+ * decode_frame_rgba over frame 1 — the tight staging vector, the synthetic
+ * single-image stream and its libpng state are all NEW-tier allocations in
+ * one window. The armed-leaf discipline: a denial surfaces the exact named
+ * KDC_OUT_OF_MEMORY, writes NOTHING (the 0x5a sentinel survives), and the
+ * disarmed SAME-SESSION retry re-decodes the frame in place,
+ * byte-identically to the unfaulted run (kodec.h: transient, retried). */
+KODEC_FAULT_PROBE static void apng_frame_read_denial_is_transient(const char* path) {
+    ProbeStamp stamp((std::string("apng frame read ") + leaf(path)).c_str());
+    const std::vector<uint8_t> file = read_file(path);
+    // Reference: the unfaulted frame-1 read.
+    auto read_frame1 = [&](kdc_info* info, std::vector<uint8_t>* pixels) {
+        kdc_decoder* d = driven_session(file, true);
+        CHECK(kdc_decoder_info(d, info) == KDC_INFO_READY);
+        CHECK(info->frame_count == 2);
+        const kdc_output f1{1, 0, 0, 0};
+        CHECK(kdc_decoder_configure(d, &f1) == KDC_INFO_READY);
+        const size_t stride = static_cast<size_t>(info->width) * 4;
+        pixels->assign(stride * static_cast<size_t>(info->height), 0);
+        int32_t rows = 0;
+        CHECK(kdc_decoder_read(d, pixels->data(), pixels->size(), stride, info->height, &rows) == KDC_FRAME_DONE);
+        CHECK(rows == info->height);
+        kdc_decoder_free(d);
+    };
+    kdc_info reference_info{};
+    std::vector<uint8_t> reference;
+    read_frame1(&reference_info, &reference);
+    // Measurement pass: the frame-1 read's own allocation window (the
+    // reset sits immediately before the measured call — the arm(k) sweep
+    // replays exactly that call).
+    {
+        kdc_decoder* d = driven_session(file, true);
+        kdc_info info{};
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        const kdc_output f1{1, 0, 0, 0};
+        CHECK(kdc_decoder_configure(d, &f1) == KDC_INFO_READY);
+        std::vector<uint8_t> pixels(static_cast<size_t>(info.width) * 4 * info.height, 0);
+        int32_t rows = 0;
+        fault::reset();
+        CHECK(kdc_decoder_read(d, pixels.data(), pixels.size(),
+                               static_cast<size_t>(info.width) * 4, info.height, &rows) == KDC_FRAME_DONE);
+        const size_t total = fault::count();
+        const fault::TierInfo tiers = fault::snapshot();
+        kdc_decoder_free(d);
+        CHECK(total > 0 && total <= kSweepCap);
+        CHECK(tiers.new_tier > 0);  // the frame staging is the session's own C++
+        for (size_t k = 1; k <= total; ++k) {
+            stamp.at(k);
+            kdc_decoder* f = driven_session(file, true);
+            kdc_info info{};
+            CHECK(kdc_decoder_info(f, &info) == KDC_INFO_READY);
+            const kdc_output f1{1, 0, 0, 0};
+            CHECK(kdc_decoder_configure(f, &f1) == KDC_INFO_READY);
+            const size_t stride = static_cast<size_t>(info.width) * 4;
+            std::vector<uint8_t> pixels(stride * static_cast<size_t>(info.height), 0x5a);
+            const std::vector<uint8_t> intact(pixels);
+            int32_t rows = -1;
+            fault::arm(k);
+            const kdc_status st = kdc_decoder_read(f, pixels.data(), pixels.size(), stride,
+                                                   info.height, &rows);
+            fault::disarm();
+            CHECK(st == KDC_OUT_OF_MEMORY);   // the exact named transient verdict
+            CHECK(rows == 0);                 // nothing delivered on the denial
+            CHECK(pixels == intact);          // nothing written
+            // The disarmed same-session retry re-arms (the facade's
+            // terminal-status contract: a read repeats until the next
+            // successful configure) and re-decodes the frame in place,
+            // byte-identically to the unfaulted run.
+            CHECK(kdc_decoder_configure(f, &f1) == KDC_INFO_READY);
+            pixels.assign(pixels.size(), 0);
+            int32_t rows2 = 0;
+            CHECK(kdc_decoder_read(f, pixels.data(), pixels.size(), stride,
+                                   info.height, &rows2) == KDC_FRAME_DONE);
+            CHECK(rows2 == info.height);
+            CHECK(pixels == reference);
+            kdc_decoder_free(f);
+        }
+        std::printf("  apng frame read %s: k=1..%zu (new %zu, c %zu)\n", leaf(path), total,
+                    tiers.new_tier, tiers.c_tier);
+    }
 }
 
 /* The JPEG streaming settle under allocator denial (regime B): a session
@@ -477,6 +563,73 @@ KODEC_FAULT_PROBE static void streaming_settle_denial_is_transient(const char* p
         kdc_decoder_free(f);
     }
     std::printf("  streaming settle %s: k=1..%zu (new %zu, c %zu)\n", leaf(path), total,
+                tiers.new_tier, tiers.c_tier);
+}
+
+// ---------------------------------------------------------------------------
+// Probe family — the four-component (CMYK/YCCK) decode under denial.
+// ---------------------------------------------------------------------------
+
+/* The streaming regime's FIRST read for a four-component JPEG: the decode
+ * arm allocates the staging canvas, the CMYK scratch row (jpeg_stream's
+ * Starting phase, before jpeg_start_decompress) and libjpeg's decode
+ * pools. Contract: every denial is the transient KDC_OUT_OF_MEMORY with
+ * nothing written — a scratch denial propagates bad_alloc before any
+ * library state advances (the phase stays Starting), a staging denial
+ * keeps decode_armed false, a libjpeg pool denial longjmps into the
+ * wholesale decode_reset — and the same session's next read drains the
+ * complete frame byte-identically to the unfaulted run. */
+KODEC_FAULT_PROBE static void cmyk_streaming_read_denial_is_transient(const char* path) {
+    ProbeStamp stamp((std::string("cmyk streaming read ") + leaf(path)).c_str());
+    const std::vector<uint8_t> file = read_file(path);
+    const Decode reference = decode_file(file);
+    CHECK(reference.open == KDC_INFO_READY && reference.read == KDC_FRAME_DONE);
+    const size_t stride = static_cast<size_t>(reference.info.width) * 4;
+    const size_t size = stride * static_cast<size_t>(reference.info.height);
+    const kdc_output base{0, 0, 0, 0};
+    // Measurement pass: the window of the first (pre-EOF) read.
+    kdc_decoder* m = driven_session(file, false);
+    kdc_info info{};
+    CHECK(kdc_decoder_info(m, &info) == KDC_INFO_READY);
+    CHECK(kdc_decoder_configure(m, &base) == KDC_INFO_READY);
+    std::vector<uint8_t> mbuf(size, 0);
+    fault::reset();
+    int32_t mrows = 0;
+    CHECK(kdc_decoder_read(m, mbuf.data(), mbuf.size(), stride,
+                           reference.info.height, &mrows) == KDC_FRAME_DONE);
+    CHECK(mrows == reference.info.height);
+    CHECK(mbuf == reference.pixels);
+    const size_t total = fault::count();
+    const fault::TierInfo tiers = fault::snapshot();
+    kdc_decoder_free(m);
+    CHECK(total > 0 && total <= kSweepCap);
+    for (size_t k = 1; k <= total; ++k) {
+        stamp.at(k);
+        kdc_decoder* f = driven_session(file, false);
+        CHECK(kdc_decoder_info(f, &info) == KDC_INFO_READY);
+        CHECK(kdc_decoder_configure(f, &base) == KDC_INFO_READY);
+        std::vector<uint8_t> buf(size, 0x5a);
+        const std::vector<uint8_t> intact(buf);
+        fault::arm(k);
+        int32_t rows = -1;  // the API defines *rows on every outcome
+        const kdc_status st = kdc_decoder_read(f, buf.data(), buf.size(), stride,
+                                               reference.info.height, &rows);
+        fault::disarm();
+        // Exact for every k, both tiers: the adapter's own sites (staging,
+        // scratch) throw bad_alloc; libjpeg's C-tier denials raise
+        // JERR_OUT_OF_MEMORY mapped through the wholesale restart.
+        CHECK(st == KDC_OUT_OF_MEMORY);
+        CHECK(rows == 0);
+        CHECK(buf == intact);
+        // Transient: the next read drains the complete frame.
+        rows = 0;
+        CHECK(kdc_decoder_read(f, buf.data(), buf.size(), stride,
+                               reference.info.height, &rows) == KDC_FRAME_DONE);
+        CHECK(rows == reference.info.height);
+        CHECK(buf == reference.pixels);
+        kdc_decoder_free(f);
+    }
+    std::printf("  cmyk streaming read %s: k=1..%zu (new %zu, c %zu)\n", leaf(path), total,
                 tiers.new_tier, tiers.c_tier);
 }
 
@@ -903,24 +1056,57 @@ KODEC_FAULT_PROBE static void guards_survive_without_state(const char* test_data
 
 // ---------------------------------------------------------------------------
 
-/* The R2 sweep: the encoder session under per-k allocator exhaustion. The
- * bar — every k ends in NULL (the session itself could not be built) or a
- * sticky KDC_OUT_OF_MEMORY (the leaf abandoned the libpng/zlib state);
- * never a signal, never an escaped exception. The process surviving every k
- * IS the proof that the never-NULL allocator policy shields the vendored
- * zlib's unchecked window/prev zmemzero (deflate.c:479-489): under the armed
- * leaf a failed allocation png_errors into the leaf instead of returning
- * NULL into zlib's memset. Covers the untagged encode and the ICC shapes
- * (the profile copy at new, the in-leaf profile deflate). */
-/* The R2/T2 sweep: every encoder session shape under per-k allocator
- * exhaustion. The bar — every k ends in NULL (the session itself could not be
- * built), a sticky KDC_OUT_OF_MEMORY (the leaf abandoned the libpng/zlib/
- * libjpeg state), or a truthful absorbed success (the armed failure sat beyond
- * the session's window); never a signal, never an escaped exception, never
- * KDC_INTERNAL. The process surviving every k IS the proof that the never-NULL
- * armed allocator shields the vendored zlib's unchecked window/prev zmemzero
- * (deflate.c:479-489) and that libjpeg's jmemmgr/libwebp's return-code paths
- * classify truthfully. */
+/* The R2/K5c encoder sweep, TWO tiers per shape (fix round 1 — neither tier
+ * alone covers the bar):
+ *
+ * Tier 1 — the dedicated per-site arm (K5c's precision): the session's OWN
+ * allocation sites, renamed onto the shared fault core under
+ * KODEC_FAULT_SITES — one named id per site (tests/fault_core.h) — denied
+ * by name and occurrence ("exhausted from site k"), with the phase-exact
+ * contract: a create-window k must answer NULL, a write-window k must make
+ * THE WRITE refuse (a swallowed "accepted" would strand undelivered rows
+ * behind a live session), a finish-window k must make the finish refuse.
+ * Every armed k is a real denial at the named site; the global-order arm
+ * this tier replaces counted whatever the harness itself allocated inside
+ * the measured window (the reference drain's vector growth), so some k's
+ * armed nothing of the session at all.
+ *
+ * Tier 2 — the library-internal/global arm (the pre-K5c sweep, restored):
+ * the process-wide arm(k) over the whole lifecycle window denies EVERYTHING
+ * from the k-th allocation on — kodec's sites AND the libraries' own
+ * internals the named sites never see (libjpeg's jmemnobs pools, libwebp's
+ * internals and mux), reachable only through the process malloc override.
+ * Its bar is the R2 bar at outcome level: every k ends in NULL, the sticky
+ * KDC_OUT_OF_MEMORY, or a truthful absorbed success (the armed failure sat
+ * in a window the faulted path never re-enters); never a signal, never an
+ * escaped exception, never KDC_INTERNAL or a data-error status. The
+ * libjpeg-pool and libwebp-internal OOM mappings (the leaf's
+ * JERR_OUT_OF_MEMORY classification, the VP8/import/mux error-code
+ * mapping) and the B1 error-manager-before-create ordering are pinned
+ * HERE, not in tier 1: denying kodec's own sites can never reach them.
+ *
+ * Both tiers end each faulted pass with an unfaulted retry converging
+ * byte-identically to the reference bytes. The never-NULL allocator proof
+ * ("the process surviving every k — under the armed leaf a failed
+ * allocation png_errors into the leaf instead of returning NULL into
+ * zlib's memset", deflate.c:479-489) lives in BOTH: tier 1 through the
+ * session-allocator sites, tier 2 through the process malloc the vendored
+ * zlib is reached by under the armed leaf. The partial deflate state a
+ * mid-init denial used to orphan is released at the failure paths (the
+ * iCCP stream in its allocator, libpng's IDAT stream at the landing pad
+ * before the destroy), so the sweep leaves no deflate_state behind and
+ * stays green under the LeakSanitizer audit.
+ *
+ * Knowingly partial, documented: no JPEG k lands in the finish phase for
+ * these fixtures, in EITHER tier — jpeg_finish_compress flushes only the
+ * bytes already in the grown destination buffer (term_destination records
+ * the size), so tier 1 has no session site there, and tier 2 arms the
+ * process-wide window but cannot deny an allocation that never happens:
+ * the finish-JPEG leaf allocates nothing, no k reaches it, and a mutant
+ * confined to that leaf's denial path survives both tiers. That is a
+ * documented coverage gap, not a sweep failure; the JPEG leaf's
+ * JERR_OUT_OF_MEMORY classification is pinned (tier 2, outcome-level)
+ * for every denial that does land. */
 namespace {
 uint8_t scratch_buf[64];
 uint8_t* buf_scratch() { return scratch_buf; }
@@ -936,32 +1122,182 @@ struct SweepShape {
 };
 }
 
+/* One full encode lifecycle over the shape: new → write → finish → the
+ * pull loop → free. Unfaulted, the drained bytes ARE the shape's oracle
+ * (drained into `out`, untouched when out is null). Returns the last pull
+ * status (FRAME_DONE on a complete encode). */
+KODEC_FAULT_PROBE static kdc_status run_encode_lifecycle(const SweepShape& shape,
+                                                         const std::vector<uint8_t>& pixels,
+                                                         size_t stride, std::vector<uint8_t>* out) {
+    kdc_status last_seen = KDC_INTERNAL;
+    kdc_encoder* e = kdc_encoder_new(shape.format, 64, 64, 1, shape.profile,
+                                     shape.profile_size, shape.options.data(),
+                                     shape.option_count);
+    CHECK(e != nullptr);
+    if (e) {
+        CHECK(kdc_encoder_write(e, pixels.data(), pixels.size(), stride, 64) == KDC_INFO_READY);
+        last_seen = kdc_encoder_finish(e);
+        CHECK(last_seen == KDC_FRAME_DONE);
+        if (last_seen == KDC_FRAME_DONE) {
+            uint8_t buf[4096];
+            size_t written = 0;
+            while ((last_seen = kdc_encoder_read(e, buf, sizeof buf, &written)) == KDC_INFO_READY) {
+                if (out) out->insert(out->end(), buf, buf + written);
+            }
+            CHECK(last_seen == KDC_FRAME_DONE);
+        }
+        kdc_encoder_free(e);
+    }
+    return last_seen;
+}
+
+/* One full encode lifecycle over the shape, with per-site counts snapshotted
+ * after each phase (create = kdc_encoder_new, write = the row push, finish =
+ * finish + the pull loop). The phase split is the sweep's bite: an armed k
+ * inside a phase's window must fail exactly that call's contract (create →
+ * NULL, write → the write refuses, finish → the finish refuses), so a
+ * swallowed denial cannot hide behind a later refusal of another call. */
+KODEC_FAULT_PROBE static void sweep_phase_counts(const SweepShape& shape,
+                                                 const std::vector<uint8_t>& pixels,
+                                                 size_t stride,
+                                                 std::vector<uint8_t>* reference,
+                                                 size_t counts[fault::kSiteCount_][3]) {
+    CHECK(run_encode_lifecycle(shape, pixels, stride, reference) == KDC_FRAME_DONE);
+    CHECK(!reference->empty());
+    fault::sites_reset();
+    kdc_encoder* e = kdc_encoder_new(shape.format, 64, 64, 1, shape.profile,
+                                     shape.profile_size, shape.options.data(),
+                                     shape.option_count);
+    CHECK(e != nullptr);
+    for (int site = 0; site < fault::kSiteCount_; ++site)
+        counts[site][0] = fault::site_count(site);
+    CHECK(kdc_encoder_write(e, pixels.data(), pixels.size(), stride, 64) == KDC_INFO_READY);
+    for (int site = 0; site < fault::kSiteCount_; ++site)
+        counts[site][1] = fault::site_count(site);
+    CHECK(kdc_encoder_finish(e) == KDC_FRAME_DONE);
+    uint8_t buf[4096];
+    size_t written = 0;
+    while (kdc_encoder_read(e, buf, sizeof buf, &written) == KDC_INFO_READY) {}
+    kdc_encoder_free(e);
+    size_t total = 0;
+    for (int site = 0; site < fault::kSiteCount_; ++site) {
+        counts[site][2] = fault::site_count(site);
+        CHECK(counts[site][2] <= kSweepCap);
+        total += counts[site][2];
+    }
+    CHECK(total > 0);  // every shape allocates through its own sites
+}
+
 KODEC_FAULT_PROBE static void sweep_one_shape(const SweepShape& shape,
                                               const std::vector<uint8_t>& pixels,
                                               size_t stride) {
-    // Measure the allocation window of one full (unfaulted) encode.
-    fault::reset();
-    kdc_status last_seen = KDC_INTERNAL;
     std::vector<uint8_t> reference;
+    size_t counts[fault::kSiteCount_][3];  // [site] = {create, write, finish+cumulative}
+    sweep_phase_counts(shape, pixels, stride, &reference, counts);
+    int null_paths = 0, write_paths = 0, finish_paths = 0;
+    for (int site = 0; site < fault::kSiteCount_; ++site) {
+        const size_t in_create = counts[site][0];
+        const size_t through_write = counts[site][1];
+        const size_t through_finish = counts[site][2];
+        const size_t total = through_finish;
+        if (total == 0) continue;  // a shape that never reaches the site
+        char stamp_name[128];
+        std::snprintf(stamp_name, sizeof stamp_name, "enc sweep %s site=%s",
+                      shape.label, fault::site_name(site));
+        ProbeStamp stamp(stamp_name);
+        for (size_t k = 1; k <= total; ++k) {
+            stamp.at(k);
+            // The phase the k-th occurrence belongs to (cumulative counts).
+            const int phase = k <= in_create ? 0 : (k <= through_write ? 1 : 2);
+            fault::site_arm(site, k);
+            kdc_encoder* e = kdc_encoder_new(shape.format, 64, 64, 1, shape.profile,
+                                             shape.profile_size, shape.options.data(),
+                                             shape.option_count);
+            kdc_status outcome;
+            if (phase == 0) {
+                // A create-window denial: the session itself could not be
+                // built (the create path answers NULL — never a contract
+                // refusal), write never runs.
+                CHECK(e == nullptr);
+                ++null_paths;
+                outcome = KDC_OUT_OF_MEMORY;
+            } else {
+                CHECK(e != nullptr);
+                kdc_status st = kdc_encoder_write(e, pixels.data(), pixels.size(), stride, 64);
+                if (phase == 1) {
+                    // A write-window denial: the row push itself must refuse
+                    // — the armed leaf converts the site's failure into the
+                    // exact transient verdict (a swallowed "accepted" would
+                    // strand undelivered rows behind a live session).
+                    CHECK(st == KDC_OUT_OF_MEMORY);
+                    ++write_paths;
+                } else {
+                    // A finish-window denial: the rows staged fine, the
+                    // flush/encode must refuse.
+                    CHECK(st == KDC_INFO_READY);
+                    ++finish_paths;
+                    st = kdc_encoder_finish(e);
+                    CHECK(st == KDC_OUT_OF_MEMORY);
+                }
+                // Sticky: the repeats answer the same status.
+                CHECK(kdc_encoder_write(e, pixels.data(), pixels.size(), stride, 1) == KDC_OUT_OF_MEMORY ||
+                      kdc_encoder_finish(e) == KDC_OUT_OF_MEMORY);
+                CHECK(kdc_encoder_read(e, buf_scratch(), buf_scratch_size(), &scratch_written()) ==
+                      KDC_OUT_OF_MEMORY);
+                outcome = st;
+                kdc_encoder_free(e);
+            }
+            // Never a data-error/argument status from pure exhaustion, never a
+            // signal (the process surviving this k is the proof), never an
+            // escaped exception, never KDC_INTERNAL.
+            CHECK(outcome == KDC_OUT_OF_MEMORY);
+            fault::site_disarm();
+            // The unfaulted retry on the same inputs converges byte-identically.
+            std::vector<uint8_t> retry;
+            CHECK(run_encode_lifecycle(shape, pixels, stride, &retry) == KDC_FRAME_DONE);
+            CHECK(retry == reference);
+        }
+        std::printf("  encoder sweep (%s) site=%s: k=1..%zu (create %zu, write %zu, finish %zu)\n",
+                    shape.label, fault::site_name(site), total, in_create,
+                    through_write - in_create, through_finish - through_write);
+    }
+    std::printf("  encoder sweep (%s): NULL %d, write-refused %d, finish-refused %d — every k a real denial\n",
+                shape.label, null_paths, write_paths, finish_paths);
+
+    // Tier 2 — the library-internal/global arm (the pre-K5c sweep, the
+    // second pass of the fix-round-1 two-tier design): the process-wide
+    // exhausted-from-k arm over the whole lifecycle window. Its extra reach
+    // over tier 1 is exactly the libraries' own internals (libjpeg's
+    // jmemnobs pools, libwebp's internals and mux) plus kodec's sites in
+    // combined-denial patterns; its bar is outcome-level (see the header
+    // block) because a global k may sit in a window the faulted path never
+    // re-enters — that absorbed outcome is truthful, not blindness.
+    fault::reset();
+    kdc_status seen = KDC_INTERNAL;
+    std::vector<uint8_t> global_reference;
     {
         kdc_encoder* e = kdc_encoder_new(shape.format, 64, 64, 1, shape.profile,
                                          shape.profile_size, shape.options.data(),
                                          shape.option_count);
         CHECK(e != nullptr);
         CHECK(kdc_encoder_write(e, pixels.data(), pixels.size(), stride, 64) == KDC_INFO_READY);
-        last_seen = kdc_encoder_finish(e);
-        CHECK(last_seen == KDC_FRAME_DONE);
+        seen = kdc_encoder_finish(e);
+        CHECK(seen == KDC_FRAME_DONE);
         uint8_t buf[4096];
         size_t written = 0;
-        while ((last_seen = kdc_encoder_read(e, buf, sizeof buf, &written)) == KDC_INFO_READY)
-            reference.insert(reference.end(), buf, buf + written);
-        CHECK(last_seen == KDC_FRAME_DONE);
+        while ((seen = kdc_encoder_read(e, buf, sizeof buf, &written)) == KDC_INFO_READY)
+            global_reference.insert(global_reference.end(), buf, buf + written);
+        CHECK(seen == KDC_FRAME_DONE);
         kdc_encoder_free(e);
     }
-    const size_t total = fault::count();
-    CHECK(total > 0 && total <= kSweepCap);
-    int oom_paths = 0, null_paths = 0, absorbed_paths = 0;
-    for (size_t k = 1; k <= total; ++k) {
+    const size_t global_total = fault::count();
+    CHECK(global_total > 0 && global_total <= kSweepCap);
+    char tier2_label[128];
+    std::snprintf(tier2_label, sizeof tier2_label, "enc sweep %s tier=global", shape.label);
+    ProbeStamp tier2_stamp(tier2_label);
+    int g_oom_paths = 0, g_null_paths = 0, g_absorbed_paths = 0;
+    for (size_t k = 1; k <= global_total; ++k) {
+        tier2_stamp.at(k);
         fault::arm(k);
         kdc_encoder* e = kdc_encoder_new(shape.format, 64, 64, 1, shape.profile,
                                          shape.profile_size, shape.options.data(),
@@ -969,12 +1305,12 @@ KODEC_FAULT_PROBE static void sweep_one_shape(const SweepShape& shape,
         kdc_status outcome;
         if (e == nullptr) {
             outcome = KDC_OUT_OF_MEMORY; // the session itself could not be built
-            ++null_paths;
+            ++g_null_paths;
         } else {
             kdc_status st = kdc_encoder_write(e, pixels.data(), pixels.size(), stride, 64);
             if (st != KDC_OUT_OF_MEMORY) st = kdc_encoder_finish(e);
             if (st == KDC_OUT_OF_MEMORY) {
-                ++oom_paths;
+                ++g_oom_paths;
                 // Sticky: the repeats answer the same status.
                 CHECK(kdc_encoder_write(e, pixels.data(), pixels.size(), stride, 1) == KDC_OUT_OF_MEMORY ||
                       kdc_encoder_finish(e) == KDC_OUT_OF_MEMORY);
@@ -985,7 +1321,7 @@ KODEC_FAULT_PROBE static void sweep_one_shape(const SweepShape& shape,
                 // encode completed truthfully. Safe either way — the bar is
                 // "never a signal, never an escaped exception, never
                 // KDC_INTERNAL".
-                ++absorbed_paths;
+                ++g_absorbed_paths;
                 CHECK(st == KDC_FRAME_DONE || st == KDC_INFO_READY);
             }
             outcome = st;
@@ -996,9 +1332,13 @@ KODEC_FAULT_PROBE static void sweep_one_shape(const SweepShape& shape,
         // escaped exception, never KDC_INTERNAL.
         CHECK(outcome == KDC_OUT_OF_MEMORY || outcome == KDC_FRAME_DONE || outcome == KDC_INFO_READY);
         fault::disarm();
+        // The unfaulted retry on the same inputs converges byte-identically.
+        std::vector<uint8_t> retry;
+        CHECK(run_encode_lifecycle(shape, pixels, stride, &retry) == KDC_FRAME_DONE);
+        CHECK(retry == global_reference);
     }
-    std::printf("  encoder sweep (%s): k=1..%zu — NULL %d, sticky-OOM %d, absorbed %d\n",
-                shape.label, total, null_paths, oom_paths, absorbed_paths);
+    std::printf("  encoder sweep (%s) tier=global: k=1..%zu — NULL %d, sticky-OOM %d, absorbed %d\n",
+                shape.label, global_total, g_null_paths, g_oom_paths, g_absorbed_paths);
 }
 
 KODEC_FAULT_PROBE static void encoder_session_oom_sweep(const std::vector<uint8_t>& icc) {
@@ -1044,7 +1384,11 @@ int main(int argc, char** argv) {
         jpeg_header_stream_denial_is_transient((std::string(test_data) + "/" + name).c_str());
     for (const char* name : {"images/png.rgba.png", "images/png.icc.png", "images/png.interlaced.png"})
         png_stream_denial_is_transient((std::string(test_data) + "/" + name).c_str());
-    for (const char* name : {"images/jpeg.rgb.jpeg", "images/jpeg.progressive.jpeg"})
+    for (const char* name : {"images/png.anim.two.png", "images/png.anim.truncated.png"})
+        png_stream_denial_is_transient((std::string(test_data) + "/" + name).c_str());
+    apng_frame_read_denial_is_transient((std::string(test_data) + "/images/png.anim.two.png").c_str());
+    for (const char* name : {"images/jpeg.rgb.jpeg", "images/jpeg.progressive.jpeg",
+                             "images/jpeg.cmyk.adobe0.jpeg"})
         streaming_settle_denial_is_transient((std::string(test_data) + "/" + name).c_str());
     eof_open_denial_is_sticky((std::string(test_data) + "/images/webp.lossy.webp").c_str(), true);
     eof_open_denial_is_sticky((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str(), false);
@@ -1052,6 +1396,12 @@ int main(int argc, char** argv) {
     read_staging_denial_writes_nothing((std::string(test_data) + "/images/png.rgba.png").c_str(), false);
     read_staging_denial_writes_nothing((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str(), false);
     read_staging_denial_writes_nothing((std::string(test_data) + "/images/jpeg.progressive.jpeg").c_str(), false);
+    // The four-component decode's own allocations (the engine scratch row
+    // between the leaves, the streaming adapter's) under the same sweeps.
+    read_staging_denial_writes_nothing((std::string(test_data) + "/images/jpeg.cmyk.adobe0.jpeg").c_str(), false);
+    read_staging_denial_writes_nothing((std::string(test_data) + "/images/jpeg.cmyk.ycck.jpeg").c_str(), false);
+    cmyk_streaming_read_denial_is_transient((std::string(test_data) + "/images/jpeg.cmyk.adobe0.jpeg").c_str());
+    cmyk_streaming_read_denial_is_transient((std::string(test_data) + "/images/jpeg.cmyk.ycck.jpeg").c_str());
     read_staging_denial_writes_nothing((std::string(test_data) + "/images/webp.lossy.webp").c_str(), true);
     scaled_and_region_read_denial_is_clean((std::string(test_data) + "/images/jpeg.rgb.jpeg").c_str());
     {

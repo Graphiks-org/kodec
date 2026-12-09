@@ -180,6 +180,52 @@ TierInfo snapshot() {
     return t;
 }
 
+/* --- Per-site injection (the encoder sweep's dedicated sites). ---
+ *
+ * Plain fixed arrays: the probes are single-threaded and the ids are the
+ * compile-time enum above, so the bookkeeping must never allocate (a
+ * counting side effect that allocated would be counted by the very
+ * machinery it serves). A denied site allocation happens at its site only
+ * — no real allocation is attempted, so the global counters (and the
+ * decode probes' windows) are untouched by the site mechanism. */
+
+const char* const kSiteNames[kSiteCount_] = {
+    "enc-session-new", "enc-png-alloc", "enc-iccp-zalloc", "enc-iccp-staging",
+    "enc-png-out", "enc-jpeg-dest-init", "enc-jpeg-dest-grow", "enc-jpeg-rgb-row",
+    "enc-webp-staging", "enc-webp-out",
+};
+
+size_t g_site_count[kSiteCount_] = {};
+size_t g_site_fault_at[kSiteCount_] = {};  // per site, 0: disarmed
+
+void sites_reset() {
+    for (int i = 0; i < kSiteCount_; ++i) { g_site_count[i] = 0; g_site_fault_at[i] = 0; }
+}
+void site_arm(int site, size_t k) {
+    g_site_count[site] = 0;
+    g_site_fault_at[site] = k;
+}
+void site_disarm() {
+    for (int i = 0; i < kSiteCount_; ++i) g_site_fault_at[i] = 0;
+}
+size_t site_count(int site) { return g_site_count[site]; }
+const char* site_name(int site) { return kSiteNames[site]; }
+
+bool site_denied(int site) {
+    const size_t nth = ++g_site_count[site];
+    const size_t at = g_site_fault_at[site];
+    return at != 0 && nth >= at;
+}
+
+void* site_alloc(int site, size_t n, Tier tier) {
+    if (site_denied(site)) return nullptr;
+    return alloc(n, tier);
+}
+void* site_realloc(int site, void* p, size_t n, Tier tier) {
+    if (site_denied(site)) return nullptr;
+    return realloc(p, n, tier);
+}
+
 }  // namespace fault
 
 // --- C++ tier: every operator new/delete of the binary. ---

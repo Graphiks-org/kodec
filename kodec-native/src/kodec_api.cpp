@@ -16,7 +16,8 @@ namespace {
 /* Engine codes -> kdc statuses. Open: INFO_READY on success; decode:
  * FRAME_DONE on success, otherwise the same correspondences as map_open.
  * InvalidConversion and Unimplemented are unmanaged features
- * (spec §6.5: CMYK is the UNSUPPORTED_FEATURE example), not invalid
+ * (spec §6.5's UNSUPPORTED_FEATURE examples — since the K1 round: colour
+ * conversion, APNG; four-component JPEG decodes), not invalid
  * arguments: they become KDC_UNSUPPORTED in both tables. LimitExceeded
  * (the engines' open-time dimension guards: libjpeg JPEG_MAX_DIMENSION,
  * WebP WEBP_MAX_DIMENSION canvas, the PNG envelope) is KDC_LIMIT in both. */
@@ -193,7 +194,13 @@ struct kdc_decoder {
     // moves into the engine seat at the end-of-stream open (png releases)
     // and stays valid until the decoder is freed; the streaming regime
     // drives it through that handover.
-    kodec::PngStream* png_live = nullptr;
+    // The session's PNG stream, from sniff to free. Non-owning: the object
+    // moves into the engine seat at the end-of-stream open (png releases)
+    // and stays valid until the decoder is freed; the streaming regime
+    // drives it through that handover, and a failed open nulls it (the
+    // stream dies with its failed open — never a dangling seat). Mutable
+    // like the engine seat itself: the lazy open runs on a const decoder.
+    mutable kodec::PngStream* png_live = nullptr;
     bool eof = false;
     mutable bool opened = false;
     mutable kdc_status open_status = KDC_NEED_INPUT;
@@ -249,7 +256,12 @@ kdc_status ensure_open(const kdc_decoder* decoder) {
          * is released (the canvas and metadata own what read needs, and
          * a settled stream is never driven again). */
         decoder->png->progress();
-        if (!decoder->png->staging_ready() && decoder->png->status() == kodec::Status::Success) {
+        if (!decoder->png->staging_ready() && decoder->png->header_seen()) {
+            // Arm the deferred canvas from the walked IDAT header —
+            // whether or not the animation's readiness has settled: the
+            // resumed walk feeds the remaining chunks (the fcTL that
+            // settles an undetermined frame-0 identity included) and the
+            // settled verdict lands here, at end of stream.
             decoder->png->arm_canvas();
             decoder->png->progress();
         }
@@ -260,6 +272,7 @@ kdc_status ensure_open(const kdc_decoder* decoder) {
             decoder->open_status = KDC_INFO_READY;
         } else {
             decoder->png.reset();
+            decoder->png_live = nullptr;  // the stream died with its failed open: no dangling seat
             decoder->open_status = map_open(verdict);
         }
         decoder->opened = true;
@@ -380,6 +393,16 @@ kdc_status read_streaming(kdc_decoder* decoder, uint8_t* dst, size_t size, size_
             verdict = map_decode(drive);
         }
     } else if (decoder->png_live != nullptr) {
+        if (!decoder->png_live->frame0_is_default_image()) {
+            /* The canvas rows are not the configured frame's pixels: the
+             * frame-0 identity is undetermined (no fcTL yet) or the
+             * animation's frames live in fdAT chunks — either way the
+             * streaming regime has nothing truthful to deliver. The read
+             * stays suspended (nothing written) until end of stream,
+             * where the whole-frame path decodes the frame for real or
+             * the animation's verdict settles. */
+            return KDC_NEED_INPUT;
+        }
         kodec::PngStream* png = decoder->png_live;
         if (!png->staging_ready()) png->arm_canvas();  // deferred canvas (limits first)
         png->progress();  // feeds; cheap once the tail is in
@@ -388,7 +411,13 @@ kdc_status read_streaming(kdc_decoder* decoder, uint8_t* dst, size_t size, size_
         source = png->canvas().data();
         source_stride = static_cast<size_t>(out_w) * 4u;
         const kodec::Status s = png->settled_status();
-        frame_complete = s == kodec::Status::Success;
+        /* An animation's frame completes at END OF STREAM only: the
+         * num_frames-vs-fcTL-count determination is a whole-stream
+         * property, so a pre-EOF completion could be retracted by the
+         * remaining chunks (the I-4 residue). A static image's rows
+         * decide as they stand — the corpus-pinned behaviour. */
+        frame_complete = s == kodec::Status::Success &&
+                         (!decoder->png_live->animated() || decoder->eof);
         if (s == kodec::Status::ErrorInInput) {
             settled = true;        // the pixel phase died: no more rows will come
             verdict = KDC_CORRUPT;
@@ -507,11 +536,17 @@ kdc_status kdc_decoder_info(const kdc_decoder* decoder, kdc_info* out) {
              * contract [D6]). */
             const kdc_status ready = stream_drive(decoder);
             if (ready != KDC_INFO_READY) return ready;
-            // Counts as the verdict's decoder reports them (a static image:
-            // 1 frame, 0 extra loops — same at EOF).
-            const kodec::Metadata& metadata = decoder->jpeg
-                ? decoder->jpeg->metadata() : decoder->png->metadata();
-            fill_info(metadata, 1, 0, out);
+            // Counts as the verdict's decoder reports them (a static
+            // image: 1 frame, 0 extra loops — same at EOF). For PNG the
+            // counts are the animation's header facts when the acTL
+            // carries them (it precedes IDAT), identical pre-EOF and at
+            // EOF — D6's field-by-field pin.
+            if (decoder->jpeg) {
+                fill_info(decoder->jpeg->metadata(), 1, 0, out);
+            } else {
+                fill_info(decoder->png->metadata(),
+                          decoder->png->frame_count(), decoder->png->repetition_count(), out);
+            }
             return KDC_INFO_READY;
         }
         const kdc_status status = ensure_open(decoder);
@@ -568,18 +603,26 @@ kdc_status kdc_decoder_frame(const kdc_decoder* decoder, int32_t index, kdc_fram
         const auto& engine = *decoder->engine;
         if (index < 0 || index >= engine.frame_count()) return KDC_INVALID_ARGUMENT;
         kodec::FrameMeta meta{};
-        // Static image (or an engine that does not describe its frames): a
-        // single synthesized frame over the encoded size.
-        if (engine.frame_count() == 1 || !engine.frame_info(index, &meta)) {
-            *out = kdc_frame{0, 0, engine.metadata().width, engine.metadata().height,
-                             0, KDC_DISPOSE_NONE, KDC_BLEND_SOURCE, -1};
-        } else {
+        // The frame table: an engine that describes the frame maps it
+        // (animated WebP, animated PNG — a single-fdAT-frame animation
+        // included, whose table is real even though the count is 1); a
+        // static image (or an engine without a table) gets a single
+        // synthesized frame over the encoded size. A count the table
+        // cannot describe is a TRUNCATED animation — the container ended
+        // before the frame's fcTL arrived; never a synthesized frame for
+        // a declared one.
+        if (engine.frame_info(index, &meta)) {
             // disposal 1/2/3 -> NONE/BACKGROUND/PREVIOUS ; blend 0/1 -> OVER/SOURCE.
             *out = kdc_frame{meta.x, meta.y, meta.w, meta.h, meta.duration_ms,
                              static_cast<int32_t>(meta.disposal) - 1,
                              meta.blend == 1 ? static_cast<int32_t>(KDC_BLEND_SOURCE)
                                              : static_cast<int32_t>(KDC_BLEND_OVER),
                              meta.required_frame};
+        } else if (engine.frame_count() > 1) {
+            return KDC_TRUNCATED;
+        } else {
+            *out = kdc_frame{0, 0, engine.metadata().width, engine.metadata().height,
+                             0, KDC_DISPOSE_NONE, KDC_BLEND_SOURCE, -1};
         }
         return KDC_INFO_READY;
     } catch (const std::bad_alloc&) {
@@ -798,9 +841,17 @@ kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, siz
         }
         const kdc_status status = ensure_open(decoder);
         if (!decoder->engine) return status;
-        if (decoder->streaming && decoder->png_live != nullptr) {
-            /* The PNG stream became the engine above (armed and settled):
-             * the regime serves the remaining canvas rows. */
+        /* The streaming regime continues through end of stream ONLY for
+         * the frame whose pixels the live decode actually produces: the
+         * default image, when the animation declared it as frame 0 (a
+         * static image included). Any other configured frame — frame ≥ 1
+         * of an animation, or frame 0 of an animation whose frames live
+         * entirely in fdAT chunks — decodes through the whole-frame path
+         * below (I-1: the regime never re-serves the base image for
+         * another frame, and never reports a frame complete that the
+         * regime cannot decode). */
+        if (decoder->streaming && decoder->png_live != nullptr &&
+            decoder->output.frame == 0 && decoder->png_live->frame0_is_default_image()) {
             if (!decoder->configured) return KDC_INVALID_ARGUMENT;
             return read_streaming(decoder, dst, size, stride, max_rows, rows);
         }
@@ -845,13 +896,20 @@ kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, siz
         const size_t tight = static_cast<size_t>(out_w) * 4u;
         std::vector<uint8_t> temp(tight * static_cast<size_t>(out_h), 0);
         const bool scaled = decoder->scale_den != 1;
+        // Frame 0 is the default image (its pixels ARE the base decode)
+        // unless the animation's frames live entirely in fdAT chunks —
+        // then even frame 0 decodes through the frame path (the frame-0
+        // dispatch must never serve the default image as a frame that is
+        // not it). JPEG/WebP/static PNG: always true.
+        const bool frame0_default = decoder->png_live == nullptr ||
+                                    decoder->png_live->frame0_is_default_image();
         const kodec::Status engine_status =
             webp && decoder->output.premultiplied == 1
                 ? scaled ? decoder->engine->decode_scaled_premul(temp.data(), temp.size(), tight,
                                                                   decoder->scale_num, decoder->scale_den,
                                                                   out_w, out_h)
                          : decoder->engine->decode_premul(temp.data(), temp.size(), tight)
-                : decoder->output.frame == 0
+                : (decoder->output.frame == 0 && frame0_default)
                     ? scaled ? decoder->engine->decode_scaled_rgba(temp.data(), temp.size(), tight,
                                                                    decoder->scale_num, decoder->scale_den,
                                                                    out_w, out_h)
@@ -872,8 +930,9 @@ kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, siz
         // WebP bitstream error: facade rule outside the engine — only the
         // completed rows are written; the buffer's padding (0x5a)
         // remains beyond. Conversion refusals (InvalidConversion,
-        // Unimplemented — CMYK, animated WebP premultiplied, lossless
-        // JPEG scaling: spec §6.5) decode nothing: no row can be written.
+        // Unimplemented — animated WebP premultiplied, lossless
+        // JPEG scaling, to-srgb colour conversion: spec §6.5) decode
+        // nothing: no row can be written.
         const bool refusal = engine_status == kodec::Status::InvalidConversion ||
                              engine_status == kodec::Status::Unimplemented;
         if (refusal) delivered = 0;
@@ -922,13 +981,19 @@ kdc_status kdc_decoder_read_planes(kdc_decoder* decoder, uint8_t* y, size_t size
         const int chroma = decoder->engine->query_yuva(&stride_y, &stride_u, &stride_v);
         if (chroma < 0) return KDC_UNSUPPORTED;
         const auto& metadata = decoder->engine->metadata();
-        const uint64_t chroma_width = (static_cast<uint64_t>(metadata.width) + chroma_width_divisor(chroma) - 1) /
-                                      chroma_width_divisor(chroma);
         const uint64_t chroma_height = (static_cast<uint64_t>(metadata.height) + chroma_height_divisor(chroma) - 1) /
                                        chroma_height_divisor(chroma);
-        const uint64_t need_y = (static_cast<uint64_t>(metadata.height) - 1) * stride_y + metadata.width;
-        const uint64_t need_u = (chroma_height - 1) * stride_u + chroma_width;
-        const uint64_t need_v = (chroma_height - 1) * stride_v + chroma_width;
+        // The minima are rows × stride, NOT (rows − 1) × stride + line width:
+        // libjpeg IDCTs the whole 8-wide block of width_in_blocks on EVERY
+        // produced row, the last valid one included, so each written row
+        // occupies the whole stride and the block padding right of the last
+        // line lives INSIDE the strides (plan-5 §12 obligation — the
+        // exact-line minimum let that padding land stride − lineWidth bytes
+        // past the caller's buffer; the backend's scratch row only shields
+        // rows below the image).
+        const uint64_t need_y = static_cast<uint64_t>(metadata.height) * stride_y;
+        const uint64_t need_u = chroma_height * stride_u;
+        const uint64_t need_v = chroma_height * stride_v;
         if (size_y < need_y || size_u < need_u || size_v < need_v) return KDC_INVALID_ARGUMENT;
         const kodec::Status engine_status = decoder->engine->decode_yuva(
             y, size_y, stride_y, u, size_u, stride_u, v, size_v, stride_v);

@@ -215,9 +215,13 @@ KODEC_API kdc_status kdc_decoder_output_size(const kdc_decoder* decoder, int32_t
 KODEC_API kdc_status kdc_decoder_read(kdc_decoder* decoder, uint8_t* dst, size_t size, size_t stride,
                                       int32_t max_rows, int32_t* rows);
 /* Raw YUV planes of a JPEG, instead of RGBA rows. Sizes: those of
- * kdc_planes. Full-frame: the configured scale and region do NOT apply
- * (the planes always cover the whole encoded image). Served at end of
- * stream (JPEG raw planes need the full entropy data). */
+ * kdc_planes. The minimum per plane is rows × stride — libjpeg IDCTs the
+ * whole 8-wide block of width_in_blocks on every produced row, the last
+ * valid row included, so the block padding right of the last line lives
+ * inside the stride; a smaller size is refused with KDC_INVALID_ARGUMENT
+ * (nothing written). Full-frame: the configured scale and region do NOT
+ * apply (the planes always cover the whole encoded image). Served at end
+ * of stream (JPEG raw planes need the full entropy data). */
 KODEC_API kdc_status kdc_decoder_read_planes(kdc_decoder* decoder, uint8_t* y, size_t size_y,
                                              uint8_t* u, size_t size_u, uint8_t* v, size_t size_v);
 

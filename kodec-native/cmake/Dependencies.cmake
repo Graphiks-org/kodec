@@ -99,6 +99,12 @@ else()
 endif()
 codec_library(codec_png libpng ${png_sources})
 target_include_directories(codec_png BEFORE PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/config")
+# The encoder's mid-init deflate release (kodec_png_zstream_release.c):
+# compiled into the libpng target because pngpriv.h — png_struct's zstream
+# and the ZSTREAM_INITIALIZED flag the destroy's deflateEnd is gated on — is
+# readable only inside the libpng build. kodec_encoder.cpp declares and calls
+# it at the landing pad (free_encoder_libs).
+target_sources(codec_png PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/kodec_png_zstream_release.c")
 # These feature-presence macros are also defined empty by the locked headers.
 # Spell them empty here to preserve the feature without redefinition warnings.
 target_compile_definitions(codec_png PRIVATE PNG_SET_OPTION_SUPPORTED=)
@@ -146,6 +152,20 @@ if(CODEC_X64)
     endif()
 endif()
 target_link_libraries(codec_webp PUBLIC codec_webp_sse41)
+# littleCMS2 (lcms2): a TEST-ONLY oracle for the owned ICC compiler (the
+# icc_lcms_test gate). Never linked into kodec or kodec_fault, never part of
+# the export allowlist, the publication gates or the runtime POM attribution
+# — this static library has exactly one consumer, the test binary below.
+# Sources hand-listed in SourceManifest.cmake (no globbing), pinned in
+# dependencies.lock.json like every other vendored dependency. lcms2's own
+# CMake/config headers are unused: the plain sources compile against its
+# include/ as-is on every supported toolchain.
+codec_library(codec_lcms lcms2 ${LCMS_SOURCES})
+target_include_directories(codec_lcms PUBLIC "${CODEC_DEPS}/lcms2/include")
+if(NOT APPLE AND NOT WIN32)
+    # lcms2 pulls the C math runtime on Linux (the parametric curves use pow).
+    target_link_libraries(codec_lcms PUBLIC m)
+endif()
 # Match the actually observed original codec release commands. These flags are
 # module-local; production never loads an oracle manifest or links Skia.
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")

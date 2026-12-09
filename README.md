@@ -75,9 +75,13 @@ The `kodec` module carries generated Java FFM bindings over the frozen C ABI
   chunked pushes, ICC profile, frames, planes, configure/scale/crop, the
   streaming RGBA and raw-plane reads, with statuses mapped exactly like the
   corpus harness (`map_open`/`map_decode`).
-- **Replayed through the binding** — the frozen decode corpus: **4168 cases,
-  0 failures, 347 skipped** (342 BGRA Kotlin-layer rows + 5 spec-§2
-  non-goals), **2645** goldens compared byte-for-byte, **580** Success decodes
+- **Replayed through the binding** — the frozen decode corpus: **4179 cases,
+  0 failures, 346 skipped** (342 BGRA Kotlin-layer rows + 3 spec-§2
+  non-goals — the three to-sRGB colour conversions; APNG decoded through
+  the frame surface since the K3 round and the four-component CMYK/YCCK
+  JPEG since the K1 round — + 1 Kotlin-route id whose row the native
+  session refuses by design), **2655** goldens compared byte-for-byte,
+  **589** Success decodes
   with the full row count pinned; the allocation-fault matrix replays through
   the `libkodec_fault` test variant (see `kodec-native/README.md`), ten
   scenarios across the exhausted-from-k model. The deep CI track runs both and
@@ -90,8 +94,9 @@ The `kodec` module carries generated Java FFM bindings over the frozen C ABI
 The first public Kotlin API over the native engine: `ImageDecoder.probe` /
 `decode` / `open`, `ImageDecodeSession` with row streaming, partial renders
 of truncated or corrupt input (`IncompletePolicy.ACCEPT_PARTIAL`, truthful
-decoded-row counts), EXIF orientation honoring, animated WebP frames (any
-read order, one canvas) and exact target sizing — per engine, exactly as the
+decoded-row counts), EXIF orientation honoring, animated WebP and animated
+PNG frames (any read order, the raw rect pixels on the canvas) and exact
+target sizing — per engine, exactly as the
 codecs behave: JPEG downscales by its native n/8 fractions and cuts the
 target out of the scaled output; WebP scales aspect-exact targets and
 center-cuts anything else at native resolution, while animated WebP never
@@ -110,7 +115,11 @@ val image: Image = ImageDecoder.decode(bytes)
 val scaled = ImageDecoder.decode(source, DecodeOptions(outputSize = ImageSize(320, 240)))
 
 // Headers only: stops at JPEG's SOS and PNG's first IDAT, before end of
-// stream (WebP is a whole-file format and reads to EOF).
+// stream (WebP is a whole-file format and reads to EOF; an animated PNG
+// reads to EOF too, whatever its chunk layout — once the headers name more
+// than one frame the frame table is end-of-stream-gated, so the probe drains
+// the complete source like WebP, and the second spec layout, all-fdAT
+// frames, withholds even the headers until then).
 val info: ImageInfo = ImageDecoder.probe(source)
 
 // Row-by-row session with partial-input tolerance.
@@ -138,8 +147,8 @@ manifest, materialized into a content-addressed cache
 (`<tmpdir>/kodec-native/<sha256>/`), then loaded — no local build needed. The
 `KODEC_NATIVE_LIB` environment variable remains the developer/CI override
 (it wins when set). CI replays the frozen
-corpus through this public path: **4168 cases, 0 failures, 347 labelled
-skips**, 2645 golden comparisons byte-for-byte.
+corpus through this public path: **4179 cases, 0 failures, 345 labelled
+skips**, 2656 golden comparisons byte-for-byte.
 
 ---
 
@@ -191,6 +200,59 @@ iCCP under kodec's own profile name, JPEG APP2 markers, WebP ICCP chunk);
 plain JFIF JPEG; nothing for WebP — the container has no sRGB chunk);
 `ColorProfile.Untagged` writes no profile at all. kodec never infers a
 profile.
+
+### 🎨 Compiling your own profile: `IccProfile`
+
+When you need an embedded profile for a space kodec doesn't hardcode,
+`IccProfile.forSpace` compiles one in pure Kotlin (commonMain, no third-party
+bytes) — a minimal, deterministic ICC v2 matrix/TRC display profile ready for
+`ColorProfile.Icc`:
+
+```kotlin
+// The three pinned constants: sRGB and Display P3 share the standard
+// piecewise sRGB response; Adobe RGB 98 uses its exact 563/256 gamma.
+val srgb: ByteArray = IccProfile.srgb.bytes()
+val p3: ByteArray = IccProfile.displayP3.bytes()
+val adobe: ByteArray = IccProfile.adobeRgb.bytes()
+
+// Any space: primaries + white point (CIE xy), transfer function. The
+// pinned piecewise response spells all seven Parametric parameters (g..f);
+// a neutral curve like this gamma needs only g.
+val proPhoto = IccProfile.forSpace(
+    red = Xy(0.7346, 0.2653), green = Xy(0.1596, 0.8404), blue = Xy(0.0366, 0.0001),
+    whitePoint = Xy(0.3457, 0.3585),
+    transfer = Parametric(g = 1.8),
+)
+
+// Attach it to an image through the public ImageBuffer (pixels are painted
+// into its live backing array, row-major RGBA), then encode.
+val buffer = ImageBuffer(ImageSize(64, 64), colorProfile = ColorProfile.Icc(proPhoto.bytes()))
+for (y in 0 until 64) {
+    for (x in 0 until 64) {
+        val o = y * buffer.rowStride + x * 4
+        buffer.pixels[o] = (x * 4).toByte(); buffer.pixels[o + 1] = (y * 4).toByte()
+        buffer.pixels[o + 2] = 0x80.toByte(); buffer.pixels[o + 3] = 0xFF.toByte()
+    }
+}
+val png: ByteArray = ImageEncoder.encode(buffer.toImage(), ImageFormat.PNG)
+```
+
+The gamut matrix is Bradford-adapted to the D50 PCS (the columns always sum
+to the PCS illuminant), the TRC compiles as an ICC `para` tag — function
+type 0 for a neutral curve like `Parametric(g = 1.8)`, function type 4 with
+all seven parameters for a general response such as the piecewise sRGB one —
+or as a 256-point `curv` for `Table`. Compilation is deterministic (same
+description → byte-identical bytes) and refuses, naming the bound or
+parameter, whatever it cannot represent truthfully: chromaticity coordinates
+outside the open (0, 1), x + y > 1 (a negative z — the spectral locus itself
+is accepted, where Display P3's red primary sits), NaN/infinite or
+out-of-s15Fixed16-range `Parametric` parameters, g ≤ 0, tables shorter than
+two samples; `Table` samples outside [0, 1] saturate into the tag's u16
+range by contract. The bytes are pinned by golden files
+(`test-data/icc-golden/`) and proven through littleCMS2 (the native
+`icc_lcms` gate, test-only), Pillow (the manual
+`scripts/icc_pillow_check.py`) and Apple ColorSync (measured in the task
+report).
 
 Encoded bytes deliberately differ from the predecessor capture (decision D7):
 the predecessor wrote **"Skia"** as the iCCP profile name and embedded its
@@ -252,12 +314,12 @@ goldens are therefore platform-scoped.
 
 | Format | Decode | Encode | Engine | Notes |
 |---|---|---|---|---|
-| PNG | ✅ | ✅ | native (libpng) | |
+| PNG | ✅ | ✅ | native (libpng) | animated PNG (acTL/fcTL/fdAT) decodes through the frame surface: the header facts at the first IDAT (withheld entirely — NEED_INPUT — while the frame-0 declaration is still pending, which the spec's second layout makes legal; the determination — the frame table, or CORRUPT for a lying count — lands at end of stream), the fcTL frame table, an animation's frame settling at end of stream, every frame's raw rect pixels (the compositor is the consumer's job); an interlaced animation refuses `UNSUPPORTED_FEATURE` |
 | JPEG | ✅ | ✅ | native (libjpeg) | n/8 native scaling |
 | WebP | ✅ | ✅ | native (libwebp) | animated frames on one canvas |
 | GIF | ✅ | — | pure Kotlin | whole-file-at-open (D6: the frame table and the NETSCAPE loop are only known at the trailer); every frame composites onto one canvas, readable in any order |
 | BMP | ✅ | — | pure Kotlin | |
-| ICO | ✅ | — | pure Kotlin | entries decode in image order (no best-entry policy); an entry whose payload is an embedded **PNG** image refuses `UNSUPPORTED_FEATURE` (kodec has no Kotlin PNG decoder — a documented gap, deferred to plan 8) |
+| ICO | ✅ | — | pure Kotlin | frame order = largest area first (the SkCodec-compatible policy); an entry whose payload is an embedded **PNG** image decodes through the same native PNG route a top-level PNG streams through (the frame at the embedded IHDR's truth); an entry carrying an RLE-compressed DIB refuses `UNSUPPORTED_FEATURE` |
 | WBMP | ✅ | — | pure Kotlin | WAP-237 polarity: bit set = white, bit clear = black, MSB first |
 
 Encoding: **PNG, JPEG and WebP** are encodable (`canEncode` is `true`,
@@ -268,12 +330,16 @@ consume the complete source at open (they are whole-input engines) and
 serve rows through the same `SessionDriver` surface the native session
 uses. GIF frame **durations** flow to the public session — the parsed GCE
 delays surface in `FrameInfo.duration` (engine → SPI → public), so an
-animation player built on kodec plays GIFs at their real delays. The
-remaining per-frame metadata (`disposal` is `NONE`, `blend` is `SOURCE`)
-is not on the engine SPI yet — the values are parsed engine-side and the
-axis is a small SPI addition queued after this plan. Animation repetition
-counts come from the NETSCAPE block (loop `N` → `N` additional plays,
-current-Skia parity).
+animation player built on kodec plays GIFs at their real delays; the
+native-routed animated PNG carries the same public shapes (the fcTL table
+maps to `duration`/`disposal`/`blend` directly). The pure-Kotlin engines'
+own per-frame metadata beyond the duration (`disposal`/`blend`) stays
+`NONE`/`SOURCE` for now — the values are parsed engine-side and the axis
+is a small SPI addition queued after this plan. Animation repetition
+counts come from the NETSCAPE block for GIF (loop `N` → `N` additional
+plays, current-Skia parity) and from the acTL for PNG (`num_plays` is the
+TOTAL play count per the APNG spec, and the public value is EXTRA loop
+iterations: 0 → infinite, N → N−1 — the WebP sibling's semantics).
 
 ## 📐 The resampler (pure-Kotlin formats, public contract)
 

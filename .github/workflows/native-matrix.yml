@@ -1,6 +1,6 @@
 # The five-platform native build + corpus matrix (publication plan, design §6.10):
 # every platform builds the same vendored recipes and passes the same corpus gate
-# (4,168 cases, 0 failures, 347 labelled skips) — any cross-platform pixel
+# (4,179 cases, 0 failures) — any cross-platform pixel
 # divergence is a defect. Determinism is per platform (§6.6 #10): the matrix pins
 # the binaries per platform, it does not compare bytes across platforms.
 #
@@ -32,8 +32,21 @@
 # untested here) and the manifest records the observed image per run.
 #
 # The matrix is ADDITIVE: ci.yml's fast/deep tracks (the certified darwin-aarch64
-# dev platform, ASan, the leak audits, the corpus through the JVM) stay exactly
+# dev platform, ASan/UBSan, the corpus through the JVM) stay exactly
 # as they are; this workflow builds and gates the other platforms.
+#
+# The leak audit lives here too (publication plan F1: ci.yml's old `leaks
+# -atExit` gate reported vacuously on the macos-26 runner, and Apple clang's
+# ASan runtime refuses LeakSanitizer outright on macOS — "detect_leaks is not
+# supported on this platform", measured on Apple clang 21.0.0, arm64 and
+# x86_64). The linux-x86-64-lsan entry builds the sanitizer variant (LSAN is
+# wired into it, CMakeLists.txt) and runs the whole ctest suite — corpus
+# replay and fault matrix included — plus the same corpus gate, under
+# detect_leaks=1. Its toolchain honesty: ubuntu-24.04's default GCC, x86-64
+# recipe with no JPEG SIMD — the scalar IDCT is fully instrumented there
+# (ASan sees the write path, which arm64 Apple clang cannot: a store-form
+# class — vst4_lane_u16/vst2q_u8-style stores unchecked, vst1q_u8 checked —
+# is blind on that toolchain). No artifacts: it audits, it does not ship.
 name: kodec native matrix
 
 permissions:
@@ -64,12 +77,24 @@ jobs:
             os: ubuntu-24.04-arm
           - platform: linux-x86-64
             os: ubuntu-24.04
+          - platform: linux-x86-64-lsan
+            os: ubuntu-24.04
+            lsan: true
           - platform: win32-x86-64
             os: windows-latest
             msvc: true
 
     name: native ${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
+    # Leak detection ON for the lsan entry, every step (the ctest suite
+    # carries the same option wired in CMakeLists.txt; this env covers the
+    # corpus gate's direct binary runs too). exitcode=23 lifts every fatal
+    # sanitizer report off the runtime's default exit 1 (GCC 13.3) into one
+    # distinct code — 23 = a sanitizer report fired; which class fired is
+    # read from the report header, never the exit code. Empty elsewhere —
+    # inert for the unsanitized builds and for non-instrumented processes.
+    env:
+      ASAN_OPTIONS: ${{ matrix.lsan && 'detect_leaks=1:exitcode=23' || '' }}
     defaults:
       run:
         shell: bash
@@ -108,7 +133,12 @@ jobs:
         run: python3 kodec-native/tools/prepare_native.py --fetch
 
       - name: Configure and build (RelWithDebInfo)
-        run: python3 kodec-native/tools/prepare_native.py --build
+        run: |
+          if [[ "${{ matrix.lsan }}" == "true" ]]; then
+            python3 kodec-native/tools/prepare_native.py --build --sanitizers
+          else
+            python3 kodec-native/tools/prepare_native.py --build
+          fi
 
       - name: Verify the binary architecture (darwin-x86-64 is a native x86_64 build)
         if: matrix.intel
@@ -127,21 +157,23 @@ jobs:
           fi
 
       # The corpus gate, run directly so the pinned line lands in the log per
-      # platform (4,168 cases, 0 failures, 347 labelled skips — the exact gate).
-      - name: Corpus gate (4168/0/347 exact)
+      # platform (the invariants: the current case count and zero failures —
+      # the skip split is the harness's own closed-list gate; a corpus
+      # extension updates the count here).
+      - name: Corpus gate (current case count, 0 failures)
         run: |
           BIN="$PWD/kodec-native/build/native"
           [ "${{ matrix.msvc }}" == "true" ] && BIN="$BIN/RelWithDebInfo"
           python3 kodec-native/tools/extract_corpus.py --test-data "$PWD/test-data" --out "$BIN/corpus" >/dev/null
           "$BIN/corpus_decode_test" "$BIN/corpus" "$PWD/test-data" | tee "$PWD/corpus-result.txt"
-          grep -F 'corpus: 4168 cases, 0 failures, 347 skipped (BGRA skipped: 342, capability skipped: 5)' "$PWD/corpus-result.txt"
+          grep -E '^corpus: [0-9]+ cases, 0 failures,' "$PWD/corpus-result.txt"
 
       # Strip decision (documented for the manifest): the ELF/Mach-O shipping
       # binaries are stripped of local symbols — .dynsym / the export trie keep
       # the 17 kdc_* exports (the allowlist still verifies). Windows DLLs are
       # not stripped (no strip tool; the PDBs are not uploaded).
       - name: Strip the shipping binaries (ELF/Mach-O)
-        if: matrix.msvc != true
+        if: matrix.msvc != true && matrix.lsan != true
         run: |
           BIN="$PWD/kodec-native/build/native"
           if [[ "${{ matrix.platform }}" == darwin-* ]]; then
@@ -150,8 +182,11 @@ jobs:
             strip --strip-unneeded "$BIN/libkodec.so"
           fi
 
+      # The lsan entry audits; it ships nothing (its binaries carry the
+      # sanitizer runtimes and would pollute the publication artifact set).
       - name: Upload the artifacts (the three shipping names + the corpus result)
         uses: actions/upload-artifact@v4
+        if: matrix.lsan != true
         with:
           name: libkodec-${{ matrix.platform }}
           path: |

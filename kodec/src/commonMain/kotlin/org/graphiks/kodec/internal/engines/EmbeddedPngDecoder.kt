@@ -1,0 +1,32 @@
+package org.graphiks.kodec.internal.engines
+
+/**
+ * The injected decoder for PNG-typed ICO entries (the K2 round): [IcoEngine]
+ * buffers an entry's `[imageOffset, imageOffset + bytesInRes)` window, hands the
+ * bytes to [open], and the outcome takes the exact place the BmpEngine product
+ * takes for a DIB payload.
+ *
+ * [open] receives the COMPLETE entry window (the cached bytes — a window cut by
+ * end of stream hands its cached prefix, RR2) and answers:
+ *
+ *  - [EngineOpen.Ready] — an [ImageEngine] over the embedded PNG, the same row
+ *    surface `BmpEngine.openEmbeddedDib`'s product exposes (`width`/`height` =
+ *    the embedded image's truth, `read` streaming 32-bit rows, settled verdicts
+ *    carrying the decoded-row count, terminal verdicts repeating `rows = 0`
+ *    until `restart`).
+ *  - [EngineOpen.Refused] — the mapped verdict, the native route's crossing
+ *    (design §6.13): a truncated stream → `IncompleteInput` (the truthful rows
+ *    ride the Ready path's settled read, never a refusal), a malformed one →
+ *    `InvalidInput`, an unsupported feature → `Unsupported`, a geometry envelope
+ *    → `Limit`, a transient allocation denial → `OutOfMemory`.
+ *
+ * The hook is `null` in the pure-Kotlin default ([IcoEngine] then keeps the
+ * explicit PNG-typed refusal, the pre-K2 scoping verdict); the JVM adapter
+ * injects the real decoder above the same native PNG route a top-level PNG
+ * streams through.
+ */
+internal fun interface EmbeddedPngDecoder {
+
+    /** Opens the embedded PNG payload; see the class contract. */
+    fun open(png: ByteArray): EngineOpen
+}

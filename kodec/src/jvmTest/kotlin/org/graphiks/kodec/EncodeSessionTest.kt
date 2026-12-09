@@ -24,8 +24,11 @@ import org.graphiks.kodec.internal.jvm.statusOf
  * the BGRA staging swap, the sink discipline, and the session lifetime
  * (double-close safe, dead after close). The status mapping is pinned by the
  * exhaustive failure() table test (the native fault sweep — kodec-native's
- * libkodec_fault — stays the injection authority for the live latch; its
- * export list carries no encoder symbols yet, a recorded carry-forward),
+ * C++ fault matrix, over the libkodec_fault variant — stays the injection
+ * authority for the live latch; the variant's export list still carries no
+ * encoder kdc_* symbols: the encoder fault sites are build-time renames
+ * inside the test-only fault core (KODEC_FAULT_SITES), swept there, never
+ * exported surface — the K5c architecture, no longer a carry-forward),
  * and the session's native footprint is pinned O(block), not O(image).
  */
 class EncodeSessionTest {
@@ -300,9 +303,11 @@ class EncodeSessionTest {
     fun failureMapsEveryStatusToItsSurface() {
         // The exhaustive mapping table: the three mapped reasons plus the
         // please-report catch-all. The live OOM/limits latch is injected by
-        // the native fault sweep (kodec-native); JVM-side injection is not
-        // reachable (the fault variant exports no encoder symbols — the
-        // recorded carry-forward), so the mapping function is the pin.
+        // the native fault sweep (kodec-native's C++ fault matrix); JVM-side
+        // injection is not reachable (the fault variant still exports no
+        // encoder kdc_* — the encoder fault sites are build-time renames in
+        // the test-only fault core, swept there, not exported surface), so
+        // the mapping function is the pin.
         for (status in Status.entries) {
             val thrown = assertFailsWith<RuntimeException> { KodecEncoder.failure(status, "probe") }
             when (status) {

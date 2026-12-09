@@ -293,6 +293,9 @@ void JpegHeaderStream::decode_reset() {
         last_scan_ = 0;
         output_open_ = false;
         progressive_ = false;
+        cmyk_ = false;
+        cmyk_row_.clear();
+        cmyk_row_.shrink_to_fit();
         decode_status_ = kodec::Status::IncompleteInput;
         return;
     }
@@ -306,6 +309,9 @@ void JpegHeaderStream::decode_reset() {
     last_scan_ = 0;
     output_open_ = false;
     progressive_ = false;
+    cmyk_ = false;
+    cmyk_row_.clear();
+    cmyk_row_.shrink_to_fit();
     decode_status_ = kodec::Status::IncompleteInput;
 }
 
@@ -352,15 +358,19 @@ kodec::Status JpegHeaderStream::decode_drive(bool eof, bool* frame_complete) {
     if (phase_ == Phase::Starting) {
         /* The engine's color-space gate (jpeg_backend pixels_leaf), at the
          * same point of the same protocol — between read_header and
-         * start_decompress: CMYK/YCCK (and any other unmanaged space)
-         * cannot convert to EXT_RGBA, and the engine refuses it at read
-         * time with InvalidConversion (the session maps it to
-         * KDC_UNSUPPORTED). Without the gate here, libjpeg's own refusal
-         * (JERR_CONVERSION_NOTIMPL) would surface as a generic data error
-         * (KDC_CORRUPT) — a verdict the engine never gives for these
-         * bytes. */
+         * start_decompress. Four-component JPEG is decoded since the K1
+         * round: CMYK and YCCK map to the library's CMYK output (libjpeg
+         * converts YCCK→CMYK itself, jdcolor's ycck_cmyk_convert) and the
+         * row loop converts to RGBA below — byte-parity with the original
+         * oracle's captures (test-data/expected.json). Everything else the
+         * engine does not manage is still refused with InvalidConversion
+         * (the session maps it to KDC_UNSUPPORTED): without the gate,
+         * libjpeg's own refusal (JERR_CONVERSION_NOTIMPL) would surface as
+         * a generic data error (KDC_CORRUPT) — a verdict the engine never
+         * gives for these bytes. */
+        const bool cmyk = c->jpeg_color_space == JCS_CMYK || c->jpeg_color_space == JCS_YCCK;
         if (c->jpeg_color_space != JCS_RGB && c->jpeg_color_space != JCS_YCbCr &&
-            c->jpeg_color_space != JCS_GRAYSCALE) {
+            c->jpeg_color_space != JCS_GRAYSCALE && !cmyk) {
             phase_ = Phase::Dead;
             decode_status_ = kodec::Status::InvalidConversion;
             return decode_status_;
@@ -368,7 +378,19 @@ kodec::Status JpegHeaderStream::decode_drive(bool eof, bool* frame_complete) {
         /* The engine's pixel-leaf settings, between read_header and
          * start_decompress (num=den=1 is the library default: the
          * unscaled path is untouched). */
-        c->out_color_space = JCS_EXT_RGBA;
+        c->out_color_space = cmyk ? JCS_CMYK : JCS_EXT_RGBA;
+        cmyk_ = cmyk;
+        if (cmyk) {
+            /* The libjpeg rows are four-component; the staging canvas is
+             * RGBA. One scratch row converts through — allocated BEFORE
+             * jpeg_start_decompress, so a denial (bad_alloc propagating to
+             * the session's KDC_OUT_OF_MEMORY) leaves the phase at Starting
+             * with no library state advanced: the retry re-enters Starting
+             * cleanly and deterministically. A library longjmp LATER in the
+             * leaf crosses no destructor: the scratch is a member holding
+             * plain bytes, not a leaf-local. */
+            cmyk_row_.assign(static_cast<size_t>(expected_w_) * 4u, 0);
+        }
         c->scale_num = num_;
         c->scale_denom = den_;
         c->dct_method = JDCT_ISLOW;
@@ -439,12 +461,18 @@ kodec::Status JpegHeaderStream::decode_drive(bool eof, bool* frame_complete) {
         }
     }
     while (c->output_scanline < c->output_height) {
-        JSAMPROW row = dst_ + static_cast<size_t>(c->output_scanline) * stride_;
+        const int y = c->output_scanline;  // the row this call writes
+        JSAMPROW row = cmyk_ ? cmyk_row_.data() : dst_ + static_cast<size_t>(y) * stride_;
         if (!jpeg_read_scanlines(c, &row, 1)) {
             reconcile_window(handed);
             if (!eof) return kodec::Status::IncompleteInput;  // suspended: more bytes
             break;  // end of stream: the frame settles truncated
         }
+        // c->output_scanline has advanced past y: convert into y, not into
+        // the next row (a y+1 conversion on the last row would run past the
+        // staging).
+        if (cmyk_) kodec::cmyk_row_to_rgba(dst_ + static_cast<size_t>(y) * stride_,
+                                           cmyk_row_.data(), c->output_width);
         ++rows_written_;
     }
     if (c->output_scanline < c->output_height) {

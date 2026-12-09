@@ -18,10 +18,11 @@ import kotlin.test.assertTrue
  * supported it) and the YUV planes (owned by [YuvPlanesTest], referenced here).
  *
  * **Documented exclusions** (established by the reviews — never bent toward):
- * - `RULING PENDING · PNG-in-ICO`: ico-google_chrome's frame 0 carries an
- *   embedded PNG image; kodec has no Kotlin PNG decoder, so the read refuses
- *   UNSUPPORTED_FEATURE. Reversible: a ruling mandating a Kotlin PNG decoder
- *   flips the behavior without rework.
+ * - `PNG-IN-ICO DECODES (the K2 round)`: the former « ruling pending » —
+ *   ico-google_chrome's and ico-ico_oversized's embedded PNG entries — now
+ *   decodes through the native PNG route, at the IHDR truth (SkCodec's pick);
+ *   google_chrome replays the capture canvas byte-for-byte, oversized via its
+ *   SHA-256 row (beyond the capture's pixel budget).
  * - `BROKEN PREDECESSOR GOLDENS`: ico-color_wheel-0 and ico-ico_nonsquare_64x48-0
  *   (R=G=0 everywhere — the pre-extraction capture's ICO-BMP path) are excluded;
  *   plausibility smoke only.
@@ -183,30 +184,34 @@ class PublicKotlinEngineRoutingTest {
             .associate { val c = it.split('\t'); c[0] to c }
         assertEquals(4, rows.size, "the capture's 4 ico rows")
 
-        // RULING PENDING · PNG-in-ICO (x2): BOTH oversized and google_chrome carry
-        // an embedded PNG image as their entry payload (the oversized fixture's
-        // payload magic is 89 50 4E 47 — the T3-M2 directory lie lives on a PNG
-        // DIB here). The open succeeds, frameSize still answers the DIB truth,
-        // and the read refuses UNSUPPORTED_FEATURE. Reversible: a ruling
-        // mandating a Kotlin PNG decoder flips the behavior without rework.
+        // PNG-IN-ICO DECODES (the K2 round — the former « ruling pending » flips):
+        // BOTH oversized and google_chrome carry an embedded PNG image as their
+        // entry payload (the oversized fixture's payload magic is 89 50 4E 47 —
+        // the T3-M2 directory lie lives on a PNG DIB here). The entries decode
+        // through the same native PNG route a top-level PNG streams through, at
+        // the embedded IHDR's truth (SkCodec's own pick — the capture's w×h), and
+        // google_chrome replays the predecessor capture's canvas byte-for-byte.
         for (name in listOf("ico-ico_oversized_512x384", "ico-google_chrome")) {
             val row = rows.getValue(name)
             val file = when (name) {
                 "ico-ico_oversized_512x384" -> "ico_oversized_512x384.ico"
                 else -> "google_chrome.ico"
             }
+            val width = row[10].toInt()
+            val height = row[11].toInt()
             ImageDecoder.open(source(capture("inputs/$file"))).use { session ->
                 val entryCount = session.info.frameCount
-                // The DIB is unparseable PNG bytes — frameSize answers the
-                // directory's DECLARED size (the documented fallback; the capture's
-                // w×h here is Skia's PNG decode, which kodec refuses by ruling).
-                val size = session.outputSize(0)
-                assertTrue(size.width > 0 && size.height > 0, "$name: the declared fallback answers")
-                ImageBuffer(size, PixelFormat.RGBA_8888, AlphaMode.OPAQUE, ColorProfile.Untagged).use { buffer ->
-                    val failure = assertFailsWith<ImageDecodingException>("$name: PNG-in-ICO refuses") {
-                        session.read(buffer, 0)
-                    }
-                    assertEquals(DecodeError.UNSUPPORTED_FEATURE, failure.reason, name)
+                assertTrue(entryCount > 0, "$name: the entries open")
+                assertEquals(ImageSize(width, height), session.outputSize(0), "$name: frame 0 at the IHDR truth")
+                val image = session.readFrame(0)
+                assertEquals(ImageSize(width, height), image.size, "$name: the decoded canvas")
+                assertTrue(image.pixels.any { (it.toInt() and 0xFF) != 0 }, "$name: the decode is not empty")
+                if (row[14] != "-") {
+                    assertContentEquals(capture(row[14]), image.pixels, "$name: the capture canvas bytes")
+                } else {
+                    // The sha-only row (beyond the capture's pixel budget): the
+                    // SHA-256 of the canvas is the capture's own record.
+                    assertEquals(row[13], sha256(image.pixels), "$name: the capture canvas SHA-256")
                 }
             }
         }

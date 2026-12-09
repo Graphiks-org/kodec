@@ -63,12 +63,20 @@ Status header_leaf(ReadOwner* o) {
     return jpeg_read_header(&o->c, TRUE) == JPEG_HEADER_OK ? Status::Success : Status::IncompleteInput;
 }
 Status pixels_leaf(ReadOwner* o, uint8_t* dst, size_t stride, int* rows, int num, int den,
-                   int expected_width, int expected_height) {
+                   int expected_width, int expected_height,
+                   bool cmyk, uint8_t* cmyk_row) {
     if (setjmp(o->e.jump)) return failure(o->e);
     auto* c = &o->c;
-    if (c->jpeg_color_space != JCS_RGB && c->jpeg_color_space != JCS_YCbCr &&
+    // Four-component JPEG decodes since the K1 round (the corpus's CMYK
+    // goldens arbitrate it): CMYK/YCCK map to the library's CMYK output —
+    // libjpeg converts YCCK→CMYK itself (jdcolor's ycck_cmyk_convert) — and
+    // the row loop converts to RGBA through the caller's scratch row. The
+    // scratch is allocated OUTSIDE this leaf (in decode_scaled_rgba,
+    // between the two leaves): a library longjmp crosses no destructor.
+    // Every other unmanaged space still refuses (InvalidConversion).
+    if (!cmyk && c->jpeg_color_space != JCS_RGB && c->jpeg_color_space != JCS_YCbCr &&
         c->jpeg_color_space != JCS_GRAYSCALE) return Status::InvalidConversion;
-    c->out_color_space = JCS_EXT_RGBA;
+    c->out_color_space = cmyk ? JCS_CMYK : JCS_EXT_RGBA;
     // Native scale: set between read_header and start_decompress; num=den=1
     // is the library default, so the unscaled path is untouched. The facade
     // resolves n/8 (num n 1..8, den 8): libjpeg-turbo CLAMPS every request
@@ -98,8 +106,13 @@ Status pixels_leaf(ReadOwner* o, uint8_t* dst, size_t stride, int* rows, int num
         jpeg_start_output(c, last);
     }
     while (c->output_scanline < c->output_height) {
-        JSAMPROW row = dst + static_cast<size_t>(c->output_scanline) * stride;
+        const int y = c->output_scanline;  // the row this call writes
+        JSAMPROW row = cmyk ? cmyk_row : dst + static_cast<size_t>(y) * stride;
         if (!jpeg_read_scanlines(c, &row, 1)) return Status::IncompleteInput;
+        // c->output_scanline has advanced past y: convert into y, not into
+        // the next row.
+        if (cmyk) cmyk_row_to_rgba(dst + static_cast<size_t>(y) * stride,
+                                   cmyk_row, c->output_width);
         ++*rows;
     }
     if (c->progressive_mode) jpeg_finish_output(c);
@@ -287,11 +300,15 @@ public:
         const int hSampY = c->comp_info[0].h_samp_factor;
         const int chromaH = (h + vSampY - 1) / vSampY;
         const int chromaW = (w + hSampY - 1) / hSampY;
-        // minimum required sizes (query rowBytes)
-        const size_t minY = (size_t)(h - 1) * strideY + (size_t)w;
-        const size_t minC = (size_t)(chromaH - 1) * strideU + (size_t)chromaW;
-        if (strideY < (size_t)w || sizeY < minY || strideU < (size_t)chromaW || sizeU < minC ||
-            strideV < (size_t)chromaW || sizeV < minC) {
+        // minimum required sizes: rows × stride, NOT (rows − 1) × stride +
+        // line width — the IDCT writes the whole 8-wide block of
+        // width_in_blocks on every produced row, the last valid one included
+        // (plan-5 §12 obligation; mirrors kdc_decoder_read_planes).
+        const size_t minY = (size_t)h * strideY;
+        const size_t minU = (size_t)chromaH * strideU;
+        const size_t minV = (size_t)chromaH * strideV;
+        if (strideY < (size_t)w || sizeY < minY || strideU < (size_t)chromaW || sizeU < minU ||
+            strideV < (size_t)chromaW || sizeV < minV) {
             jpeg_abort_decompress(c);
             return Status::InvalidParameters;
         }
@@ -341,8 +358,16 @@ public:
         ReadOwner owner(bytes_.data(), bytes_.size());
         Status result = header_leaf(&owner);
         if (result != Status::Success) return result;
+        // Four-component decode: the scratch row is allocated HERE — between
+        // the two setjmp leaves — so a library longjmp inside pixels_leaf
+        // crosses no destructor (the leaf discipline), and a bad_alloc here
+        // propagates before any library state advances.
+        const bool cmyk = owner.c.jpeg_color_space == JCS_CMYK ||
+                          owner.c.jpeg_color_space == JCS_YCCK;
+        std::vector<uint8_t> scratch(cmyk ? static_cast<size_t>(out_width) * 4u : 0);
         int rows = 0;
-        result = pixels_leaf(&owner, dst, stride, &rows, num, den, out_width, out_height);
+        result = pixels_leaf(&owner, dst, stride, &rows, num, den, out_width, out_height,
+                             cmyk, scratch.data());
         if (result == Status::IncompleteInput) {
             for (int y = rows; y < out_height; ++y) {
                 auto* p = dst + static_cast<size_t>(y) * stride;

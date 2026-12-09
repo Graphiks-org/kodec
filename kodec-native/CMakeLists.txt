@@ -54,7 +54,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/config/exported_symbols_fault.map"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/kodec_fault_hooks.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fault_core.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fault_core.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fault_core.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/icc_lcms_test.cpp")
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${KODEC_MODULE}/tools/prepare_native.py"
     RESULT_VARIABLE verification)
 if(NOT verification EQUAL 0)
@@ -134,9 +135,47 @@ set_tests_properties(corpus_decode PROPERTIES FIXTURES_REQUIRED CORPUS TIMEOUT 6
 # which the libkodec_fault variant below compiles too — one implementation.
 add_executable(fault_injection_test tests/fault_injection_test.cpp tests/fault_core.cpp ${KODEC_SESSION_SOURCES})
 target_include_directories(fault_injection_test PRIVATE tests)
+# KODEC_FAULT_SITES: the encoder session's allocation calls rename onto the
+# fault core's per-site allocators (tests/fault_core.h) in the fault builds,
+# so the encoder sweep targets each site by name — never in the shipping
+# libkodec, whose bytes and exports stay the plain-allocator ones.
+target_compile_definitions(fault_injection_test PRIVATE KODEC_FAULT_SITES=1)
 target_link_libraries(fault_injection_test PRIVATE kodec_backend)
 add_test(NAME fault_injection COMMAND fault_injection_test "${KODEC_TEST_DATA}")
 set_tests_properties(fault_injection PROPERTIES TIMEOUT 300)
+
+# ICC compiler gate (task K4): the golden profiles the JVM suite writes and
+# pins (test-data/icc-golden/, inventory-pinned) must open as valid profiles
+# in littleCMS2, carry the nine tags, and transform the primaries to the
+# independently computed PCS values at ±0.001. TEST-ONLY oracle: lcms2 is
+# linked into this binary alone — never into kodec/kodec_fault, never into
+# the publication artifacts.
+add_executable(icc_lcms_test tests/icc_lcms_test.cpp)
+target_link_libraries(icc_lcms_test PRIVATE codec_lcms)
+add_test(NAME icc_lcms COMMAND icc_lcms_test "${KODEC_TEST_DATA}")
+set_tests_properties(icc_lcms PROPERTIES TIMEOUT 120)
+
+# Leak detection rides the sanitizer variant (replaces the vacuous CI `leaks`
+# check, publication F1): where the sanitizer runtime supports LeakSanitizer,
+# every test binary runs with it explicitly on, so a green sanitizer run is a
+# leak audit too — the corpus replay and the fault-matrix probes included.
+# Supported on Linux (clang and GCC). Apple clang's ASan runtime REFUSES leak
+# detection on macOS outright — "AddressSanitizer: detect_leaks is not
+# supported on this platform" (measured on Apple clang 21.0.0, arm64 and
+# x86_64) — so the darwin sanitizer variant stays memory-error/UB-only and
+# the real leak audit is the native matrix's linux-x86-64-lsan job. The
+# option rides ctest's per-test environment, not the shell: a binary run by
+# hand keeps the runtime's own default behaviour. exitcode=23 lifts every
+# fatal sanitizer report off the runtime's default exit (1 on GCC 13.3 /
+# ubuntu-24.04 — a reported leak already exits non-zero without the option)
+# into one distinct code: triage and gating key on "23 = a sanitizer report
+# fired", and which class fired is read from the report header, never the
+# exit code. GCC's ASan also defaults detect_leaks on for Linux; the
+# explicit flag declares the gate rather than inheriting a default.
+if(KODEC_SANITIZERS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_property(TEST kodec_api malformed_input kodec_encoder corpus_decode fault_injection icc_lcms
+        PROPERTY ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:exitcode=23")
+endif()
 
 # Fault-hook variant (JVM fault matrix): the same session sources with the
 # same shared fault core, as a second shared library whose kdc_fault_* C-ABI
@@ -144,13 +183,16 @@ set_tests_properties(fault_injection PROPERTIES TIMEOUT 300)
 # from Kotlin. TEST-ONLY: this target never ships. KODEC_FAULT_DYLIB forces
 # the plain-malloc tier — under two-level symbol resolution a dylib-side
 # malloc override would neither see nor safely interpose the engines' C
-# allocators, so the variant sweeps kodec's own C++ (operator-new) tier
-# only, exactly like the sanitizer build of the matrix above. kodec.h stays
+# allocators, so the engines' internal allocations stay uncountable here
+# exactly like in the sanitizer build; kodec's own allocations ARE covered —
+# the operator-new tier through the core's overrides and, under
+# KODEC_FAULT_SITES below, the encoder session's own allocation calls
+# through the per-site allocators. kodec.h stays
 # frozen: the hooks live in their own header and their own export allowlist
 # (the pinned config/exported_symbols.* of the main library are untouched).
 add_library(kodec_fault SHARED ${KODEC_SESSION_SOURCES} tests/fault_core.cpp)
 target_include_directories(kodec_fault PUBLIC include PRIVATE tests)
-target_compile_definitions(kodec_fault PRIVATE KODEC_FAULT_DYLIB=1)
+target_compile_definitions(kodec_fault PRIVATE KODEC_FAULT_DYLIB=1 KODEC_FAULT_SITES=1)
 target_link_libraries(kodec_fault PRIVATE kodec_backend)
 # Windows: kodec_fault's hooks are KODEC_API-annotated (kodec_fault_hooks.h), so
 # the dllexport mechanism covers the fault DLL exactly like the main library.
