@@ -10,7 +10,7 @@ import org.junit.Assume
 import org.graphiks.kodec.internal.jvm.KodecLibrary
 
 /**
- * Replays the frozen decode corpus (4172 cases, `decode.tsv`) through the PUBLIC API —
+ * Replays the frozen decode corpus (4179 cases, `decode.tsv`) through the PUBLIC API —
  * [ImageDecoder.probe] for the open verdict, [ImageDecoder.open] + [ImageDecodeSession.read]
  * for the decode verdict and the golden bytes — the same cases and comparisons as the
  * internal `CorpusJvmTest` (which stays the authority and is untouched), with the public

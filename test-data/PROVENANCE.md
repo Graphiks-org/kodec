@@ -174,8 +174,11 @@ above:
   static twin of the same base image, the review-focus malformations (a
   declared animation without frames, a datastream sequence gap, an acTL
   lying about `num_frames` in both directions), a container cut mid-fdAT,
-  and a valid animation over an interlaced base image (outside the managed
-  pixel-format scope). The committed bytes are the pin.
+  and a valid animation whose IHDR declares Adam7 interlacing on a
+  datastream that is not Adam7-encoded (the fixture sets the IHDR byte
+  only — the rows are the static twin's plain filtered rows; the interlace
+  refusal's pin, outside the managed pixel-format scope). The committed
+  bytes are the pin.
 - The `png.anim.*` case rows in `cases.json`/`expected.json` are kodec's own
   truthful-verdict pins, NOT original-oracle captures: the oracle serves
   only a static view of these containers, so the rows pin kodec's verdicts

@@ -18,8 +18,8 @@ public class Xy(public val x: Double, public val y: Double)
 public sealed interface TransferFunction
 
 /**
- * The ICC parametric curve, spelled with all seven parameters the brief pins
- * (g, a, b, c, d, e, f). The compiler picks the smallest tag spelling that
+ * The ICC parametric curve, spelled with all seven parameters (g, a, b, c,
+ * d, e, f). The compiler picks the smallest tag spelling that
  * represents the parameters exactly: a neutral curve (a = 1, b = c = d =
  * e = f = 0 — `Y = X^g`) compiles as function type 0 (one parameter),
  * everything else compiles as function type 4, the most general form:

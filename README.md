@@ -116,10 +116,10 @@ val scaled = ImageDecoder.decode(source, DecodeOptions(outputSize = ImageSize(32
 
 // Headers only: stops at JPEG's SOS and PNG's first IDAT, before end of
 // stream (WebP is a whole-file format and reads to EOF; an animated PNG
-// whose frame-0 declaration is still pending — no fcTL before the IDAT —
-// withholds its headers entirely and reads to EOF too: not even the first
-// fcTL completes them — the determination, the frame table or CORRUPT,
-// lands only at end of stream).
+// reads to EOF too, whatever its chunk layout — once the headers name more
+// than one frame the frame table is end-of-stream-gated, so the probe drains
+// the complete source like WebP, and the second spec layout, all-fdAT
+// frames, withholds even the headers until then).
 val info: ImageInfo = ImageDecoder.probe(source)
 
 // Row-by-row session with partial-input tolerance.

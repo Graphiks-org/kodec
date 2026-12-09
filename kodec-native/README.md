@@ -50,7 +50,7 @@ that order).
 
 ## Tests
 
-Five CTest tests (`corpus_extract` is the fixture that builds the flat
+Seven CTest tests (`corpus_extract` is the fixture that builds the flat
 index the decode test replays):
 
 - `corpus_extract` — fixture: builds `decode.tsv` and `pixels/` from the
@@ -59,6 +59,9 @@ index the decode test replays):
   decode) against `test-data` images.
 - `malformed_input` — replays truncated and corrupted inputs at the backend
   layer; every failure must be a clean rejected status, never a crash.
+- `kodec_encoder` — exercises the encode ABI end to end (the PNG/JPEG/WebP
+  sessions, the iCCP embedding, the streaming refusal contract) against
+  `test-data` images.
 - `corpus_decode` — replays the 4,179 decode observations of `test-data`:
   each case twice in the whole-file feeding mode, then once under each
   alternative feeding mode, then the truncation sweep (see Streaming
@@ -75,6 +78,9 @@ index the decode test replays):
   the public replay arbitrates its oracle golden).
 - `fault_injection` — allocation-failure injection over the `kdc_*` session
   API: every probe must come back as a clean status, never a crash.
+- `icc_lcms` — the ICC compiler's lcms2 oracle: the golden profile bytes
+  cross-checked against littleCMS2 (test-only — lcms2 is linked into this
+  test binary alone, never the shipping libraries or their allowlist).
 
 ## Streaming
 

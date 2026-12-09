@@ -1,6 +1,6 @@
 # The five-platform native build + corpus matrix (publication plan, design §6.10):
 # every platform builds the same vendored recipes and passes the same corpus gate
-# (4,172 cases, 0 failures) — any cross-platform pixel
+# (4,179 cases, 0 failures) — any cross-platform pixel
 # divergence is a defect. Determinism is per platform (§6.6 #10): the matrix pins
 # the binaries per platform, it does not compare bytes across platforms.
 #

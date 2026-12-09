@@ -811,7 +811,7 @@ int main(int argc, char** argv) {
             continue;
         }
         if (kCapabilitySkips.count(c.id) != 0) {
-            std::printf("SKIPPED %s (spec §2 non-goal: APNG / colour conversion, "
+            std::printf("SKIPPED %s (spec §2 non-goal: colour conversion, "
                         "deferred to the Kotlin layer)\n", c.id.c_str());
             ++skipped;
             ++capability_skipped;

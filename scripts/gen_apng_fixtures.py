@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Deterministic animated-PNG (APNG) fixtures, hand-assembled chunk by chunk.
 
-Pillow does not write APNG, so this generator assembles the chunks itself,
-following the PNG chunk layout libpng writes: signature, IHDR, the
+This generator assembles the chunks itself — the committed bytes are built
+here, byte by byte, not exported from an image library — so every malformation
+is exactly the bytes the listing below names and every file is reproducible
+from this script alone. The chunk layout follows libpng's: signature, IHDR, the
 animation header (acTL) before IDAT, the first frame's fcTL before IDAT,
 the IDAT datastream of the base image, then per additional frame one fcTL
 plus its fdAT datastream, and IEND. Every chunk carries the standard CRC-32
@@ -42,9 +44,11 @@ Writes under test-data/images/ (the committed bytes are the pin):
                               the container ends without IEND. The cut
                               point is chosen so the partial datastream
                               inflates exactly 3 of the frame's 8 rows.
-  png.anim.interlaced.png     a valid animation over an Adam7-interlaced
-                              base image: outside the managed decode scope
-                              (the decoder refuses it up front, never
+  png.anim.interlaced.png     a valid animation whose IHDR declares Adam7
+                              interlacing (the IHDR byte only — the
+                              datastream is the same plain filtered rows as
+                              the static twin's): outside the managed decode
+                              scope (the decoder refuses it up front, never
                               decodes it).
   png.anim.palette.png        a valid animation over an 8-bpp PALETTE base
                               image (PLTE before IDAT): the frames'
@@ -249,7 +253,8 @@ def main() -> None:
         "png.anim.seqgap.png": build((12, 12), TWO, num_plays=0, frame1_seq=7),
         "png.anim.lying.more.png": build((12, 12), THREE, num_plays=0, declare_frames=2),
         "png.anim.lying.fewer.png": build((12, 12), TWO, num_plays=0, declare_frames=3),
-        # The base image Adam7-interlaced: a valid animation outside the
+        # The IHDR declares Adam7 interlacing (the byte only — the datastream
+        # stays the plain filtered rows): a valid animation outside the
         # managed pixel-format scope (the decoder refuses it up front).
         "png.anim.interlaced.png": build((12, 12), TWO, num_plays=0, interlace=1),
         # The palette and tRNS fixtures: a valid animation over an 8-bpp
