@@ -29,7 +29,9 @@ public sealed interface TransferFunction
  * Y = c·X + f           for X < d
  * ```
  *
- * f is load-bearing for the below-toe intercept of types 3/4. The standard
+ * f is the below-toe intercept; per the ICC parameter table it participates
+ * in the type 4 spelling alone (type 3, the five-parameter g,a,b,c,d form,
+ * has no f — its below-d segment is c·X). The standard
  * sRGB piecewise response is therefore
  * `Parametric(g = 2.4, a = 1 / 1.055, b = 0.055 / 1.055, c = 1 / 12.92,
  * d = 0.04045)` — its e and f stay at the 0 defaults.

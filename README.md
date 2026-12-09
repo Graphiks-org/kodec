@@ -216,7 +216,8 @@ val p3: ByteArray = IccProfile.displayP3.bytes()
 val adobe: ByteArray = IccProfile.adobeRgb.bytes()
 
 // Any space: primaries + white point (CIE xy), transfer function. The
-// pinned Parametric call spells all seven parameters (g, a, b, c, d, e, f).
+// pinned piecewise response spells all seven Parametric parameters (g..f);
+// a neutral curve like this gamma needs only g.
 val proPhoto = IccProfile.forSpace(
     red = Xy(0.7346, 0.2653), green = Xy(0.1596, 0.8404), blue = Xy(0.0366, 0.0001),
     whitePoint = Xy(0.3457, 0.3585),
