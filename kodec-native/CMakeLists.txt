@@ -135,6 +135,11 @@ set_tests_properties(corpus_decode PROPERTIES FIXTURES_REQUIRED CORPUS TIMEOUT 6
 # which the libkodec_fault variant below compiles too — one implementation.
 add_executable(fault_injection_test tests/fault_injection_test.cpp tests/fault_core.cpp ${KODEC_SESSION_SOURCES})
 target_include_directories(fault_injection_test PRIVATE tests)
+# KODEC_FAULT_SITES: the encoder session's allocation calls rename onto the
+# fault core's per-site allocators (tests/fault_core.h) in the fault builds,
+# so the encoder sweep targets each site by name — never in the shipping
+# libkodec, whose bytes and exports stay the plain-allocator ones.
+target_compile_definitions(fault_injection_test PRIVATE KODEC_FAULT_SITES=1)
 target_link_libraries(fault_injection_test PRIVATE kodec_backend)
 add_test(NAME fault_injection COMMAND fault_injection_test "${KODEC_TEST_DATA}")
 set_tests_properties(fault_injection PROPERTIES TIMEOUT 300)
@@ -184,7 +189,7 @@ endif()
 # (the pinned config/exported_symbols.* of the main library are untouched).
 add_library(kodec_fault SHARED ${KODEC_SESSION_SOURCES} tests/fault_core.cpp)
 target_include_directories(kodec_fault PUBLIC include PRIVATE tests)
-target_compile_definitions(kodec_fault PRIVATE KODEC_FAULT_DYLIB=1)
+target_compile_definitions(kodec_fault PRIVATE KODEC_FAULT_DYLIB=1 KODEC_FAULT_SITES=1)
 target_link_libraries(kodec_fault PRIVATE kodec_backend)
 # Windows: kodec_fault's hooks are KODEC_API-annotated (kodec_fault_hooks.h), so
 # the dllexport mechanism covers the fault DLL exactly like the main library.

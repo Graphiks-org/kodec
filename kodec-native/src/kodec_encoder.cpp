@@ -24,6 +24,29 @@
 #include <new>
 #include <vector>
 
+/* The encoder session's dedicated fault-variant sites (K5c, test-only).
+ *
+ * In the FAULT builds — the C++ fault-matrix binary and the libkodec_fault
+ * variant, the only targets that define KODEC_FAULT_SITES — the session's
+ * own allocation calls rename onto the shared fault core's per-site
+ * allocators (tests/fault_core.h): one named id per armed-leaf site, so
+ * the encoder sweep denies each site by name and occurrence instead of by
+ * global allocation order (which counted whatever the harness itself
+ * allocated inside the window). In the SHIPPING build KODEC_FAULT_SITES
+ * is never defined: the macros expand to the plain allocator calls, no
+ * fault header is included and no fault symbol exists in libkodec — the
+ * shipped bytes and exports are exactly the pre-K5c ones. */
+#if defined(KODEC_FAULT_SITES)
+#include "fault_core.h"
+#define KDC_ENC_SESSION_NEW() fault::site_new<EncoderSession>(fault::kSiteEncSessionNew)
+#define KDC_ENC_MALLOC(site, n) fault::site_alloc((site), (n), fault::C_TIER)
+#define KDC_ENC_REALLOC(site, p, n) fault::site_realloc((site), (p), (n), fault::C_TIER)
+#else
+#define KDC_ENC_SESSION_NEW() new EncoderSession
+#define KDC_ENC_MALLOC(site, n) std::malloc(n)
+#define KDC_ENC_REALLOC(site, p, n) std::realloc((p), (n))
+#endif
+
 namespace {
 using kodec::Status;
 
@@ -173,7 +196,7 @@ void jpeg_dest_init(j_compress_ptr c) {
     auto* d = reinterpret_cast<EncoderSession::JpegDest*>(c->dest);
     EncoderSession* s = d->session;
     const size_t capacity = 4096;
-    s->out = static_cast<uint8_t*>(std::malloc(capacity));
+    s->out = static_cast<uint8_t*>(KDC_ENC_MALLOC(fault::kSiteEncJpegDestInit, capacity));
     if (!s->out) {
         s->oom = true;
         s->leaf_status = Status::OutOfMemory;
@@ -194,7 +217,7 @@ boolean jpeg_dest_empty(j_compress_ptr c) {
         longjmp(s->jerr.jump, 1);
     }
     const size_t capacity = used * 2;
-    auto* next = static_cast<uint8_t*>(std::realloc(s->out, capacity));
+    auto* next = static_cast<uint8_t*>(KDC_ENC_REALLOC(fault::kSiteEncJpegDestGrow, s->out, capacity));
     if (!next) {
         s->oom = true;
         s->leaf_status = Status::OutOfMemory;
@@ -234,7 +257,7 @@ Status jpeg_leaf_status(const JpegErrorLocal& e) {
  * normally: the create path answers NULL. */
 void* encoder_png_malloc_fn(png_structp p, png_alloc_size_t size) {
     auto* s = static_cast<EncoderSession*>(png_get_mem_ptr(p));
-    void* ptr = std::malloc(size);
+    void* ptr = KDC_ENC_MALLOC(fault::kSiteEncPngAlloc, size);
     if (!ptr && s) {
         s->oom = true;
         s->leaf_status = Status::OutOfMemory;
@@ -249,7 +272,7 @@ void encoder_png_free_fn(png_structp, void* ptr) { std::free(ptr); }
  * and png_errors into the leaf. */
 void* iccp_zalloc(void* opaque, uInt items, uInt size) {
     auto* s = static_cast<EncoderSession*>(opaque);
-    void* ptr = std::malloc(size_t(items) * size_t(size));
+    void* ptr = KDC_ENC_MALLOC(fault::kSiteEncIccpZalloc, size_t(items) * size_t(size));
     if (!ptr && s) {
         s->oom = true;
         s->leaf_status = Status::OutOfMemory;
@@ -287,7 +310,7 @@ void encoder_write_fn(png_structp p, png_bytep data, png_size_t count) {
             if (capacity > kMaxEncoded / 2) { capacity = kMaxEncoded; break; }
             capacity *= 2;
         }
-        auto* next = static_cast<uint8_t*>(std::realloc(s->out, capacity));
+        auto* next = static_cast<uint8_t*>(KDC_ENC_REALLOC(fault::kSiteEncPngOut, s->out, capacity));
         if (!next) {
             s->oom = true;
             s->leaf_status = Status::OutOfMemory;
@@ -315,7 +338,7 @@ void build_iccp_in_leaf(EncoderSession* s) {
         png_error(s->png, "the profile exceeds the embeddable size");
     }
     const uint8_t name[] = "kodec";
-    s->staging = static_cast<uint8_t*>(std::malloc(size_t(bound) + 7));
+    s->staging = static_cast<uint8_t*>(KDC_ENC_MALLOC(fault::kSiteEncIccpStaging, size_t(bound) + 7));
     if (!s->staging) {
         s->oom = true;
         s->leaf_status = Status::OutOfMemory;
@@ -425,7 +448,7 @@ kdc_status jpeg_write_leaf(EncoderSession* s, const uint8_t* rgba, size_t stride
             }
         }
         if (s->has_alpha && s->alpha_policy == 0 && !s->rgb_row) {
-            s->rgb_row = static_cast<uint8_t*>(std::malloc(size_t(s->width) * 3));
+            s->rgb_row = static_cast<uint8_t*>(KDC_ENC_MALLOC(fault::kSiteEncJpegRgbRow, size_t(s->width) * 3));
             if (!s->rgb_row) {
                 s->oom = true;
                 s->leaf_status = Status::OutOfMemory;
@@ -467,7 +490,7 @@ kdc_status webp_stage_rows(EncoderSession* s, const uint8_t* rgba, size_t stride
     if (need > s->staging_size) {
         size_t capacity = s->staging_size ? s->staging_size : 4096;
         while (capacity < need) capacity *= 2;
-        auto* next = static_cast<uint8_t*>(std::realloc(s->staging, capacity));
+        auto* next = static_cast<uint8_t*>(KDC_ENC_REALLOC(fault::kSiteEncWebpStaging, s->staging, capacity));
         if (!next) {
             // M5: sticky per the session convention (the row was not accepted;
             // the session is failed and every later call repeats the OOM).
@@ -529,7 +552,7 @@ kdc_encoder* kdc_encoder_new(int32_t format, int32_t width, int32_t height, int3
     // an allocation failure returns NULL.
     EncoderSession* session = nullptr;
     try {
-        session = new EncoderSession;
+        session = KDC_ENC_SESSION_NEW();
         if (format != KDC_FORMAT_PNG && format != KDC_FORMAT_JPEG && format != KDC_FORMAT_WEBP) {
             session->refused = Status::InvalidParameters;
             return reinterpret_cast<kdc_encoder*>(session);
@@ -828,7 +851,7 @@ kdc_status kdc_encoder_finish(kdc_encoder* encoder) {
                         if (capacity > kMaxEncoded / 2) { capacity = kMaxEncoded; break; }
                         capacity *= 2;
                     }
-                    auto* next = static_cast<uint8_t*>(std::realloc(session->out, capacity));
+                    auto* next = static_cast<uint8_t*>(KDC_ENC_REALLOC(fault::kSiteEncWebpOut, session->out, capacity));
                     if (!next) { session->oom = true; return 0; }
                     session->out = next;
                     session->out_capacity = capacity;

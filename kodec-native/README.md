@@ -214,6 +214,19 @@ Kotlin adapter (`PublicFaultProbesTest`) — and never ships.
   `include/kodec_fault_hooks.h` (never in the frozen `kodec.h`):
   `kdc_fault_reset`, `kdc_fault_arm(k)` ("exhausted from allocation k
   onward"), `kdc_fault_disarm`, `kdc_fault_count`, `kdc_fault_new_tier_at`.
+- **Encoder sites** — in the fault builds only (the C++ matrix binary and
+  this variant, the targets that define `KODEC_FAULT_SITES`), the encoder
+  session's own allocation calls in `kodec_encoder.cpp` rename onto the
+  shared core's per-site allocators (`tests/fault_core.h`): one named id
+  per armed-leaf site (the session object, the libpng/zlib write path, the
+  iCCP deflate, the JPEG destination and composite row, the WebP staging
+  and out growth). The C++ matrix's encoder sweep denies each site by name
+  and occurrence — exhausted from site k, per phase (create → NULL, write
+  → the write refuses, finish → the finish refuses) — instead of by global
+  allocation order, which counted whatever the harness itself allocated
+  inside the window. The shipping `libkodec` never defines the macro: its
+  allocator calls stay the plain ones and no fault symbol exists in it
+  (the pinned export allowlists prove it).
 - **Build** — part of the standard build (any `cmake --build` over this
   tree, including `tools/prepare_native.py --build`); the dylib lands next
   to `libkodec` (`build/native/libkodec_fault.dylib|so`).
