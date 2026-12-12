@@ -150,7 +150,9 @@ KODEC_API kdc_status kdc_decoder_info(const kdc_decoder* decoder, kdc_info* out)
  * before end of stream once its bytes are complete in the stream (the JPEG
  * APP2 set at SOS, the PNG iCCP before the first IDAT [D6]); KDC_NEED_INPUT
  * before that. frame and planes stay end-of-stream-gated (frame layout and
- * JPEG raw planes need the full stream). */
+ * JPEG raw planes need the full stream) — the one exception: an animated
+ * PNG's frame 0 when the default image declares it (an fcTL before IDAT
+ * [D6]) answers at the headers, the declaration cannot be retracted. */
 KODEC_API kdc_status kdc_decoder_profile(const kdc_decoder* decoder, uint8_t* dst, size_t capacity, size_t* written);
 KODEC_API kdc_status kdc_decoder_frame(const kdc_decoder* decoder, int32_t index, kdc_frame* out);
 KODEC_API kdc_status kdc_decoder_planes(const kdc_decoder* decoder, kdc_planes* out);
