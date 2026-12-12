@@ -364,7 +364,11 @@ internal object PublicSessionAdapter {
                 format = format,
                 size = ImageSize(engine.width, engine.height),
                 alphaMode = engine.alphaMode,
-                colorProfile = ColorProfile.Untagged,
+                // The engine's colour truth (the B5 fill): the embedded PNG
+                // route carries the served entry's own chunks — the same
+                // semantics the top-level route reports them with; the other
+                // engines keep the `Untagged` default.
+                colorProfile = engine.colorProfile,
                 orientation = ExifOrientation.NORMAL,
                 frameCount = engine.frameCount,
             )

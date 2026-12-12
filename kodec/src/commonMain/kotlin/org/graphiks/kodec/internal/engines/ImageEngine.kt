@@ -1,6 +1,7 @@
 package org.graphiks.kodec.internal.engines
 
 import org.graphiks.kodec.AlphaMode
+import org.graphiks.kodec.ColorProfile
 import org.graphiks.kodec.ImageFormat
 import org.graphiks.kodec.ImageSize
 import kotlin.time.Duration
@@ -40,6 +41,17 @@ internal interface ImageEngine : AutoCloseable {
      */
     val repetitionCount: Int
         get() = 0
+
+    /**
+     * The colour profile the container declares for the served image, read the
+     * same way the native top-level route reports it (a PNG's sRGB/iCCP chunks
+     * → `Srgb`/`Icc`): `Untagged` when the format carries no chunk profile
+     * (GIF/BMP/WBMP) or the container's served image declares none. The
+     * embedded route fills this from the served entry's own chunks (B5), the
+     * same feature the top-level route has always had.
+     */
+    val colorProfile: ColorProfile
+        get() = ColorProfile.Untagged
 
     /** The per-frame display duration (design §6.5). Zero when the format
      * carries no per-frame timing (single-frame engines, or the native

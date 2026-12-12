@@ -1,5 +1,7 @@
 package org.graphiks.kodec.internal.engines
 
+import org.graphiks.kodec.ColorProfile
+
 /**
  * The injected decoder for PNG-typed ICO entries (the K2 round): [IcoEngine]
  * buffers an entry's `[imageOffset, imageOffset + bytesInRes)` window, hands the
@@ -29,4 +31,14 @@ internal fun interface EmbeddedPngDecoder {
 
     /** Opens the embedded PNG payload; see the class contract. */
     fun open(png: ByteArray): EngineOpen
+
+    /**
+     * The entry's colour profile, read from the entry's PRE-IDAT prefix (the
+     * bytes through the IDAT header — the B5 fill): the same native route a
+     * top-level PNG reports its chunks through, driven to the header verdict,
+     * the profile fields polled, the session closed. `null` when the prefix
+     * never settles READY (the decode later surfaces its own truthful
+     * verdict) — the caller answers `Untagged`, never a guess.
+     */
+    fun probe(prefix: ByteArray): ColorProfile? = null
 }
