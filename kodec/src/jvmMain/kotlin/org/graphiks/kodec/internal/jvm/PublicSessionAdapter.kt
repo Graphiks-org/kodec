@@ -161,10 +161,18 @@ internal object PublicSessionAdapter {
             val frames = if (headers.eofReached) {
                 nativeFrames(session, native)
             } else {
+                // The streaming session's single frame. The native frame table
+                // is end-of-stream-gated — with ONE headers-known exception
+                // (the C2 fill): an animated PNG whose default image is frame
+                // 0 answers its pre-IDAT fcTL at the headers, the declared
+                // duration included. A static image has no table row (the
+                // poll answers NEED_INPUT) and keeps the synthesized 0 — no
+                // declaration, no duration.
+                val declared = session.frame(0).takeIf { it.status == Status.Success }?.value
                 listOf(
                     FrameInfo(
                         index = 0,
-                        duration = 0.milliseconds,
+                        duration = (declared?.durationMs ?: 0).milliseconds,
                         bounds = IntRect(0, 0, native.width, native.height),
                         disposal = Disposal.NONE,
                         blend = Blend.SOURCE,
@@ -364,7 +372,11 @@ internal object PublicSessionAdapter {
                 format = format,
                 size = ImageSize(engine.width, engine.height),
                 alphaMode = engine.alphaMode,
-                colorProfile = ColorProfile.Untagged,
+                // The engine's colour truth (the B5 fill): the embedded PNG
+                // route carries the served entry's own chunks — the same
+                // semantics the top-level route reports them with; the other
+                // engines keep the `Untagged` default.
+                colorProfile = engine.colorProfile,
                 orientation = ExifOrientation.NORMAL,
                 frameCount = engine.frameCount,
             )

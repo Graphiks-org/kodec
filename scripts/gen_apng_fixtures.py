@@ -63,6 +63,11 @@ Writes under test-data/images/ (the committed bytes are the pin):
                               dispose_op PREVIOUS — the spec normalizes
                               the first fcTL's PREVIOUS to BACKGROUND,
                               which the decoder pins.
+  png.anim.defaultimage.png   the stillonly sibling with an explicit declared
+                              duration: the same single-frame first layout,
+                              its fcTL declaring delay 1/1 (1000 ms) — the
+                              one-frame first-layout duration the public
+                              session must carry (the C2 pin).
   png.anim.staticnotframe.png the default image NOT part of the animation
                               (the spec's second layout): acTL, IDAT,
                               then fcTL 0 + one fdAT for the sole frame.
@@ -266,6 +271,11 @@ def main() -> None:
         # carries dispose_op PREVIOUS — the spec normalizes the first
         # fcTL's PREVIOUS to BACKGROUND, which the decoder pins.
         "png.anim.stillonly.png": build((12, 12), [(0, 0, 12, 12, 0, 0, 2, 0)], num_plays=1),
+        # The stillonly sibling with an EXPLICIT declared duration: num_frames
+        # 1, the default image the sole frame (fcTL 0 before IDAT, no fdAT),
+        # the fcTL declaring delay 1/1 — 1000 ms (the C2 fill's pin: the
+        # one-frame first-layout duration the public session must carry).
+        "png.anim.defaultimage.png": build((12, 12), [(0, 0, 12, 12, 1, 1, 0, 0)], num_plays=0),
         # The default image NOT part of the animation (the spec's second
         # layout): IDAT first, then fcTL 0 + one fdAT for the sole frame.
         "png.anim.staticnotframe.png": build(

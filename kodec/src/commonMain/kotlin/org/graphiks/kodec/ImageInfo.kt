@@ -19,7 +19,15 @@ public class ImageInfo internal constructor(
      */
     public val alphaMode: AlphaMode,
 
-    /** The colour space the image declares. */
+    /**
+     * The colour space the image declares.
+     *
+     * The value is the declaration of the image the session serves: for a
+     * multi-entry ICO that is the SERVED entry (the largest — the same
+     * single-canvas convention `size` follows), so its chunks label the
+     * session while the other entries keep their own pixels; a top-level
+     * PNG/JPEG/WebP answers its own chunks.
+     */
     public val colorProfile: ColorProfile,
 
     /** The EXIF orientation declared by the image, if any. */

@@ -84,17 +84,59 @@ internal fun pngChunk(kind: String, payload: ByteArray): ByteArray {
 }
 
 /**
+ * A zlib stream of stored (uncompressed, BTYPE=00) deflate blocks over [raw]:
+ * the 2-byte zlib header, one final block per ≤65535 bytes, the adler32 tail.
+ * Byte-identical output for a given input (the fixtures' determinism).
+ */
+internal fun zlibStored(raw: ByteArray): ByteArray {
+    val blocks = maxOf(1, (raw.size + 65534) / 65535)
+    val out = ByteArray(2 + raw.size + 4 + 5 * blocks)
+    out[0] = 0x78; out[1] = 0x01
+    var at = 2
+    var from = 0
+    while (from < raw.size || raw.isEmpty() && from == 0) {
+        val len = minOf(65535, raw.size - from)
+        out[at] = if (from + len >= raw.size) 1.toByte() else 0.toByte()
+        out[at + 1] = len.toByte(); out[at + 2] = (len shr 8).toByte()
+        out[at + 3] = len.inv().toByte(); out[at + 4] = (len.inv() shr 8).toByte()
+        raw.copyInto(out, at + 5, from, from + len)
+        at += 5 + len
+        from += len
+        if (len == 0) break
+    }
+    // adler32 of raw
+    var a = 1L
+    var b = 0L
+    for (byte in raw) {
+        a = (a + (byte.toLong() and 0xFF)) % 65521
+        b = (b + a) % 65521
+    }
+    val adler = ((b shl 16) or a).toInt()
+    out[at] = (adler shr 24).toByte(); out[at + 1] = (adler shr 16).toByte()
+    out[at + 2] = (adler shr 8).toByte(); out[at + 3] = adler.toByte()
+    return out.copyOf(at + 4)
+}
+
+/** An iCCP chunk payload: the profile name, the NUL, the compression method 0
+ *  (zlib), the zlib-compressed profile — the layout `raw_icc` parses. */
+internal fun iccpPayload(name: String, profile: ByteArray): ByteArray =
+    name.encodeToByteArray() + byteArrayOf(0, 0) + zlibStored(profile)
+
+/**
  * A minimal valid-structure PNG entry: the signature, an IHDR declaring
- * [width]×[height] (8-bit RGBA), an IDAT of stored (uncompressed) zlib blocks
- * carrying [rows] filter-0 scanlines of the given pixel pattern, and IEND. The
- * pattern generator [pixel] answers (r, g, b, a) for (x, y). A fake decoder only
- * needs the header to parse; the bytes are still a structurally complete PNG.
+ * [width]×[height] (8-bit RGBA), the [preIdat] colour chunks (each built by
+ * [pngChunk]) between the IHDR and the IDAT, an IDAT of stored (uncompressed)
+ * zlib blocks carrying [rows] filter-0 scanlines of the given pixel pattern,
+ * and IEND. The pattern generator [pixel] answers (r, g, b, a) for (x, y). A
+ * fake decoder only needs the header to parse; the bytes are still a
+ * structurally complete PNG.
  */
 internal fun icoPngEntryBytes(
     width: Int,
     height: Int,
     rows: Int = height,
     pixel: (x: Int, y: Int) -> IntArray = { _, _ -> intArrayOf(0, 0, 0, 255) },
+    preIdat: List<Pair<String, ByteArray>> = emptyList(),
 ): ByteArray {
     val signature = byteArrayOf(
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
@@ -116,37 +158,14 @@ internal fun icoPngEntryBytes(
             raw[at++] = rgba[2].toByte(); raw[at++] = rgba[3].toByte()
         }
     }
-    // zlib stored blocks (BTYPE=00): a final block per ≤65535 bytes. Capacity:
-    // the 2-byte zlib header + per block 1 byte BFINAL/BTYPE + 4 bytes LEN/NLEN +
-    // the bytes themselves + the 4-byte adler32 tail (at least one block).
-    val blocks = maxOf(1, (raw.size + 65534) / 65535)
-    val idat = ByteArray(2 + raw.size + 4 + 5 * blocks)
-    idat[0] = 0x78; idat[1] = 0x01
-    var out = 2
-    var from = 0
-    while (from < raw.size || raw.isEmpty() && from == 0) {
-        val len = minOf(65535, raw.size - from)
-        idat[out] = if (from + len >= raw.size) 1.toByte() else 0.toByte()
-        idat[out + 1] = len.toByte(); idat[out + 2] = (len shr 8).toByte()
-        idat[out + 3] = len.inv().toByte(); idat[out + 4] = (len.inv() shr 8).toByte()
-        raw.copyInto(idat, out + 5, from, from + len)
-        out += 5 + len
-        from += len
-        if (len == 0) break
+    val idat = zlibStored(raw)
+    val colourChunks = preIdat.fold(ByteArray(0)) { acc, (kind, payload) ->
+        acc + pngChunk(kind, payload)
     }
-    // adler32 of raw
-    var a = 1L
-    var b = 0L
-    for (byte in raw) {
-        a = (a + (byte.toLong() and 0xFF)) % 65521
-        b = (b + a) % 65521
-    }
-    val adler = ((b shl 16) or a).toInt()
-    idat[out] = (adler shr 24).toByte(); idat[out + 1] = (adler shr 16).toByte()
-    idat[out + 2] = (adler shr 8).toByte(); idat[out + 3] = adler.toByte()
     return signature +
         pngChunk("IHDR", ihdr) +
-        pngChunk("IDAT", idat.copyOf(out + 4)) +
+        colourChunks +
+        pngChunk("IDAT", idat) +
         pngChunk("IEND", ByteArray(0))
 }
 

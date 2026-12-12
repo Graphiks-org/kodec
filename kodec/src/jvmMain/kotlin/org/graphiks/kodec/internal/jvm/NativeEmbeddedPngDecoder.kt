@@ -1,6 +1,7 @@
 package org.graphiks.kodec.internal.jvm
 
 import org.graphiks.kodec.AlphaMode
+import org.graphiks.kodec.ColorProfile
 import org.graphiks.kodec.ImageFormat
 import org.graphiks.kodec.ImageSize
 import org.graphiks.kodec.internal.engines.EmbeddedPngDecoder
@@ -89,6 +90,51 @@ internal object NativeEmbeddedPngDecoder : EmbeddedPngDecoder {
     private fun refused(session: KodecSession, status: EngineStatus, detail: String): EngineOpen {
         session.close()
         return EngineOpen.Refused(status, detail)
+    }
+
+    /**
+     * The entry's colour truth ([EmbeddedPngDecoder.probe]): [prefix] is the
+     * entry's bytes through the IDAT header — the drive settles the header
+     * verdict exactly there (the D6 point; the iCCP/sRGB chunks are complete
+     * pre-IDAT), so no EOF is signalled and no pixel machinery arms. The
+     * profile fields are the top-level route's own: `profileKind` 1 → `Srgb`,
+     * 2 → `Icc` over `kdc_decoder_profile`'s bytes. Anything else — a verdict
+     * that never settles READY, a transient allocation refusal, an absent
+     * profile — answers `null` and the session answers `Untagged`; the decode
+     * later surfaces its own truthful verdict regardless.
+     */
+    override fun probe(prefix: ByteArray): ColorProfile? {
+        val session = try {
+            KodecSession.open()
+        } catch (error: IllegalStateException) {
+            return null // the transient decoder allocation refusal: nothing declared
+        }
+        try {
+            if (session.push(prefix) == Status.OutOfMemory) return null
+            var info = session.info()
+            var polls = 0
+            while (info.status == Status.NeedInput && polls++ < 4) {
+                info = session.info() // the poll drives the walk to the settled verdict
+            }
+            if (info.status != Status.Success) return null
+            val kdc = info.value ?: return null
+            return when (kdc.profileKind) {
+                1 -> ColorProfile.Srgb
+                2 -> {
+                    val dst = ByteArray(kdc.profileSize)
+                    val profile = session.profile(dst, capacity = kdc.profileSize)
+                    if (profile.status != Status.Success) return null
+                    val written = (profile.value ?: 0L).toInt()
+                    if (written <= 0) return null
+                    ColorProfile.Icc(dst.copyOf(written))
+                }
+                else -> null
+            }
+        } catch (_: Throwable) {
+            return null // a probe never influences the decode's own verdict
+        } finally {
+            session.close()
+        }
     }
 }
 

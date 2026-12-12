@@ -2465,7 +2465,8 @@ static void lossless_jpeg_refuses_scale(const char* test_data) {
  * (jpeg.icc.split.jpeg: the profile spans APP2 segments), the PNG iCCP
  * before the first IDAT — and byte-identical to the end-of-stream
  * profile. Before the headers: KDC_NEED_INPUT; frame/planes stay
- * EOF-gated. */
+ * EOF-gated (the one frame exception: the default-image declaration, the
+ * C2 fill — pinned by apng_default_image_duration_pre_eof). */
 static void profile_is_stream_metadata(const char* test_data) {
     const std::string path = std::string(test_data) + "/images/jpeg.icc.split.jpeg";
     const std::vector<uint8_t> file = read_file(path.c_str());
@@ -2937,8 +2938,10 @@ static void apng_truncated_mid_fdat_incomplete(const char* test_data) {
 /* The frame facts are header data: an APNG session reports frame_count and
  * repetition at the first IDAT header [D6] — BEFORE end of stream — and the
  * pre-EOF info equals the end-of-stream one field by field. The frame table
- * itself stays end-of-stream-gated (kodec.h: the frame layout needs the
- * full stream). */
+ * stays end-of-stream-gated with ONE headers-known exception (the C2 fill):
+ * the default image's declaration (its fcTL precedes IDAT, exactly one may
+ * exist, the spec pins it to frame 0) answers pre-EOF — a later fdAT
+ * frame's row does not (its fcTL arrives after the IDAT header). */
 static void apng_info_is_header_data(const char* test_data) {
     const std::vector<uint8_t> file =
         read_file((std::string(test_data) + "/images/png.anim.three.png").c_str());
@@ -2955,10 +2958,16 @@ static void apng_info_is_header_data(const char* test_data) {
         }
     }
     CHECK(ready);
-    // Pre-EOF: the animation's header facts, the frame table still gated.
+    // Pre-EOF: the animation's header facts; frame 0's declaration rides
+    // them (the default image's fcTL — the C2 exception, FULL's 10/100
+    // delay), frame 1's row stays gated (its fcTL comes later in the
+    // stream).
     CHECK(pre.frame_count == 3 && pre.repetition == 1);
     kdc_frame frame{};
-    CHECK(kdc_decoder_frame(d, 0, &frame) == KDC_NEED_INPUT);
+    CHECK(kdc_decoder_frame(d, 0, &frame) == KDC_INFO_READY);
+    CHECK(frame.x == 0 && frame.y == 0 && frame.width == 12 && frame.height == 12);
+    CHECK(frame.duration_ms == 100);  // the pre-IDAT fcTL's 10/100 delay
+    CHECK(kdc_decoder_frame(d, 1, &frame) == KDC_NEED_INPUT);
     kdc_decoder_eof(d);
     CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
     // The at-EOF info equals the pre-EOF one, field by field (D6).
@@ -3152,6 +3161,109 @@ static void apng_default_image_layouts(const char* test_data) {
         CHECK(frame0[11 * stride + x * 4 + 3] == 0);
     }
     kdc_decoder_free(n);
+}
+
+/* The one-frame first layout's declared duration flows BEFORE end of stream
+ * (the C2 fill): png.anim.defaultimage.png — num_frames 1, its fcTL before
+ * IDAT declaring delay 1/1 (1000 ms) — answers frame 0 at the headers, the
+ * same declaration the end-of-stream table read serves (the cannot-retract
+ * rule: exactly one pre-IDAT fcTL may exist, the spec pins it to frame 0).
+ * The gate holds everywhere else pre-EOF: a static image has no table, and
+ * the second layout's fcTL sits after the IDAT header. */
+static void apng_default_image_duration_pre_eof(const char* test_data) {
+    const std::string path = std::string(test_data) + "/images/png.anim.defaultimage.png";
+    const std::vector<uint8_t> file = read_file(path.c_str());
+    CHECK(!file.empty());
+    // The first IDAT chunk header (a proper chunk walk — the byte prefix
+    // through its length+type is where the header verdict settles [D6]).
+    size_t idat = 0;
+    for (size_t off = 8; off + 12 <= file.size();) {
+        const uint32_t length = (uint32_t(file[off]) << 24) | (uint32_t(file[off + 1]) << 16) |
+                                (uint32_t(file[off + 2]) << 8) | uint32_t(file[off + 3]);
+        if (std::memcmp(&file[off + 4], "IDAT", 4) == 0) { idat = off; break; }
+        off += 12 + length;
+    }
+    CHECK(idat > 8);
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    CHECK(kdc_decoder_push(d, file.data(), idat + 8) == KDC_NEED_INPUT);  // pre-EOF
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    CHECK(info.format == KDC_FORMAT_PNG && info.frame_count == 1);
+    kdc_frame frame{};
+    CHECK(kdc_decoder_frame(d, 0, &frame) == KDC_INFO_READY);  // the headers-known declaration
+    CHECK(frame.x == 0 && frame.y == 0 && frame.width == 12 && frame.height == 12);
+    CHECK(frame.duration_ms == 1000);  // the fcTL's 1/1 delay
+    CHECK(frame.disposal == KDC_DISPOSE_NONE && frame.blend == KDC_BLEND_SOURCE);
+    CHECK(frame.required_frame == -1);
+    // The static twin (no acTL, no table) keeps the gate: NEED_INPUT.
+    kdc_decoder* s = kdc_decoder_new();
+    CHECK(s != nullptr);
+    const std::vector<uint8_t> twin = read_file((std::string(test_data) + "/images/png.anim.statictwin.png").c_str());
+    CHECK(!twin.empty());
+    CHECK(kdc_decoder_push(s, twin.data(), twin.size()) == KDC_NEED_INPUT);
+    kdc_frame sframe{};
+    CHECK(kdc_decoder_frame(s, 0, &sframe) == KDC_NEED_INPUT);
+    kdc_decoder_free(s);
+    // The withholding discipline (the F-1 gate): the exception answers only
+    // once the HEADERS settled READY — never pre-IDAT, never on a refused
+    // scan. The acTL and the pre-IDAT fcTL feed BEFORE the IDAT header, so
+    // the declaration's facts exist while the header verdict is still
+    // withheld: a prefix through the fcTL chunk must NOT answer READY (the
+    // info still asks for input, the frame read never outruns it).
+    kdc_decoder* p = kdc_decoder_new();
+    CHECK(p != nullptr);
+    size_t prefix = 0;
+    for (size_t off = 8; off + 12 <= file.size();) {
+        const uint32_t length = (uint32_t(file[off]) << 24) | (uint32_t(file[off + 1]) << 16) |
+                                (uint32_t(file[off + 2]) << 8) | uint32_t(file[off + 3]);
+        if (std::memcmp(&file[off + 4], "fcTL", 4) == 0) { prefix = off + 12 + length; break; }
+        off += 12 + length;
+    }
+    CHECK(prefix > 8);  // the fcTL is in, the IDAT header is not
+    CHECK(kdc_decoder_push(p, file.data(), prefix) == KDC_NEED_INPUT);
+    kdc_info early_info{};
+    CHECK(kdc_decoder_info(p, &early_info) == KDC_NEED_INPUT);  // the info withholds
+    kdc_frame early{};
+    CHECK(kdc_decoder_frame(p, 0, &early) == KDC_NEED_INPUT);   // the frame read withholds too
+    kdc_decoder_free(p);
+    // A refused APNG scan (the interlaced fixture refuses at the IDAT
+    // header — the unmanaged-feature verdict) refuses through the frame
+    // read as well: the sticky mapped status, never a READY serving the
+    // declaration of a session whose headers did not settle.
+    kdc_decoder* x = kdc_decoder_new();
+    CHECK(x != nullptr);
+    const std::vector<uint8_t> interlaced = read_file((std::string(test_data) + "/images/png.anim.interlaced.png").c_str());
+    CHECK(!interlaced.empty());
+    size_t idat_at = 0;
+    for (size_t off = 8; off + 12 <= interlaced.size();) {
+        const uint32_t length = (uint32_t(interlaced[off]) << 24) | (uint32_t(interlaced[off + 1]) << 16) |
+                                (uint32_t(interlaced[off + 2]) << 8) | uint32_t(interlaced[off + 3]);
+        if (std::memcmp(&interlaced[off + 4], "IDAT", 4) == 0) { idat_at = off; break; }
+        off += 12 + length;
+    }
+    CHECK(idat_at > 8);
+    CHECK(kdc_decoder_push(x, interlaced.data(), idat_at + 8) == KDC_NEED_INPUT);
+    // The frame read never drives the walk: without the info poll nothing
+    // has settled — NEED_INPUT, never a READY.
+    kdc_frame refused{};
+    CHECK(kdc_decoder_frame(x, 0, &refused) == KDC_NEED_INPUT);
+    // The info refuses the interlaced scan (the unmanaged-feature verdict,
+    // sticky); the frame read then returns the SAME mapped status — kodec.h's
+    // every-function rule — never a READY serving a refused session.
+    kdc_info refused_info{};
+    CHECK(kdc_decoder_info(x, &refused_info) == KDC_UNSUPPORTED);
+    CHECK(kdc_decoder_frame(x, 0, &refused) == KDC_UNSUPPORTED);
+    kdc_decoder_free(x);
+    // End of stream: the same declaration through the table read.
+    CHECK(kdc_decoder_push(d, file.data() + idat + 8, file.size() - idat - 8) == KDC_NEED_INPUT);
+    kdc_decoder_eof(d);
+    kdc_frame eof_frame{};
+    CHECK(kdc_decoder_frame(d, 0, &eof_frame) == KDC_INFO_READY);
+    CHECK(eof_frame.duration_ms == 1000);
+    CHECK(eof_frame.x == frame.x && eof_frame.y == frame.y);
+    CHECK(eof_frame.width == frame.width && eof_frame.height == frame.height);
+    kdc_decoder_free(d);
 }
 
 /* I-5: num_frames above the spec's unsigned-int range (0..2^31-1) and the
@@ -3352,6 +3464,7 @@ int main(int argc, char** argv) {
     apng_pre_eof_read_then_frame_switch(test_data);
     apng_palette_and_trns_frames(test_data);
     apng_default_image_layouts(test_data);
+    apng_default_image_duration_pre_eof(test_data);
     apng_huge_frame_count_refused(test_data);
     apng_fix_round2_eof_truthfulness(test_data);
     if (failures) std::printf("kodec_api: %d failure(s)\n", failures);

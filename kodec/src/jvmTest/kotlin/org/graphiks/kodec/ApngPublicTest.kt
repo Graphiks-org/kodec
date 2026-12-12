@@ -86,6 +86,36 @@ class ApngPublicTest {
     }
 
     @Test
+    fun oneFrameFirstLayoutCarriesItsDeclaredDuration() {
+        assumeLibrary()
+        // The C2 fill: the one-frame FIRST layout (the default image declared
+        // by its pre-IDAT fcTL — png.anim.defaultimage.png, delay 1/1) reports
+        // the DECLARED duration on the public frame, the same value the
+        // end-of-stream table serves. Before the fill the streaming session
+        // synthesized this frame with 0: the declared 1000 ms never surfaced.
+        ImageDecoder.open(bufferOf(fixture("png.anim.defaultimage.png"))).use { session ->
+            assertEquals(1, session.info.frameCount)
+            assertEquals(1, session.frames.size)
+            val frame = session.frames.single()
+            assertEquals(0, frame.index)
+            assertEquals(1000.milliseconds, frame.duration, "the fcTL's declared delay flows to the default-image frame")
+            assertEquals(IntRect(0, 0, 12, 12), frame.bounds, "the default image spans the canvas")
+            assertEquals(Disposal.NONE, frame.disposal)
+            assertEquals(Blend.SOURCE, frame.blend)
+        }
+        // The no-declaration guard (the plan's review focus): a fixture
+        // WITHOUT a fcTL duration keeps 0 — the static twin (no acTL at all)
+        // and stillonly (the same first layout, its fcTL declaring 0/0 → the
+        // APNG convention's 100 ms denominator with a 0 numerator = 0 ms).
+        ImageDecoder.open(bufferOf(fixture("png.anim.statictwin.png"))).use { session ->
+            assertEquals(0.milliseconds, session.frames.single().duration, "no declaration, no duration")
+        }
+        ImageDecoder.open(bufferOf(fixture("png.anim.stillonly.png"))).use { session ->
+            assertEquals(0.milliseconds, session.frames.single().duration, "the declared 0/0 stays 0 ms")
+        }
+    }
+
+    @Test
     fun framesDeliverTheirRawRectPixels() {
         assumeLibrary()
         ImageDecoder.open(bufferOf(fixture("png.anim.two.png"))).use { session ->

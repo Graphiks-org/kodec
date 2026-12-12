@@ -213,6 +213,9 @@ above:
   frames inherit PLTE/tRNS per the spec), `png.anim.stillonly.png`
   (num_frames 1 with the default image as the sole frame, its fcTL carrying
   dispose_op PREVIOUS — the spec's first-fcTL normalization pin),
+  `png.anim.defaultimage.png` (the stillonly sibling whose fcTL declares an
+  explicit 1000 ms delay — the one-frame first-layout duration the public
+  session carries, the C2 pin),
   `png.anim.staticnotframe.png` (the default image NOT part of the
   animation — the spec's second layout — whose sole frame is an fdAT
   frame), and `png.anim.hugeframes.png` (num_frames above the spec's

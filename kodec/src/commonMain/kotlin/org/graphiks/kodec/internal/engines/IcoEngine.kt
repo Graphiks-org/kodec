@@ -3,6 +3,7 @@ package org.graphiks.kodec.internal.engines
 import kotlinx.io.Buffer
 import kotlinx.io.RawSource
 import org.graphiks.kodec.AlphaMode
+import org.graphiks.kodec.ColorProfile
 import org.graphiks.kodec.ImageFormat
 import org.graphiks.kodec.ImageSize
 
@@ -85,7 +86,80 @@ internal class IcoEngine private constructor(
     /** The first entry's declared canvas (the SPI's single-canvas facts; design §6.2). */
     override val width: Int = entries[0].width
     override val height: Int = entries[0].height
+
     override val frameCount: Int = entries.size
+
+    /**
+     * The served entry's colour truth (the B5 fill): the session's `ImageInfo`
+     * carries the profile of the frame-0 entry — the largest, the primary image
+     * the SPI canvas describes — exactly when that entry is a PNG declaring
+     * colour chunks. The probe walks the entry's PRE-IDAT prefix (the iCCP/sRGB
+     * chunks precede the IDAT — a D6 header fact, the pull stays bounded there,
+     * never into the pixel payload) and reads it through the injected decoder —
+     * the same native route a top-level PNG reports its chunks through. A DIB
+     * entry, a PNG without colour chunks, a prefix that never settles READY, or
+     * a missing decoder answers `Untagged`. Computed once, on first access.
+     */
+    override val colorProfile: ColorProfile by lazy {
+        probeServedEntryProfile() ?: ColorProfile.Untagged
+    }
+
+    /** The one-time probe of frame 0's pre-IDAT prefix; `null` = nothing declared. */
+    private fun probeServedEntryProfile(): ColorProfile? {
+        val decoder = pngDecoder ?: return null
+        val entry = entries[0] // the served entry (largest first)
+        if (startsInsideDirectory(entry)) return null
+        val prefix = pngPrefixThroughIdatHeader(entry) ?: return null
+        return decoder.probe(prefix)
+    }
+
+    /**
+     * The entry window's bytes through the IDAT chunk HEADER (the signature, the
+     * IHDR, every complete chunk between, the IDAT's length+type — the byte prefix
+     * the streaming session settles its header verdict at): `null` when the window
+     * is not a PNG, carries no IDAT header within its bounds, or lies malformed.
+     * The pull grows the body cache exactly this far (the D6 plan-time profile:
+     * the pixel payload is not pulled).
+     */
+    private fun pngPrefixThroughIdatHeader(entry: Entry): ByteArray? {
+        val windowEnd = entry.imageOffset + entry.bytesInRes
+        if (!ensureBodyThrough(minOf(entry.imageOffset + 8L, windowEnd))) return null
+        var off = (entry.imageOffset - bodyStart).toInt()
+        if (!isPngSignature(off)) return null
+        var at = entry.imageOffset + 8L
+        var chunks = 0
+        while (true) {
+            if (at + 8L > windowEnd) return null // no IDAT header within the window
+            if (!ensureBodyThrough(at + 8L)) return null // the stream ends first
+            off = (at - bodyStart).toInt()
+            val length = be32At(off)
+            if (length < 0 || at + 12L + length > windowEnd) return null // malformed or oversized
+            if (isChunk(off + 4, "IDAT")) {
+                val end = (at + 8L - bodyStart).toInt()
+                return bodyCache.copyOfRange((entry.imageOffset - bodyStart).toInt(), end)
+            }
+            if (!ensureBodyThrough(at + 12L + length)) return null // the chunk must be complete
+            at += 12L + length
+            if (++chunks > 64) return null // a PNG's pre-IDAT run is short; a spam guard
+        }
+    }
+
+    private fun isPngSignature(off: Int): Boolean =
+        bodyCache[off] == 0x89.toByte() && bodyCache[off + 1] == 0x50.toByte() &&
+            bodyCache[off + 2] == 0x4E.toByte() && bodyCache[off + 3] == 0x47.toByte() &&
+            bodyCache[off + 4] == 0x0D.toByte() && bodyCache[off + 5] == 0x0A.toByte() &&
+            bodyCache[off + 6] == 0x1A.toByte() && bodyCache[off + 7] == 0x0A.toByte()
+
+    private fun be32At(off: Int): Int =
+        ((bodyCache[off].toInt() and 0xFF) shl 24) or ((bodyCache[off + 1].toInt() and 0xFF) shl 16) or
+            ((bodyCache[off + 2].toInt() and 0xFF) shl 8) or (bodyCache[off + 3].toInt() and 0xFF)
+
+    private fun isChunk(off: Int, kind: String): Boolean {
+        for (i in kind.indices) {
+            if (bodyCache[off + i] != kind[i].code.toByte()) return false
+        }
+        return true
+    }
 
     /**
      * The PRODUCED geometry of [frame]: the entry's DIB header — the directory's
