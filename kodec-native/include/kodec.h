@@ -47,8 +47,9 @@ typedef enum kdc_status {
     KDC_FRAME_DONE = 3,      /* the codec declared the configured frame complete */
     KDC_TRUNCATED = 4,       /* stream ended before the codec declared the frame complete */
     KDC_CORRUPT = 5,         /* malformed data */
-    KDC_UNSUPPORTED = 6,     /* valid container, unmanaged feature (spec §6.5: e.g. CMYK
-                                JPEG; lossless-JPEG scaling; animated-WebP scaling) */
+    KDC_UNSUPPORTED = 6,     /* valid container, unmanaged feature (spec §6.5: e.g. lossless-JPEG
+                                scaling; animated-WebP scaling; the animated-WebP
+                                premultiplied conversion) */
     KDC_INVALID_ARGUMENT = 7,
     KDC_LIMIT = 8,           /* the image exceeds an engine's open-time dimension guard
                                 (libjpeg's JPEG_MAX_DIMENSION, WebP's WEBP_MAX_DIMENSION
@@ -205,12 +206,13 @@ KODEC_API kdc_status kdc_decoder_output_size(const kdc_decoder* decoder, int32_t
  * pinned by the reference corpus; WebP delivers its completed engine rows
  * and zero-fills the rest); PNG/JPEG ErrorInInput/InvalidInput deliver
  * the same whole frame; WebP bitstream errors deliver only their
- * completed rows. Conversion refusals (KDC_UNSUPPORTED — CMYK, animated
- * WebP premultiplied, lossless-JPEG scaling: spec §6.5) and argument
- * rejections write NOTHING: *rows = 0 (forced on refusals; the argument
- * rejections leave *rows untouched). OutOfMemory delivery is
- * engine-dependent — PNG/JPEG write nothing (*rows = 0), WebP may deliver
- * its completed engine rows: the caller checks *rows.
+ * completed rows. Conversion refusals (KDC_UNSUPPORTED — the unmanaged
+ * JPEG colour spaces, animated WebP premultiplied, lossless-JPEG
+ * scaling: spec §6.5) and argument rejections write NOTHING: *rows = 0
+ * (forced on refusals; the argument rejections leave *rows untouched).
+ * OutOfMemory delivery is engine-dependent — PNG/JPEG write nothing
+ * (*rows = 0), WebP may deliver its completed engine rows: the caller
+ * checks *rows.
  *
  * A read of a session whose info is not yet READY returns
  * KDC_NEED_INPUT; before a successful configure, KDC_INVALID_ARGUMENT. */
