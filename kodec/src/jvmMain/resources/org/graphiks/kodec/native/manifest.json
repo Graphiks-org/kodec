@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "revision": "d73de870c0e1c803c0af24183cb638d691d24021",
-  "built-from-run": 48324161448,
-  "built-date": "2026-12-09",
+  "revision": "db291630d7cd4a0c144667141fd887ba242e2d22",
+  "built-from-run": 48933591609,
+  "built-date": "2026-12-12",
   "note": "The five libkodec binaries of design §6.10, committed once from the review-verified matrix run. Built RelWithDebInfo from the locked vendored recipes; ELF/Mach-O shipping binaries are stripped of local symbols (.dynsym / the export trie keep the 17 kdc_* exports); kodec.dll builds /MD (it imports VCRUNTIME140/MSVCP140 - the VC++ 2015-2026 Redistributable is the user prerequisite). Re-generation is manual: re-run the native matrix, download the artifacts, verify (arch / 17 kdc_* exports / the pinned corpus line), re-place, recompute this manifest + the .sha256 sidecars, commit.",
   "platforms": [
     {
       "platform": "darwin-aarch64",
       "resource": "/org/graphiks/kodec/native/macos/arm64/libkodec.dylib",
-      "sha256": "0f66e5acd73b0c30590d8655ad1a436f1e6b40497a675b5c5a67b027b8d14b7b",
+      "sha256": "1e5ae013ac07c993ce72540eadfc99679c45c661f706059fadd64b2332542f6c",
       "bytes": 1329840,
       "toolchain": "AppleClang 17.0.0.17000013 (Xcode 16.4, SDK 15.5), native arm64",
       "flags": "RelWithDebInfo; C_VISIBILITY hidden + KODEC_API dllexport allowlist (17 kdc_*); zlib ADLER32_SIMD_NEON/CRC32_ARMV8_CRC32/INFLATE_CHUNK_SIMD_NEON/DEFLATE_SLIDE_HASH_NEON/ARMV8_OS_MACOS; USE_CLZ_INTRINSIC; stripped -x; minos 11.0"
@@ -16,7 +16,7 @@
     {
       "platform": "darwin-x86-64",
       "resource": "/org/graphiks/kodec/native/macos/x64/libkodec.dylib",
-      "sha256": "d0e11f95f2197a7da2336a4a1ed273ea740e3c7a60acd93c6e4b0b82ceef3e15",
+      "sha256": "d89cd7eac5a39bd906e0daa9d9e386a52bdcf4872e6a9ece8b950195f916f926",
       "bytes": 1532664,
       "toolchain": "AppleClang 17.0.0.17000013 (Xcode 16.4, SDK 15.5), native x86_64 (macos-15-intel runner)",
       "flags": "RelWithDebInfo; KODEC_API allowlist (17); zlib ADLER32_SIMD_SSSE3/X86_NOT_WINDOWS/INFLATE_CHUNK_SIMD_SSE2/CRC32_SIMD_SSE42_PCLMUL/DEFLATE_SLIDE_HASH_SSE2 (per-file -mssse3/-msse4.2/-mpclmul); PNG_INTEL_SSE; webp SSE4.1 (-msse4.1); USE_CLZ_INTRINSIC; stripped -x; minos 11.0"
@@ -24,7 +24,7 @@
     {
       "platform": "linux-aarch64",
       "resource": "/org/graphiks/kodec/native/linux/arm64/libkodec.so",
-      "sha256": "a7f1df740aaf2f477b611365d81932ba1925abe8c3386741b51afe8a2ee30360",
+      "sha256": "bf53c8dff37aad314d5f8ebe130b2fa4d7037de7714f113ee5ef5774c5c08610",
       "bytes": 1575736,
       "toolchain": "GCC 13.3.0, native arm64 (ubuntu-24.04-arm)",
       "flags": "RelWithDebInfo; KODEC_API visibility-default allowlist (17); zlib ARM NEON defines ARMV8_OS_LINUX (+ -march=armv8-a+aes+crc on crc32_simd.c); jpeg NEON_INTRINSICS+WITH_SIMD+USE_CLZ_INTRINSIC; webp NEON; ELF version-script allowlist; stripped --strip-unneeded; glibc floor 2.34, GLIBCXX_3.4"
@@ -32,7 +32,7 @@
     {
       "platform": "linux-x86-64",
       "resource": "/org/graphiks/kodec/native/linux/x64/libkodec.so",
-      "sha256": "a317b089afc7e845e5a0366545b8e068cf4920760c0909e8a84fdecd78491b0d",
+      "sha256": "30f2d1329ebc79cc3a9edba5ce087a3052674b9ba649a12342e91b5d605a2101",
       "bytes": 1751920,
       "toolchain": "GCC 13.3.0, native x86_64 (ubuntu-24.04)",
       "flags": "RelWithDebInfo; KODEC_API visibility-default allowlist (17); zlib ADLER32_SIMD_SSSE3/X86_NOT_WINDOWS/INFLATE_CHUNK_SIMD_SSE2/CRC32_SIMD_SSE42_PCLMUL/DEFLATE_SLIDE_HASH_SSE2 (per-file -mssse3/-msse4.2/-mpclmul); PNG_INTEL_SSE; webp SSE4.1 (-msse4.1); USE_CLZ_INTRINSIC; ELF version-script allowlist; stripped --strip-unneeded; glibc floor 2.34, GLIBCXX_3.4"
@@ -40,7 +40,7 @@
     {
       "platform": "win32-x86-64",
       "resource": "/org/graphiks/kodec/native/windows/x64/kodec.dll",
-      "sha256": "6f6075819d0a1b49fb86b47a0ae5082b4415616d05ea62bd92662fbbfd365a2b",
+      "sha256": "75a0a39252f3c7dec1ed09de9d64fc5d1e463d6f3d774094dbc004db2aff3441",
       "bytes": 2107904,
       "toolchain": "MSVC 19.52.37029.0 (Visual Studio 18 2026 generator), x64 native (windows-latest; the float is documented)",
       "flags": "RelWithDebInfo (/MD); KODEC_API __declspec(dllexport) allowlist (17 - the header's _WIN32 branch IS the mechanism, no .def); zlib ADLER32_SIMD_SSSE3/X86_WINDOWS/INFLATE_CHUNK_SIMD_SSE2/CRC32_SIMD_SSE42_PCLMUL/DEFLATE_SLIDE_HASH_SSE2 (no GNU arch flags; the intrinsics are unconditional on x64); TURBO_FOR_WINDOWS, no USE_CLZ_INTRINSIC (x64 MSVC cannot spell it); PNG_INTEL_SSE; webp SSE4.1 (no flag); PE export directory = 17 kdc_*; not stripped"

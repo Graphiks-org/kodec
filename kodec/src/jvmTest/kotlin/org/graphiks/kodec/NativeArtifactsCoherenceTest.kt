@@ -33,8 +33,8 @@ class NativeArtifactsCoherenceTest {
     fun manifestIsCompleteAndWellShaped() {
         val text = manifestText()
         assertTrue("\"schema\": 1" in text, "the manifest schema version is pinned")
-        assertTrue("\"built-from-run\": 48324161448" in text, "the provenance run is pinned")
-        assertTrue("d73de870c0e1c803c0af24183cb638d691d24021" in text, "the built-at revision is pinned")
+        assertTrue("\"built-from-run\": 48933591609" in text, "the provenance run is pinned")
+        assertTrue("db291630d7cd4a0c144667141fd887ba242e2d22" in text, "the built-at revision is pinned")
         // The five §6.10 platforms, no fewer and no more.
         val platforms = manifestRows().map { it[0] }
         assertEquals(
