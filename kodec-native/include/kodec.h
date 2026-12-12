@@ -153,7 +153,9 @@ KODEC_API kdc_status kdc_decoder_info(const kdc_decoder* decoder, kdc_info* out)
  * before that. frame and planes stay end-of-stream-gated (frame layout and
  * JPEG raw planes need the full stream) — the one exception: an animated
  * PNG's frame 0 when the default image declares it (an fcTL before IDAT
- * [D6]) answers at the headers, the declaration cannot be retracted. */
+ * [D6]) answers once the headers settle READY — the exception never
+ * outruns the info verdict, and a definitive refusal sticks through the
+ * frame read exactly as kodec.h pins it. */
 KODEC_API kdc_status kdc_decoder_profile(const kdc_decoder* decoder, uint8_t* dst, size_t capacity, size_t* written);
 KODEC_API kdc_status kdc_decoder_frame(const kdc_decoder* decoder, int32_t index, kdc_frame* out);
 KODEC_API kdc_status kdc_decoder_planes(const kdc_decoder* decoder, kdc_planes* out);

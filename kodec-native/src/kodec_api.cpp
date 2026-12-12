@@ -613,17 +613,34 @@ void map_frame(const kodec::FrameMeta& meta, kdc_frame* out) {
 kdc_status kdc_decoder_frame(const kdc_decoder* decoder, int32_t index, kdc_frame* out) {
     if (!decoder || !out) return KDC_INVALID_ARGUMENT;
     if (!decoder->eof) {
+        /* A definitive header verdict sticks through every call (kodec.h):
+         * the frame read returns the same mapped status the info does —
+         * `status()` outside Success/IncompleteInput is exactly a settled
+         * refusal (the APNG scan's acTL lie, the interlaced refusal, the
+         * envelope) or the transient allocation refusal, which
+         * `settle_pre_eof` maps without sticking. */
+        kodec::PngStream* png = decoder->png_live;
+        if (png != nullptr &&
+            png->status() != kodec::Status::Success &&
+            png->status() != kodec::Status::IncompleteInput) {
+            return settle_pre_eof(decoder, png->status());
+        }
         /* The one headers-known exception to the end-of-stream gate (the C2
          * fill): an animated PNG whose default image is frame 0 — its fcTL
          * precedes IDAT [D6], so the frame-0 declaration (the duration
-         * included) is settled at the headers and cannot be retracted by the
-         * stream's remainder (exactly one pre-IDAT fcTL may exist, the spec
-         * pins it to frame 0). Everything else stays gated: the table rows
-         * of a later-layout fcTL arrive after the IDAT header, and a static
+         * included) is settled once the headers are — and cannot be
+         * retracted by the stream's remainder (exactly one pre-IDAT fcTL
+         * may exist, the spec pins it to frame 0). The exception answers
+         * ONLY on settled-READY headers (header_seen + Success — the D6
+         * withholding: the acTL/fcTL feed before the IDAT header, but the
+         * declaration never outruns the info verdict; a refused scan never
+         * serves). Everything else stays gated: the table rows of a
+         * later-layout fcTL arrive after the IDAT header, and a static
          * image has no table at all. The declaration is pure table data —
          * no open, no canvas, nothing armed. */
-        kodec::PngStream* png = decoder->png_live;
-        if (png != nullptr && index == 0 && png->animated() && png->frame0_is_default_image()) {
+        if (png != nullptr && index == 0 && png->header_seen() &&
+            png->status() == kodec::Status::Success &&
+            png->animated() && png->frame0_is_default_image()) {
             kodec::FrameMeta meta{};
             if (png->frame_info(0, &meta)) {
                 map_frame(meta, out);
