@@ -4,7 +4,9 @@ import kotlinx.io.Buffer
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.fail
 import kotlin.test.assertTrue
 import org.junit.Assume
 import org.graphiks.kodec.internal.jvm.KodecLibrary
@@ -384,6 +386,77 @@ class CorpusPublicTest {
     }
 
     private fun bufferOf(bytes: ByteArray): Buffer = Buffer().apply { write(bytes, 0, bytes.size) }
+
+    /**
+     * The sampled-decode round joins the corpus (the arbitration task): the
+     * `corpus`-marked rows of `sampled-decode/states.tsv` — one representative
+     * state per fixture plus the named pins — replay through the PUBLIC API
+     * with `DecodeOptions.targetSize`, byte-compared against their frozen
+     * goldens (the pixels file, else the SHA-256). The identity corpus above
+     * stays untouched: these rows are the sampled cases joined, the frozen
+     * arbitration states of `SampledDecodeArbitrationTest`.
+     */
+    @Test
+    fun theSampledCasesJoinTheCorpus() {
+        Assume.assumeTrue(
+            "libkodec unavailable: set KODEC_NATIVE_LIB to the built library (kodec-native/build/native)",
+            KodecLibrary.isAvailable(),
+        )
+        val dataDir = requireNotNull(System.getProperty("kodec.test.data")) {
+            "kodec.test.data is not set (wired by the Gradle jvmTest task)"
+        }
+        val lines = Files.readAllLines(Path.of(dataDir, "sampled-decode", "states.tsv"))
+        assertTrue(lines.first().startsWith("id\tfile\tformat\tframe\ttarget_w"), "unexpected states header")
+        val joined = lines.drop(1).filter { it.isNotEmpty() }
+            .map { it.split("\t") }
+            .filter { it[14] == "1" }
+        assertEquals(46, joined.size, "the joined sampled-case count drifted")
+        var compared = 0
+        for (cells in joined) {
+            val id = cells[0]
+            val file = cells[1]
+            val frame = cells[3].toInt()
+            val outW = cells[6].toInt()
+            val outH = cells[7].toInt()
+            val bytes = try {
+                Files.readAllBytes(Path.of(dataDir, file))
+            } catch (error: java.io.IOException) {
+                fail("$id: unreadable image: $file (${error.message})")
+            }
+            val session = ImageDecoder.open(
+                bufferOf(bytes),
+                DecodeOptions(targetSize = ImageSize(cells[4].toInt(), cells[5].toInt())),
+            )
+            try {
+                assertEquals(ImageSize(outW, outH), session.outputSize(frame), "$id: the decoded size")
+                val buffer = ImageBuffer(ImageSize(outW, outH))
+                try {
+                    while (true) {
+                        when (val read = session.read(buffer, frame)) {
+                            is ReadResult.Rows -> continue
+                            is ReadResult.Complete -> break
+                            is ReadResult.Incomplete -> fail("$id: the joined case must decode completely, got $read")
+                        }
+                    }
+                    val frozen: ByteArray = if (cells[12] != "-") {
+                        Files.readAllBytes(Path.of(dataDir, cells[12]))
+                    } else {
+                        val sha = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(buffer.pixels).joinToString("") { "%02x".format(it) }
+                        assertEquals(cells[13], sha, "$id: the frozen SHA-256")
+                        buffer.pixels
+                    }
+                    assertContentEquals(frozen, buffer.pixels, "$id: the frozen sampled bytes")
+                    compared++
+                } finally {
+                    buffer.close()
+                }
+            } finally {
+                session.close()
+            }
+        }
+        println("public sampled corpus: $compared joined cases replayed byte-for-byte against their frozen goldens")
+    }
 
     /** Parses `decode.tsv` (12 tab-separated columns; header line first). */
     private fun readCases(table: Path): List<Case> {

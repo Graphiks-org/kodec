@@ -105,6 +105,102 @@ internal object Resampler {
         Pair(((srcWidth.toLong() * n + 7) / 8).toInt(), ((srcHeight.toLong() * n + 7) / 8).toInt())
 
     /**
+     * The sampled-decode walk (the shared integer port of the predecessor's
+     * sample-size selection, SkAndroidCodec.cpp:212-228 — measured and
+     * byte-verified against the predecessor as the binding's float32 recipe,
+     * then swept integer-vs-float32 over the bounded domain, see
+     * ResamplerWalkTest): the sample size n (an integer DIVISOR, 1 = the
+     * identity) whose rounded decoded size `round(dim / n)` most closely
+     * contains the target without dropping under it on either axis.
+     *
+     * **The walk**: it starts at `n = min(srcWidth/targetWidth,
+     * srcHeight/targetHeight)` and steps n upward while the next rounded size
+     * is NOT smaller than the target on BOTH axes — a dimension equal to the
+     * target does not stop it (flightAnim 320×240 toward 27×19 walks past
+     * 29×22 and decodes at 27×20); it stops at the first size that would go
+     * under ("cannot get any smaller without being smaller than desired").
+     * An exact hit decodes at the target; a size already too small at the
+     * start walks back toward 1/1; short of a fit the identity (n = 1) is the
+     * answer. The walk NEVER upscales: a target at or above the source is the
+     * identity, and a target the walk cannot reach without going under stays
+     * the identity too (640×479 toward 320×240 decodes 640×479, not 320×240 —
+     * the divisor 479/240 truncates to 1).
+     *
+     * The decoded dimensions are [sampledSize] of the answer — never assume
+     * they equal the target (see the pins above). This is the decoder's divisor
+     * family (n = 1..min(src)), a different parameterization from the N/8
+     * fractions of [chooseScale] (the JPEG route keeps the fractions; the
+     * sampled routes take this walk).
+     *
+     * **The contract**: positive dimensions (the predecessor clamps a
+     * non-positive target to 1 — mirrored here — but kodec validates the
+     * target at option construction upstream, so the walk expects positive
+     * dims). All arithmetic is integer; the rounding is round-half-up, the
+     * exact equivalent of the recipe's float32 `Math.round(dim / n)` inside
+     * the engines' dimension envelope (dims < 2^23 — the float32 quotient of
+     * two such integers cannot cross a half-integer boundary).
+     */
+    internal fun computeSampleSize(srcWidth: Int, srcHeight: Int, targetWidth: Int, targetHeight: Int): Int {
+        if (targetWidth == srcWidth && targetHeight == srcHeight) return 1
+        if (srcWidth < targetWidth || srcHeight < targetHeight) return 1 // no engine upscales
+        // The target ≤ 0 is the caller's validation (refused upstream); the
+        // walk mirrors the predecessor's bad-input clamp to stay total.
+        val targetW = maxOf(targetWidth, 1)
+        val targetH = maxOf(targetHeight, 1)
+        var sampleSize = minOf(srcWidth / targetW, srcHeight / targetH)
+        var computedW = roundedDimension(srcWidth, sampleSize)
+        var computedH = roundedDimension(srcHeight, sampleSize)
+        if (computedW == targetW && computedH == targetH) return sampleSize // the exact fit
+        if ((computedW == srcWidth && computedH == srcHeight) || sampleSize == 1) return 1 // cannot downscale
+        if (computedW > targetW && computedH > targetH) {
+            // Strictly bigger: seek a tighter fit. Continue while the next
+            // rounded size stays NOT smaller than the target on both axes;
+            // stop at the saturation (the rounding stopped moving) or the first
+            // size that would drop under the target.
+            while (true) {
+                val smallerW = roundedDimension(srcWidth, sampleSize + 1)
+                val smallerH = roundedDimension(srcHeight, sampleSize + 1)
+                if (smallerW == targetW && smallerH == targetH) return sampleSize + 1 // the exact fit, one step down
+                if ((smallerW == computedW && smallerH == computedH) || smallerW < targetW || smallerH < targetH) {
+                    return sampleSize
+                }
+                sampleSize++
+                computedW = smallerW
+                computedH = smallerH
+            }
+        }
+        if (computedW >= targetW && computedH >= targetH) return sampleSize // one equal, one bigger: as close as possible
+        // The initial size is already too small: walk back toward 1/1 until the
+        // target fits again; short of that the identity is the closest.
+        while (sampleSize > 2) {
+            val biggerW = roundedDimension(srcWidth, sampleSize - 1)
+            val biggerH = roundedDimension(srcHeight, sampleSize - 1)
+            if ((biggerW == targetW && biggerH == targetH) || (biggerW >= targetW && biggerH >= targetH)) {
+                return sampleSize - 1
+            }
+            sampleSize--
+        }
+        return 1
+    }
+
+    /**
+     * The rounded decoded dimensions for the walk's [sampleSize] — the
+     * companion of [scaledSize] on the sampled-decode side: this family rounds
+     * (`round(dim / n)`, the predecessor's decode size), the fraction family
+     * ceils ([scaledSize]).
+     */
+    internal fun sampledSize(srcWidth: Int, srcHeight: Int, sampleSize: Int): Pair<Int, Int> =
+        Pair(roundedDimension(srcWidth, sampleSize), roundedDimension(srcHeight, sampleSize))
+
+    /** `max(1, round-half-up(dim / sampleSize))` — the integer form of the
+     *  recipe's float32 rounding (see [computeSampleSize]). */
+    private fun roundedDimension(dim: Int, sampleSize: Int): Int {
+        val quotient = dim / sampleSize
+        val remainder = dim % sampleSize
+        return maxOf(1, if (remainder >= sampleSize - remainder) quotient + 1 else quotient)
+    }
+
+    /**
      * Resamples an RGBA image (4 bytes per pixel, [srcWidth]×[srcHeight], row
      * stride = srcWidth·4) by the N/8 box filter into [dst]
      * ([outWidth]×[outHeight], stride = outWidth·4). `outWidth·outHeight` must

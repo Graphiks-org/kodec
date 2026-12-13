@@ -53,8 +53,11 @@ public class ImageDecodeSession internal constructor(
      * engine reaches it with its own native scale (JPEG N/8 fractions — the
      * one whose output most closely contains the target; WebP static
      * proportional exact) plus a centered output-space cut, so the reported
-     * size always equals the produced pixels. Without a target it is the
-     * encoded size (or the crop rect's size).
+     * size always equals the produced pixels. With the sampled intent
+     * ([DecodeOptions.targetSize]) it is the WALK's decoded size —
+     * `round(encoded/n)`, which is neither the target nor necessarily the
+     * encoded size. Without either it is the encoded size (or the crop
+     * rect's size).
      */
     public fun outputSize(frame: Int = 0): ImageSize {
         checkOpen()

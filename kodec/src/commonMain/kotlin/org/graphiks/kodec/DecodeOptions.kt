@@ -92,8 +92,55 @@ public class DecodeOptions public constructor(
      * its dimensions come out swapped.
      *
      * [crop] applies within the produced target and must be non-empty.
+     *
+     * Redundant with [targetSize]: when the sampled intent is set it wins,
+     * and this field is ignored (the intent reports its decoded size
+     * through [ImageDecodeSession.outputSize]).
      */
     public val outputSize: ImageSize? = null,
+
+    /**
+     * The sampled-decode intent: a size the decoded image should not
+     * overshoot, served without paying the full-size decode. `null`: no
+     * intent (the decode is full-size).
+     *
+     * kodec computes the integer sample divisor with the shared walk and
+     * reports the DECODED size through [ImageDecodeSession.outputSize] —
+     * the walk's rounded size `round(encoded/n)`, which is NOT the target
+     * in general (a 640×479 PNG asked for 320×240 stays 640×479: the
+     * divisor 479/240 truncates to 1, while 320×239 decodes 320×240). A
+     * target at or above the encoded size is the identity: the full decode,
+     * at the encoded size. [ImageInfo.size] keeps reporting the ENCODED
+     * size — the intent never rewrites the header facts.
+     *
+     * The delivery per format (the walk is shared, the pixels are not):
+     *  - JPEG: the native DCT scaled decode (libjpeg-turbo's N/8
+     *    fractions — the real frequency-domain scaling): the fraction whose
+     *    output most closely contains the walk's decoded size rides
+     *    natively, the remainder is the centered cut to the decoded size.
+     *  - PNG, BMP, WBMP, ICO (and a single-frame APNG): the full decode
+     *    and the point gather at the phase `n/2` — the output pixel (x, y)
+     *    is the encoded pixel (x·n + n/2, y·n + n/2), the tail index
+     *    clamped to the edge when the rounded size indexes past the source.
+     *    The memory-serving native row-skip is a later surface; the v1
+     *    gather decodes every row.
+     *  - GIF: the walk per frame, with the animation route's
+     *    nearest-pixel gather (`ceil((2x+1)·w / (2·outw)) − 1`, the integer
+     *    form of the nearest pick the downstream linear stretch expects).
+     *  - WebP never samples: the intent is accepted and answered with the
+     *    full decode (the identity), at every target.
+     *  - An animated PNG refuses the intent at open with
+     *    [ImageDecodingException] carrying [DecodeError.UNSUPPORTED_FEATURE]
+     *    (the per-frame rect composition on the canvas has no sampled
+     *    geometry yet) — decode without the intent.
+     *
+     * [targetSize] and [crop] are mutually exclusive in this version: the
+     * constructor refuses the combination — the sampled decode serves the
+     * whole field of view at the decoded size, and the composition of the
+     * two is a follow-up. The intent lives in ENCODED space, before the
+     * EXIF transform (the same convention as [outputSize]).
+     */
+    public val targetSize: ImageSize? = null,
 
     /**
      * The region to keep, in coordinates of the target size; `null`: the
@@ -121,4 +168,17 @@ public class DecodeOptions public constructor(
 
     /** The limits applied to the encoded dimensions. */
     public val limits: DecodeLimits = DecodeLimits.DEFAULT,
-)
+) {
+    init {
+        val sampledTarget = targetSize
+        if (sampledTarget != null) {
+            require(sampledTarget.width > 0 && sampledTarget.height > 0) {
+                "the sampled target size must be positive: ${sampledTarget.width}x${sampledTarget.height}"
+            }
+            require(crop == null) {
+                "the sampled intent (targetSize) and crop are mutually exclusive in this version: " +
+                    "the sampled decode serves the whole field of view at the walk's decoded size"
+            }
+        }
+    }
+}

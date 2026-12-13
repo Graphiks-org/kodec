@@ -30,8 +30,11 @@ import org.graphiks.kodec.internal.engines.EngineSessionDriver
 import org.graphiks.kodec.internal.engines.EngineStatus
 import org.graphiks.kodec.internal.engines.GifEngine
 import org.graphiks.kodec.internal.engines.IcoEngine
+import org.graphiks.kodec.internal.engines.SampledDelivery
+import org.graphiks.kodec.internal.engines.SampledRoute
 import org.graphiks.kodec.internal.engines.WbmpEngine
 import org.graphiks.kodec.internal.engines.maybeResampled
+import org.graphiks.kodec.internal.engines.maybeSampled
 
 /**
  * Moves exactly [count] bytes from [scratch] into [chunk] and returns how
@@ -181,10 +184,18 @@ internal object PublicSessionAdapter {
                 )
             }
             val streaming = !headers.eofReached
+            // The sampled intent resolves per format at open: the animated PNG
+            // refuses here (the sampled composition has no geometry yet), WebP
+            // answers null (the full decode — the format never samples), and
+            // the JPEG/PNG routes carry the walk's decoded size and delivery.
+            val sampled = options.targetSize?.let {
+                SampledRoute.resolve(info.format, native.frameCount, info.size.width, info.size.height, it)
+            }
             driver = JvmDecodeDriver(
                 session, source, options, streaming,
                 info.format, info.size, native.frameCount > 1,
                 headers.chunk, headers.scratch, headers.eofReached,
+                sampled,
             )
             return ImageDecodeSession(info, frames, native.repetition, options, driver)
         } finally {
@@ -392,8 +403,12 @@ internal object PublicSessionAdapter {
                 )
             }
             val repetition = (engine as? GifEngine)?.repetitionCount ?: 0
+            // The sampled intent wins over an explicit outputSize (documented
+            // redundancy); crop was refused with it at construction.
+            val engineView = options.targetSize?.let { maybeSampled(engine, it) }
+                ?: maybeResampled(engine, options.outputSize, options.crop)
             val driver = EngineSessionDriver(
-                maybeResampled(engine, options.outputSize, options.crop),
+                engineView,
                 options,
             )
             return ImageDecodeSession(info, frames, repetition, options, driver)
@@ -518,6 +533,14 @@ internal class JvmDecodeDriver internal constructor(
     private var chunk: ByteArray,
     private var scratch: Buffer,
     private var eofReached: Boolean,
+    /**
+     * The resolved sampled intent (the walk's divisor, the decoded size, the
+     * delivery) — `null` without the intent, and for WebP (the format never
+     * samples: the intent is answered with the full decode). The animated
+     * PNG never reaches this driver with an intent: [SampledRoute.resolve]
+     * refused it at open.
+     */
+    private val sampled: SampledRoute?,
 ) : ImageDecodeSession.SessionDriver {
 
     private companion object {
@@ -643,6 +666,13 @@ internal class JvmDecodeDriver internal constructor(
     }
 
     override fun outputSize(frame: Int): ImageSize {
+        val route = sampled
+        if (route != null && route.delivery == SampledDelivery.PhaseGather) {
+            // The gather's size is the walk's own computation (the full
+            // decode is configured lazily by the reads): no configure, no
+            // native consult.
+            return ImageSize(route.width, route.height)
+        }
         configureFor(frame)
         val size = session.outputSize()
         check(size.status == Status.Success) { "outputSize failed (reason: ${size.status})" }
@@ -660,6 +690,7 @@ internal class JvmDecodeDriver internal constructor(
                     "read, and libjpeg does not mix the two modes on one decode (design §6.2)",
             )
         }
+        if (sampled?.delivery == SampledDelivery.PhaseGather) return readGatheredRows(buffer, frame)
         configureFor(frame)
         val total = buffer.size.height
         while (true) {
@@ -836,15 +867,188 @@ internal class JvmDecodeDriver internal constructor(
     private fun pollVerdict(buffer: ImageBuffer): Statused<Int> =
         session.read(ByteArray(buffer.rowStride), stride = buffer.rowStride, maxRows = 1)
 
+    // ── the sampled gather (PhaseGather routes: the full decode, the phase grid) ──
+
+    /** The next output row to gather, and the source rows pulled so far. */
+    private var gatherRow = 0
+    private var gatherSourceRows = 0
+
+    /**
+     * The sampled gather of a [SampledDelivery.PhaseGather] route: the
+     * session decodes FULL (no native scale, no cut — the geometry is the
+     * identity configure) and this loop pulls the source rows one at a time
+     * (the memory-serving native row-skip is a later surface), gathering
+     * each output row as soon as its phase row has been decoded. The phase
+     * coordinate is `y·n + n/2` (the GetStartCoord grid), clamped to the
+     * edge — the walk's rounded size can index one past the source.
+     *
+     * The verdicts follow the native read contract: a whole gathered image
+     * drains the source rows its grid never needed before the completion
+     * settles (the frame's verdict latches only once every row is
+     * delivered — a corrupt or truncated tail below the grid must still
+     * surface); a settled failure reports the rows actually GATHERED as the
+     * decoded truth (every delivered row had its phase row pulled — the
+     * wrapper's prefix rule, in the OUTPUT space; the native's settled
+     * `*rows` is the zero-filled remainder, not the decoded count). The
+     * buffer tail beyond the gathered rows is left untouched.
+     *
+     * One call drives the whole frame (the pulls feed the source lazily and
+     * answer Complete/Partial when the verdict settles); the re-delivery
+     * discipline mirrors the native path (M1/M2): every terminal disarms the
+     * configure, the next read re-configures and replays byte-identically.
+     */
+    private fun readGatheredRows(buffer: ImageBuffer, frame: Int): ImageDecodeSession.DriverOutcome {
+        val route = requireNotNull(sampled)
+        check(streaming) { "the sampled gather serves the streaming formats" }
+        val reconfigured = configuredFrame != frame
+        configureFor(frame)
+        if (reconfigured) {
+            // A fresh configure re-armed the native decode: the gather replays
+            // from row 0 (every re-read is byte-identical).
+            gatherRow = 0
+            gatherSourceRows = 0
+        }
+        val total = buffer.size.height
+        val phase = route.sampleSize / 2
+        val scratch = ByteArray(encoded.width * 4)
+        val before = gatherRow
+        while (gatherRow < total) {
+            // The source row this output row gathers at — clamped to the
+            // edge when the rounded size indexes past the source.
+            val needed = minOf(gatherRow * route.sampleSize + phase, encoded.height - 1)
+            while (gatherSourceRows <= needed) {
+                when (val pull = pullSourceRow(scratch)) {
+                    is Pull.SourceRow -> gatherSourceRows++
+                    is Pull.Complete -> return completeGather(buffer, before)
+                    is Pull.Failed -> return settleGather(buffer, before, pull.status)
+                }
+            }
+            // The phase row sits in the scratch (one row): gather its columns.
+            val dstRow = gatherRow * buffer.rowStride
+            for (x in 0 until buffer.size.width) {
+                val srcX = minOf(x * route.sampleSize + phase, encoded.width - 1)
+                val s = srcX * 4
+                val d = dstRow + x * 4
+                buffer.pixels[d] = scratch[s]
+                buffer.pixels[d + 1] = scratch[s + 1]
+                buffer.pixels[d + 2] = scratch[s + 2]
+                buffer.pixels[d + 3] = scratch[s + 3]
+            }
+            gatherRow++
+        }
+        // The gathered image is whole: drain the source rows the grid never
+        // needed so the completion settles on the full decode.
+        while (true) {
+            when (val pull = pullSourceRow(scratch)) {
+                is Pull.SourceRow -> continue
+                is Pull.Complete -> return completeGather(buffer, before)
+                is Pull.Failed -> return settleGather(buffer, before, pull.status)
+            }
+        }
+    }
+
+    private fun completeGather(buffer: ImageBuffer, before: Int): ImageDecodeSession.DriverOutcome {
+        swapRange(buffer, before, gatherRow)
+        // Terminal: the next read of ANY frame re-configures — a successful
+        // configure re-arms the native read (kodec.h).
+        configuredFrame = null
+        return ImageDecodeSession.DriverOutcome.Complete
+    }
+
+    private fun settleGather(
+        buffer: ImageBuffer,
+        before: Int,
+        status: Status,
+    ): ImageDecodeSession.DriverOutcome {
+        // The decoded truth is the driver's own counter; the report is the
+        // gathered count (the OUTPUT-space prefix rule). The swap covers the
+        // gathered rows only — the tail beyond them was never written.
+        swapRange(buffer, before, gatherRow)
+        val decoded = gatherRow
+        configuredFrame = null
+        return ImageDecodeSession.DriverOutcome.Partial(
+            decoded.coerceIn(0, buffer.size.height),
+            if (status == Status.IncompleteInput) DecodeError.TRUNCATED else DecodeError.CORRUPT,
+        )
+    }
+
+    /** One pull of the native decode: at most one source row into [scratch]. */
+    private sealed interface Pull {
+        /** A source row was decoded into the scratch (possibly the frame's last, completing it). */
+        data object SourceRow : Pull
+
+        /** The frame completed and was fully delivered (a poll with nothing written). */
+        data object Complete : Pull
+
+        /** The frame settled with a failure (truncated or corrupt). */
+        data class Failed(val status: Status) : Pull
+    }
+
+    private fun pullSourceRow(scratch: ByteArray): Pull {
+        while (true) {
+            val read = session.read(scratch, stride = scratch.size, maxRows = 1)
+            when (read.status) {
+                Status.NeedInput -> {
+                    if (feed()) continue
+                    if (!eofSignaled) {
+                        eofSignaled = true
+                        session.eof()
+                        continue
+                    }
+                    throw IllegalStateException("the session still asks for input after end of stream")
+                }
+                Status.Rows -> {
+                    val n = read.value ?: 0
+                    if (n == 0) continue // a capped call: nothing written
+                    check(n == 1) { "the one-row pull received $n row(s)" }
+                    return Pull.SourceRow
+                }
+                Status.Success -> {
+                    // The frame completed; the verdict latches once every row
+                    // is delivered, so this call may have written the last one.
+                    if ((read.value ?: 0) == 1) return Pull.SourceRow
+                    return Pull.Complete
+                }
+                Status.IncompleteInput, Status.ErrorInInput, Status.InvalidInput ->
+                    return Pull.Failed(read.status)
+                Status.Unsupported -> throw ImageDecodingException(
+                    DecodeError.UNSUPPORTED_FEATURE,
+                    "the image uses a feature kodec does not support (for example an explicit to-sRGB colour conversion)",
+                    null,
+                )
+                Status.Limit -> throw ImageDecodingException(
+                    DecodeError.LIMIT_EXCEEDED,
+                    "the encoded dimensions exceed the engine's geometry guard",
+                    null,
+                )
+                Status.OutOfMemory -> throw ImageDecodingException(
+                    DecodeError.OUT_OF_MEMORY,
+                    "the decode ran out of memory; the attempt may be retried",
+                    null,
+                )
+                Status.Internal -> throw ImageDecodingException(
+                    DecodeError.INTERNAL,
+                    "the native session reported an internal failure",
+                    null,
+                )
+                else -> throw IllegalStateException("unexpected session status during read: ${read.status}")
+            }
+        }
+    }
+
     override fun restart(frame: Int) {
         // M1: a fresh read sequence over a frame whose delivery already
         // started must rewrite from row 0 — re-arm (the native re-delivers
         // after a configure) and drop the partial cursor. The settled-truth
-        // memory (M2) survives: it belongs to this frame's verdict.
+        // memory (M2) survives: it belongs to this frame's verdict. The
+        // sampled gather's cursors follow the configure (a re-armed frame
+        // replays from row 0).
         if (configuredFrame == frame) {
             configuredFrame = null
             delivered = 0
             decodedRows = 0
+            gatherRow = 0
+            gatherSourceRows = 0
         }
     }
 
@@ -905,6 +1109,14 @@ internal class JvmDecodeDriver internal constructor(
      * `kdc_output`; the scale formulas mirror `choose_scale` in
      * kodec_api.cpp — the facade's numbers ARE the engine's).
      *
+     * The sampled intent ([SampledRoute]) resolves before this: a
+     * [SampledDelivery.PhaseGather] route configures the identity (the full
+     * decode — the Kotlin gather owns the geometry), a
+     * [SampledDelivery.NativeScaled] route (JPEG) feeds the walk's decoded
+     * size through the exact-target machinery below. Crop and the intent
+     * were refused together at construction; an explicit `outputSize` loses
+     * to the intent.
+     *
      *  - No explicit target: the output is the encoded image; a user crop
      *    is an encoded-space rect.
      *  - An explicit target clamps to the encoded size first — no engine
@@ -930,9 +1142,29 @@ internal class JvmDecodeDriver internal constructor(
      * [ImageDecodingException] of `configureFor`.
      */
     private fun geometry(frame: Int): Output {
-        val target = options.outputSize
-        val userCrop = options.crop
         val premultiplied = if (options.alphaMode == AlphaMode.PREMULTIPLIED) 1 else 0
+        val route = sampled
+        if (route != null) {
+            // The sampled intent: crop was refused with it at construction and
+            // the intent wins over an explicit outputSize (the documented
+            // redundancy) — the route's decoded size is the only geometry.
+            if (route.delivery == SampledDelivery.PhaseGather) {
+                // The full decode: the Kotlin gather owns the geometry (no
+                // scaling bounds, the whole output — kodec.h's identity
+                // configure).
+                return Output(frame, 0, 0, premultiplied, 0, 0, 0, 0)
+            }
+            // NativeScaled (JPEG): the walk's decoded size IS the target —
+            // the scaled-geometry machinery below picks the N/8 fraction
+            // whose output most closely contains it and cuts centered to it.
+            // A decoded size at the encoded size (the walk's identity, a
+            // target ≥ source) requests no scaling at all.
+            return geometryFor(frame, ImageSize(route.width, route.height), null, premultiplied)
+        }
+        return geometryFor(frame, options.outputSize, options.crop, premultiplied)
+    }
+
+    private fun geometryFor(frame: Int, target: ImageSize?, userCrop: IntRect?, premultiplied: Int): Output {
         if (target != null) {
             // M3: a degenerate target would silently decode the whole image.
             require(target.width > 0 && target.height > 0) {

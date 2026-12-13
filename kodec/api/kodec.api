@@ -75,8 +75,8 @@ public final class org/graphiks/kodec/DecodeLimits$Companion {
 
 public final class org/graphiks/kodec/DecodeOptions {
 	public fun <init> ()V
-	public fun <init> (Lorg/graphiks/kodec/ImageSize;Lorg/graphiks/kodec/IntRect;Lorg/graphiks/kodec/PixelFormat;Lorg/graphiks/kodec/AlphaMode;Lorg/graphiks/kodec/OrientationPolicy;Lorg/graphiks/kodec/IncompletePolicy;Lorg/graphiks/kodec/DecodeLimits;)V
-	public synthetic fun <init> (Lorg/graphiks/kodec/ImageSize;Lorg/graphiks/kodec/IntRect;Lorg/graphiks/kodec/PixelFormat;Lorg/graphiks/kodec/AlphaMode;Lorg/graphiks/kodec/OrientationPolicy;Lorg/graphiks/kodec/IncompletePolicy;Lorg/graphiks/kodec/DecodeLimits;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lorg/graphiks/kodec/ImageSize;Lorg/graphiks/kodec/ImageSize;Lorg/graphiks/kodec/IntRect;Lorg/graphiks/kodec/PixelFormat;Lorg/graphiks/kodec/AlphaMode;Lorg/graphiks/kodec/OrientationPolicy;Lorg/graphiks/kodec/IncompletePolicy;Lorg/graphiks/kodec/DecodeLimits;)V
+	public synthetic fun <init> (Lorg/graphiks/kodec/ImageSize;Lorg/graphiks/kodec/ImageSize;Lorg/graphiks/kodec/IntRect;Lorg/graphiks/kodec/PixelFormat;Lorg/graphiks/kodec/AlphaMode;Lorg/graphiks/kodec/OrientationPolicy;Lorg/graphiks/kodec/IncompletePolicy;Lorg/graphiks/kodec/DecodeLimits;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getAlphaMode ()Lorg/graphiks/kodec/AlphaMode;
 	public final fun getCrop ()Lorg/graphiks/kodec/IntRect;
 	public final fun getIncomplete ()Lorg/graphiks/kodec/IncompletePolicy;
@@ -84,6 +84,7 @@ public final class org/graphiks/kodec/DecodeOptions {
 	public final fun getOrientation ()Lorg/graphiks/kodec/OrientationPolicy;
 	public final fun getOutputSize ()Lorg/graphiks/kodec/ImageSize;
 	public final fun getPixelFormat ()Lorg/graphiks/kodec/PixelFormat;
+	public final fun getTargetSize ()Lorg/graphiks/kodec/ImageSize;
 }
 
 public final class org/graphiks/kodec/Disposal : java/lang/Enum {
