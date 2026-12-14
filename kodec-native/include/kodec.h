@@ -124,6 +124,36 @@ typedef struct kdc_output {
     int32_t crop_y;
     int32_t crop_width;
     int32_t crop_height;
+    int32_t sample_size;    /* 0 or 1: no sampling (the exact current behavior);
+                             * n >= 2: the sampled row-skip decode — the output
+                             * is the phase grid phaseCoord(i, n, dim) over the
+                             * rounded size round(dim/n) (the shared integer
+                             * walk of DecodeOptions.targetSize: no scaling to
+                             * the exact target, no float). output_size reports
+                             * the rounded size. Support: PNG static images
+                             * only. Refused KDC_UNSUPPORTED: JPEG (the native
+                             * scale is the max_width/max_height N/8 route),
+                             * WebP (the format never samples, animated mux
+                             * included), an animated PNG (the sampled frame
+                             * composition is a later plan) and an interlaced
+                             * PNG (the Adam7 row-skip is a later task — this
+                             * surface refuses rather than deliver a geometry
+                             * it cannot materialize). Mutually exclusive with
+                             * max_width/max_height and with crop_*: any of
+                             * them non-zero alongside n >= 2 is
+                             * KDC_INVALID_ARGUMENT (a negative value too).
+                             * Transmission happens at configure, BEFORE the
+                             * deferred staging canvas arms (the first pre-EOF
+                             * read or the end-of-stream open) — a sampled
+                             * session never materializes the full w×4×h
+                             * staging. A configure that CHANGES the factor
+                             * after the decode armed restarts the decode over
+                             * the retained input (PngStream::restart, the
+                             * jpeg->decode_reset mirror) before end of stream;
+                             * at end of stream the settled canvas cannot
+                             * re-materialize the skipped rows and the changed
+                             * factor is refused with KDC_INVALID_ARGUMENT
+                             * (the same factor re-configures freely). */
 } kdc_output;
 
 typedef struct kdc_planes { /* 8-bit Y, U, V planes of a JPEG */

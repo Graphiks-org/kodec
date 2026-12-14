@@ -628,12 +628,15 @@ public final class org/graphiks/kodec/internal/jvm/generated/kdc_output {
 	public final fun getMax_height_VH ()Ljava/lang/invoke/VarHandle;
 	public final fun getMax_width_VH ()Ljava/lang/invoke/VarHandle;
 	public final fun getPremultiplied_VH ()Ljava/lang/invoke/VarHandle;
+	public final fun getSample_size_VH ()Ljava/lang/invoke/VarHandle;
 	public final fun max_height (Ljava/lang/foreign/MemorySegment;)I
 	public final fun max_height (Ljava/lang/foreign/MemorySegment;I)V
 	public final fun max_width (Ljava/lang/foreign/MemorySegment;)I
 	public final fun max_width (Ljava/lang/foreign/MemorySegment;I)V
 	public final fun premultiplied (Ljava/lang/foreign/MemorySegment;)I
 	public final fun premultiplied (Ljava/lang/foreign/MemorySegment;I)V
+	public final fun sample_size (Ljava/lang/foreign/MemorySegment;)I
+	public final fun sample_size (Ljava/lang/foreign/MemorySegment;I)V
 }
 
 public final class org/graphiks/kodec/internal/jvm/generated/kdc_output$Companion {

@@ -316,6 +316,11 @@ internal class KodecSession private constructor(
         ops.crop_y(segment, output.cropY)
         ops.crop_width(segment, output.cropWidth)
         ops.crop_height(segment, output.cropHeight)
+        // sample_size stays 0 (the segment's zero fill): the sampled
+        // row-skip decode is native-only for now — the binding's sampled
+        // intent (targetSize) routes per format at this layer and the
+        // PNG→sample_size routing is a later task of the row-skip plan.
+        // Writing nothing here is the exact v1 behavior (the identity).
         return mapOpen(kdc_decoder_configure(decoder, segment))
     }
 

@@ -1,4 +1,5 @@
 #include "kodec.h"
+#include "sampled_grid.h"
 #include "test_read_file.h"
 
 #include <cstdint>
@@ -3413,6 +3414,433 @@ static void apng_fix_round2_eof_truthfulness(const char* test_data) {
     }
 }
 
+/* ── The sampled row-skip surface (kdc_output.sample_size) ────────────────
+ * The plan's task 1: the ABI field + the PngStream non-interlaced row-skip
+ * + the settle matrix §5.3. The canonical sampled flow configures BEFORE
+ * end of stream (the transmission order the design §4.6 pins: the factor
+ * reaches the stream before the staging canvas arms, so the sampled
+ * session never materializes the full w*4*h staging). */
+
+static kdc_output sampled_output(int32_t n) {
+    kdc_output out{};
+    out.sample_size = n;
+    return out;
+}
+
+/* The test's oracle: the independent reference port of the Kotlin walk's
+ * formulas (Resampler.roundedDimension, SampledDecode.phaseCoord) —
+ * deliberately NOT an alias of the production sampled_grid.h definitions,
+ * so a production drift cannot hide behind its own arithmetic. */
+static int32_t ref_rounded_dimension(int32_t dim, int32_t n) {
+    const int32_t quotient = dim / n;
+    const int32_t remainder = dim % n;
+    const int32_t v = remainder >= n - remainder ? quotient + 1 : quotient;
+    return v < 1 ? 1 : v;
+}
+
+static int32_t ref_phase_coord(int32_t i, int32_t n, int32_t source_extent) {
+    const int64_t raw = static_cast<int64_t>(i) * n + n / 2;
+    const int64_t last = static_cast<int64_t>(source_extent) - 1;
+    return static_cast<int32_t>(raw < last ? raw : last);
+}
+
+/* The C++ port equivalence (the plan's step 1): the production definitions
+ * against the independent reference over the small-domain sweep AND the
+ * production envelope corners, plus the Kotlin walk's recorded decode
+ * sizes (ResamplerWalkTest's pins — 320×240 toward 27×19 decodes 27×20,
+ * 640×479 toward 320×239 decodes 320×240, the rounded-tail +1h class of
+ * baby_tux 240×246 at n = 8). */
+static void sampled_formulas_port_the_kotlin_walk() {
+    for (int32_t n = 1; n <= 64; ++n) {
+        for (int32_t dim = 0; dim <= 2048; ++dim) {
+            CHECK(kodec::rounded_dim(dim, n) == ref_rounded_dimension(dim, n));
+            for (int32_t i = 0; i < 3 * n + 4; ++i)  // well past the clamp
+                CHECK(kodec::phase_coord(i, n, dim) == ref_phase_coord(i, n, dim));
+        }
+        for (int32_t dim : {1, 2, 65534, 65535, 1 << 22, (1 << 23) - 1}) {
+            CHECK(kodec::rounded_dim(dim, n) == ref_rounded_dimension(dim, n));
+            const int32_t last = kodec::rounded_dim(dim, n) - 1;
+            CHECK(kodec::phase_coord(last, n, dim) == ref_phase_coord(last, n, dim));
+            CHECK(kodec::phase_coord(last + 1, n, dim) == dim - 1);  // the tail edge gather
+        }
+    }
+    // The walk's recorded decode sizes (the Kotlin pins, byte-exact):
+    CHECK(kodec::rounded_dim(320, 12) == 27 && kodec::rounded_dim(240, 12) == 20);
+    CHECK(kodec::rounded_dim(640, 2) == 320 && kodec::rounded_dim(479, 2) == 240);
+    CHECK(kodec::rounded_dim(100, 3) == 33 && kodec::rounded_dim(80, 3) == 27);
+    CHECK(kodec::rounded_dim(100, 2) == 50 && kodec::rounded_dim(80, 2) == 40);
+    CHECK(kodec::rounded_dim(240, 8) == 30 && kodec::rounded_dim(246, 8) == 31);
+    CHECK(kodec::rounded_dim(240, 4) == 60 && kodec::rounded_dim(246, 4) == 62);
+    CHECK(kodec::rounded_dim(512, 8) == 64 && kodec::rounded_dim(512, 2) == 256);
+    CHECK(kodec::rounded_dim(640, 1) == 640 && kodec::rounded_dim(479, 1) == 479);
+}
+
+/* A sampled session driven the canonical way: the whole file pushed, the
+ * info polled pre-EOF (the streaming verdict), the configure transmitted,
+ * then end of stream and the whole-frame read. Returns the pixel buffer. */
+static std::vector<uint8_t> sampled_whole_read(const std::string& path, int32_t n,
+                                               kdc_status* status, int32_t* rows,
+                                               int32_t* out_w, int32_t* out_h) {
+    const std::vector<uint8_t> file = read_file(path.c_str());
+    CHECK(!file.empty());
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    CHECK(kdc_decoder_push(d, file.data(), file.size()) == KDC_NEED_INPUT);
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);  // pre-EOF: the streaming verdict
+    const kdc_output sampled = sampled_output(n);
+    const kdc_status configured = kdc_decoder_configure(d, &sampled);
+    CHECK(configured == KDC_INFO_READY);
+    if (configured != KDC_INFO_READY) {
+        kdc_decoder_free(d);
+        return {};
+    }
+    CHECK(kdc_decoder_output_size(d, out_w, out_h) == KDC_INFO_READY);
+    kdc_decoder_eof(d);
+    const size_t stride = static_cast<size_t>(*out_w) * 4;
+    std::vector<uint8_t> pixels(stride * static_cast<size_t>(*out_h), 0xab);
+    *status = kdc_decoder_read(d, pixels.data(), pixels.size(), stride, *out_h, rows);
+    kdc_decoder_free(d);
+    return pixels;
+}
+
+/* The surface contract: the refusals (a negative value, the mutual
+ * exclusivity with max_width/max_height and crop_*), the identity classes
+ * (absent = 0 = 1: the exact current behavior), the sampled geometry and
+ * its grid-extraction parity against the unsampled decode, the format
+ * scope (JPEG/WebP/animated/interlaced → KDC_UNSUPPORTED), and the
+ * end-of-stream re-configure rule (the same factor re-configures freely; a
+ * changed factor is refused — the settled canvas cannot re-materialize the
+ * skipped rows). */
+static void sampled_surface_contract(const char* test_data) {
+    int32_t rows = 0, w = 0, h = 0;
+    const std::string rgba = std::string(test_data) + "/images/png.rgba.png";  // 6×2
+    // The reference: the unsampled decode, whole frame.
+    std::vector<uint8_t> full;
+    {
+        kdc_decoder* d = open_image(rgba.c_str());
+        const kdc_output base{};
+        CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+        full.assign(24 * 2, 0);
+        CHECK(kdc_decoder_read(d, full.data(), full.size(), 24, 2, &rows) == KDC_FRAME_DONE);
+        kdc_decoder_free(d);
+    }
+    // The identity classes: absent == 0 == 1 (output_size and bytes).
+    for (const kdc_output identity : {kdc_output{}, sampled_output(0), sampled_output(1)}) {
+        kdc_decoder* d = kdc_decoder_new();
+        const std::vector<uint8_t> file = read_file(rgba.c_str());
+        CHECK(kdc_decoder_push(d, file.data(), file.size()) == KDC_NEED_INPUT);
+        kdc_info info{};
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        CHECK(kdc_decoder_configure(d, &identity) == KDC_INFO_READY);
+        CHECK(kdc_decoder_output_size(d, &w, &h) == KDC_INFO_READY && w == 6 && h == 2);
+        kdc_decoder_eof(d);
+        uint8_t buf[48] = {};
+        CHECK(kdc_decoder_read(d, buf, sizeof buf, 24, 2, &rows) == KDC_FRAME_DONE && rows == 2);
+        CHECK(std::memcmp(buf, full.data(), 48) == 0);
+        kdc_decoder_free(d);
+    }
+    // The argument refusals, each leaving the session configurable.
+    {
+        kdc_decoder* d = kdc_decoder_new();
+        const std::vector<uint8_t> file = read_file(rgba.c_str());
+        CHECK(kdc_decoder_push(d, file.data(), file.size()) == KDC_NEED_INPUT);
+        kdc_info info{};
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        kdc_output negative = sampled_output(-1);
+        CHECK(kdc_decoder_configure(d, &negative) == KDC_INVALID_ARGUMENT);
+        kdc_output with_max = sampled_output(2);
+        with_max.max_width = 3;
+        CHECK(kdc_decoder_configure(d, &with_max) == KDC_INVALID_ARGUMENT);
+        kdc_output with_max_h = sampled_output(2);
+        with_max_h.max_height = 1;
+        CHECK(kdc_decoder_configure(d, &with_max_h) == KDC_INVALID_ARGUMENT);
+        kdc_output with_crop = sampled_output(2);
+        with_crop.crop_width = 2;
+        CHECK(kdc_decoder_configure(d, &with_crop) == KDC_INVALID_ARGUMENT);
+        kdc_output with_origin = sampled_output(2);
+        with_origin.crop_x = 1;
+        CHECK(kdc_decoder_configure(d, &with_origin) == KDC_INVALID_ARGUMENT);
+        // After every refusal the valid sampled configure still lands.
+        kdc_output valid = sampled_output(2);
+        CHECK(kdc_decoder_configure(d, &valid) == KDC_INFO_READY);
+        CHECK(kdc_decoder_output_size(d, &w, &h) == KDC_INFO_READY && w == 3 && h == 1);
+        kdc_decoder_eof(d);
+        uint8_t buf[12] = {};
+        CHECK(kdc_decoder_read(d, buf, sizeof buf, 12, 1, &rows) == KDC_FRAME_DONE && rows == 1);
+        // The grid parity: row phase_coord(0,2,2) = 1, cols 1/3/5.
+        const uint8_t* src = full.data() + 24 * ref_phase_coord(0, 2, 2);
+        for (int32_t x = 0; x < 3; ++x)
+            CHECK(std::memcmp(buf + x * 4, src + ref_phase_coord(x, 2, 6) * 4, 4) == 0);
+        kdc_decoder_free(d);
+    }
+    // The format scope: JPEG (the native scale is the max_* route), WebP
+    // (never samples), an animated PNG and an interlaced PNG (later tasks
+    // of the row-skip plan — this surface refuses).
+    {
+        struct Case { const char* file; };
+        for (const Case& c : {Case{"images/jpeg.rgb.jpeg"}, Case{"images/webp.lossy.webp"},
+                              Case{"images/png.anim.two.png"}, Case{"images/png.interlaced.png"}}) {
+            const std::string path = std::string(test_data) + "/" + c.file;
+            kdc_decoder* d = open_image(path.c_str());
+            const kdc_output sampled = sampled_output(2);
+            CHECK(kdc_decoder_configure(d, &sampled) == KDC_UNSUPPORTED);
+            kdc_decoder_free(d);
+        }
+    }
+    // The end-of-stream re-configure rule: the EOF-open armed the identity
+    // canvas (no configure had a chance pre-EOF), so the same factor
+    // (identity) re-configures freely and a changed factor is refused.
+    {
+        kdc_decoder* d = kdc_decoder_new();
+        const std::vector<uint8_t> file = read_file(rgba.c_str());
+        CHECK(kdc_decoder_push(d, file.data(), file.size()) == KDC_NEED_INPUT);
+        kdc_decoder_eof(d);
+        kdc_info info{};
+        CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+        const kdc_output base{};
+        CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);  // identity: free
+        const kdc_output sampled = sampled_output(2);
+        CHECK(kdc_decoder_configure(d, &sampled) == KDC_INVALID_ARGUMENT);
+        // The refusal left the session untouched: the identity read still lands.
+        uint8_t buf[48] = {};
+        CHECK(kdc_decoder_read(d, buf, sizeof buf, 24, 2, &rows) == KDC_FRAME_DONE && rows == 2);
+        CHECK(std::memcmp(buf, full.data(), 48) == 0);
+        kdc_decoder_free(d);
+    }
+}
+
+/* The cross-implementation arbitration: the native row-skip decode against
+ * the Kotlin gather's goldens (the v1 reference the sampled plan captured:
+ * the full decode + SampledDecode's phase grid). Byte equality is the
+ * formula equivalence proof at the pixel level. */
+static void sampled_png_matches_the_kotlin_goldens(const char* test_data) {
+    struct State {
+        const char* file;
+        int32_t n;
+        int32_t out_w, out_h;  // states.tsv's recorded decode size
+        const char* golden;    // the Kotlin-gathered pixels (null: checked via the sweep case below)
+    };
+    const State states[] = {
+        {"sampled-decode/inputs/mandrill_512.png", 8, 64, 64,
+         "sampled-decode/pixels/mandrill512png-f0-t64x64.rgba"},
+        {"sampled-decode/inputs/mandrill_512.png", 2, 256, 256, nullptr},
+        {"sampled-decode/inputs/baby_tux.png", 8, 30, 31,
+         "sampled-decode/pixels/babyTux-f0-t30x30.rgba"},
+        {"sampled-decode/inputs/baby_tux.png", 4, 60, 62,
+         "sampled-decode/pixels/babyTux-f0-t60x61.rgba"},
+    };
+    for (const State& s : states) {
+        kdc_status status = KDC_NEED_INPUT;
+        int32_t rows = 0, w = 0, h = 0;
+        std::vector<uint8_t> got;
+        got = sampled_whole_read(std::string(test_data) + "/" + s.file, s.n,
+                                 &status, &rows, &w, &h);
+        CHECK(status == KDC_FRAME_DONE);
+        CHECK(w == s.out_w && h == s.out_h);  // the walk's rounded size, Kotlin-exact
+        const size_t expect = static_cast<size_t>(s.out_w) * 4 * static_cast<size_t>(s.out_h);
+        CHECK(got.size() == expect);
+        int32_t frows = 0;
+        std::vector<uint8_t> full;  // the unsampled decode, the extraction oracle
+        {
+            const std::vector<uint8_t> file = read_file((std::string(test_data) + "/" + s.file).c_str());
+            kdc_decoder* d = kdc_decoder_new();
+            CHECK(d != nullptr);
+            CHECK(kdc_decoder_push(d, file.data(), file.size()) == KDC_NEED_INPUT);
+            kdc_info info{};
+            CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+            kdc_output base{};
+            CHECK(kdc_decoder_configure(d, &base) == KDC_INFO_READY);
+            CHECK(kdc_decoder_output_size(d, &w, &h) == KDC_INFO_READY);
+            kdc_decoder_eof(d);
+            full.assign(static_cast<size_t>(w) * 4 * static_cast<size_t>(h), 0);
+            CHECK(kdc_decoder_read(d, full.data(), full.size(), static_cast<size_t>(w) * 4, h, &frows) ==
+                  KDC_FRAME_DONE);
+            kdc_decoder_free(d);
+        }
+        // The native grid == the independent reference extraction of the full decode.
+        for (int32_t y = 0; y < s.out_h; ++y) {
+            const uint8_t* src = full.data() +
+                static_cast<size_t>(ref_phase_coord(y, s.n, h)) * static_cast<size_t>(w) * 4;
+            uint8_t* dst_row = got.data() + static_cast<size_t>(y) * static_cast<size_t>(s.out_w) * 4;
+            for (int32_t x = 0; x < s.out_w; ++x)
+                CHECK(std::memcmp(dst_row + static_cast<size_t>(x) * 4,
+                                  src + static_cast<size_t>(ref_phase_coord(x, s.n, w)) * 4, 4) == 0);
+        }
+        // The Kotlin golden, when captured.
+        if (s.golden) {
+            const std::vector<uint8_t> golden = read_file((std::string(test_data) + "/" + s.golden).c_str());
+            CHECK(golden.size() == expect);
+            CHECK(golden == got);
+        }
+    }
+}
+
+/* The settle matrix §5.3 (PNG non-interlaced), on the byte-addressable
+ * row fixtures: truncation before phaseCoord(0), mid-stream (between kept
+ * rows), and the QUEUE TRUTH — a file cut after the last kept row but
+ * before the tail source rows settles TRUNCATED, never a false DONE (a
+ * skipped materialization is not a decoded row); plus the corruption class
+ * and the bytewise-push determinism. Every fixture's decoded rows carry
+ * the REAL grid pixels (vs the base extraction); everything beyond is the
+ * opaque prefill. */
+static void sampled_settle_matrix(const char* test_data) {
+    const std::string base_path = std::string(test_data) + "/row-skip/tall-base.png";
+    struct Case {
+        const char* file;
+        int32_t n;
+        kdc_status status;
+        int32_t rows;      // the settling read's *rows (the delivered count)
+        int32_t out_w, out_h;
+    };
+    const Case cases[] = {
+        {"row-skip/tall-base.png", 2, KDC_FRAME_DONE, 5, 23, 5},
+        {"row-skip/tall-base.png", 3, KDC_FRAME_DONE, 3, 15, 3},
+        {"row-skip/tall-base.png", 4, KDC_FRAME_DONE, 3, 12, 3},   // both tail clamps bite
+        {"row-skip/tall-cut-r0.png", 2, KDC_TRUNCATED, 0, 23, 5},  // before phaseCoord(0)
+        {"row-skip/tall-cut-r0.png", 3, KDC_TRUNCATED, 0, 15, 3},
+        {"row-skip/tall-cut-r3.png", 2, KDC_TRUNCATED, 2, 23, 5},  // mid-stream: dy+1
+        {"row-skip/tall-cut-r4.png", 3, KDC_TRUNCATED, 2, 15, 3},  // mid-stream: dy+1
+        {"row-skip/tall-cut-r7.png", 3, KDC_TRUNCATED, 3, 15, 3},  // THE QUEUE TRUTH
+        {"row-skip/tall-corrupt-mid.png", 3, KDC_CORRUPT, 2, 15, 3},  // the corruption class
+    };
+    // The base's sampled grids per divisor (the extraction oracle).
+    std::vector<uint8_t> base_full;
+    int32_t bw = 0, bh = 0;
+    {
+        kdc_status status = KDC_NEED_INPUT;
+        int32_t brows = 0;
+        base_full = sampled_whole_read(base_path, 0, &status, &brows, &bw, &bh);
+        CHECK(status == KDC_FRAME_DONE && brows == 10 && bw == 46 && bh == 10);
+    }
+    for (const Case& c : cases) {
+        const auto run = [&](bool bytewise) {
+            const std::string path = std::string(test_data) + "/" + c.file;
+            const std::vector<uint8_t> file = read_file(path.c_str());
+            CHECK(!file.empty());
+            kdc_decoder* d = kdc_decoder_new();
+            CHECK(d != nullptr);
+            size_t offset = 0;
+            do {
+                const size_t step = bytewise ? 1 : file.size();
+                const size_t take = step > file.size() - offset ? file.size() - offset : step;
+                CHECK(kdc_decoder_push(d, file.data() + offset, take) == KDC_NEED_INPUT);
+                offset += take;
+            } while (offset < file.size());
+            kdc_info info{};
+            CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+            const kdc_output sampled = sampled_output(c.n);
+            CHECK(kdc_decoder_configure(d, &sampled) == KDC_INFO_READY);
+            int32_t w = 0, h = 0;
+            CHECK(kdc_decoder_output_size(d, &w, &h) == KDC_INFO_READY);
+            CHECK(w == c.out_w && h == c.out_h);
+            kdc_decoder_eof(d);
+            const size_t stride = static_cast<size_t>(c.out_w) * 4;
+            std::vector<uint8_t> pixels(stride * static_cast<size_t>(c.out_h), 0xab);
+            int32_t rows = -1;
+            const kdc_status status = kdc_decoder_read(d, pixels.data(), pixels.size(), stride,
+                                                       c.out_h, &rows);
+            CHECK(status == c.status);
+            CHECK(rows == c.rows);
+            kdc_decoder_free(d);
+            return pixels;
+        };
+        const std::vector<uint8_t> whole = run(false);
+        const std::vector<uint8_t> bytewise = run(true);
+        CHECK(bytewise == whole);  // the push pattern never moves the verdict
+        // The delivered rows are the REAL grid pixels (the base extraction);
+        // everything beyond is the opaque prefill (0,0,0,255).
+        const size_t stride = static_cast<size_t>(c.out_w) * 4;
+        for (int32_t y = 0; y < c.out_h; ++y) {
+            const uint8_t* row = whole.data() + static_cast<size_t>(y) * stride;
+            if (y < c.rows) {
+                const uint8_t* src = base_full.data() +
+                    static_cast<size_t>(ref_phase_coord(y, c.n, bh)) * static_cast<size_t>(bw) * 4;
+                for (int32_t x = 0; x < c.out_w; ++x)
+                    CHECK(std::memcmp(row + static_cast<size_t>(x) * 4,
+                                      src + static_cast<size_t>(ref_phase_coord(x, c.n, bw)) * 4, 4) == 0);
+            } else {
+                for (int32_t x = 0; x < c.out_w; ++x)
+                    CHECK(row[x * 4] == 0 && row[x * 4 + 1] == 0 &&
+                          row[x * 4 + 2] == 0 && row[x * 4 + 3] == 255);
+            }
+        }
+    }
+}
+
+/* The re-configure paths: pre-EOF a changed factor after rows streamed
+ * restarts the decode over the retained input (the replay re-arms with the
+ * new factor) and lands byte-identical to a fresh session of that factor;
+ * at end of stream the same factor re-configures freely and a changed one
+ * is refused without disturbing the session. */
+static void sampled_reconfigure_paths(const char* test_data) {
+    const std::string path = std::string(test_data) + "/row-skip/tall-base.png";
+    const std::vector<uint8_t> file = read_file(path.c_str());
+    CHECK(file.size() > 24);
+    // A fresh n=3 session (the oracle) and a fresh identity session.
+    kdc_status status = KDC_NEED_INPUT;
+    int32_t rows = 0, w = 0, h = 0;
+    const std::vector<uint8_t> fresh3 = sampled_whole_read(path, 3, &status, &rows, &w, &h);
+    CHECK(status == KDC_FRAME_DONE && w == 15 && h == 3);
+    int32_t irows = 0, iw = 0, ih = 0;
+    kdc_status istatus = KDC_NEED_INPUT;
+    const std::vector<uint8_t> fresh_full = sampled_whole_read(path, 0, &istatus, &irows, &iw, &ih);
+    CHECK(istatus == KDC_FRAME_DONE && iw == 46 && ih == 10);
+    // The streaming session: rows delivered at n=2, then re-configured to
+    // n=3 mid-stream (the restart), then drained to the end.
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    const size_t head = file.size() - 24;  // the IDAT header is well inside
+    CHECK(kdc_decoder_push(d, file.data(), head) == KDC_NEED_INPUT);
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);
+    kdc_output n2 = sampled_output(2);
+    CHECK(kdc_decoder_configure(d, &n2) == KDC_INFO_READY);
+    int32_t w2 = 0, h2 = 0;
+    CHECK(kdc_decoder_output_size(d, &w2, &h2) == KDC_INFO_READY && w2 == 23 && h2 == 5);
+    uint8_t small[23 * 4];
+    CHECK(kdc_decoder_read(d, small, sizeof small, sizeof small, 1, &rows) == KDC_ROWS);
+    CHECK(rows == 1);
+    // The changed factor mid-stream: the retained input replays.
+    kdc_output n3 = sampled_output(3);
+    CHECK(kdc_decoder_configure(d, &n3) == KDC_INFO_READY);
+    CHECK(kdc_decoder_output_size(d, &w2, &h2) == KDC_INFO_READY && w2 == 15 && h2 == 3);
+    CHECK(kdc_decoder_push(d, file.data() + head, file.size() - head) == KDC_NEED_INPUT);
+    kdc_decoder_eof(d);
+    std::vector<uint8_t> drained(15 * 4 * 3, 0);
+    CHECK(kdc_decoder_read(d, drained.data(), drained.size(), 15 * 4, 3, &rows) == KDC_FRAME_DONE);
+    CHECK(rows == 3);
+    CHECK(drained == fresh3);  // the replay is byte-identical to a fresh session
+    kdc_decoder_free(d);
+    // At end of stream: the settled sampled canvas re-configures at the
+    // same factor and refuses a changed one. A refusal leaves the frame's
+    // terminal state intact (the read repeats it, zero rows); a SUCCESSFUL
+    // configure re-arms (the any-frame-any-time contract) and the next
+    // read re-delivers the frame byte-identically.
+    kdc_decoder* e = kdc_decoder_new();
+    CHECK(e != nullptr);
+    CHECK(kdc_decoder_push(e, file.data(), file.size()) == KDC_NEED_INPUT);
+    CHECK(kdc_decoder_info(e, &info) == KDC_INFO_READY);
+    kdc_output e3 = sampled_output(3);
+    CHECK(kdc_decoder_configure(e, &e3) == KDC_INFO_READY);
+    kdc_decoder_eof(e);
+    std::vector<uint8_t> buf(15 * 4 * 3, 0);
+    CHECK(kdc_decoder_read(e, buf.data(), buf.size(), 15 * 4, 3, &rows) == KDC_FRAME_DONE);
+    CHECK(rows == 3);
+    CHECK(buf == fresh3);
+    kdc_output e2 = sampled_output(2);
+    CHECK(kdc_decoder_configure(e, &e2) == KDC_INVALID_ARGUMENT);
+    kdc_output e0{};
+    CHECK(kdc_decoder_configure(e, &e0) == KDC_INVALID_ARGUMENT);  // identity is a change too
+    // The refusals left the terminal state intact: the read repeats it.
+    CHECK(kdc_decoder_read(e, buf.data(), buf.size(), 15 * 4, 3, &rows) == KDC_FRAME_DONE && rows == 0);
+    // The same factor re-configures freely — and re-arms.
+    CHECK(kdc_decoder_configure(e, &e3) == KDC_INFO_READY);
+    CHECK(kdc_decoder_read(e, buf.data(), buf.size(), 15 * 4, 3, &rows) == KDC_FRAME_DONE && rows == 3);
+    CHECK(buf == fresh3);
+    kdc_decoder_free(e);
+}
+
 int main(int argc, char** argv) {
     const char* test_data = argc > 1 ? argv[1] : ".";    lifetime_is_safe();
     arguments_are_validated();
@@ -3467,6 +3895,11 @@ int main(int argc, char** argv) {
     apng_default_image_duration_pre_eof(test_data);
     apng_huge_frame_count_refused(test_data);
     apng_fix_round2_eof_truthfulness(test_data);
+    sampled_formulas_port_the_kotlin_walk();
+    sampled_surface_contract(test_data);
+    sampled_png_matches_the_kotlin_goldens(test_data);
+    sampled_settle_matrix(test_data);
+    sampled_reconfigure_paths(test_data);
     if (failures) std::printf("kodec_api: %d failure(s)\n", failures);
     else std::printf("kodec_api: OK\n");
     return failures ? 1 : 0;

@@ -47,11 +47,41 @@ void info_fn(png_structp p, png_infop i) {
  * their touched positions — exactly what the corpus goldens pin for
  * truncations (partial Adam7 pixels in every touched row). The canvas is
  * always armed before any IDAT payload is fed (the stream stops at the
- * IDAT header until arm_canvas); the guard is defensive. */
+ * IDAT header until arm_canvas); the guard is defensive.
+ *
+ * The sampled staging (non-interlaced row-skip): libpng inflates and
+ * unfilters EVERY source row and calls this for each — the CPU stays at
+ * 100%, only the MATERIALIZATION skips. A source row materializes only
+ * when it lands on the phase grid (y == next_kept_, the monotone
+ * phase_coord cursor — the clamp of the tail kept row is handled by the
+ * same cursor); the combine then goes to the full-width scratch row and
+ * the kept columns extract into staging_[kept_rows_]. rows_complete_
+ * counts SOURCE rows either way: the settle truth (a truncated queue
+ * must stay truncated) never loses a row the materialization skipped. */
 void row_fn(png_structp p, png_bytep row, png_uint_32 y, int pass) {
     auto* s = static_cast<PngStream*>(png_get_progressive_ptr(p));
     if (!s->staging_ready_) return;
-    png_progressive_combine_row(p, s->staging_.data() + size_t(y) * size_t(s->row_stride_), row);
+    if (s->staged_sampled_) {
+        if (int(y) == s->next_kept_) {
+            png_progressive_combine_row(p, s->scratch_.data(), row);
+            uint8_t* dst = s->staging_.data() + size_t(s->kept_rows_) * size_t(s->row_stride_);
+            const uint8_t* src = s->scratch_.data();
+            for (int dx = 0; dx < s->out_width_; ++dx)
+                std::memcpy(dst + size_t(dx) * 4,
+                            src + size_t(phase_coord(dx, s->sample_size_, s->width_)) * 4, 4);
+            ++s->kept_rows_;
+            /* The cursor advances to the next kept source row; past the
+             * last kept row the sentinel (the source height) can never
+             * match — the queue's rows only count, they never
+             * materialize. phase_coord is strictly increasing until the
+             * tail clamp, so one cursor pass is exact. */
+            s->next_kept_ = s->kept_rows_ < s->out_height_
+                                ? phase_coord(s->kept_rows_, s->sample_size_, s->height_)
+                                : s->height_;
+        }
+    } else {
+        png_progressive_combine_row(p, s->staging_.data() + size_t(y) * size_t(s->row_stride_), row);
+    }
     if (pass == s->final_pass_) ++s->rows_complete_;
 }
 
@@ -107,6 +137,15 @@ void PngStream::restart() {
     staging_.shrink_to_fit();
     width_ = height_ = final_pass_ = row_stride_ = 0;
     rows_complete_ = 0;
+    /* The armed sampled state resets with the canvas it belongs to;
+     * sample_size_ STAYS: it is the session's transmitted intent, and the
+     * replay re-arms with the same factor (a transient OOM must not drop
+     * the sampling decision). */
+    staged_sampled_ = false;
+    out_width_ = out_height_ = 0;
+    kept_rows_ = next_kept_ = 0;
+    scratch_.clear();
+    scratch_.shrink_to_fit();
     pixel_status_ = Status::Success;
     leaf_status_ = Status::ErrorInInput;
     libpng_oom_ = false;
@@ -197,11 +236,28 @@ void PngStream::arm_canvas() {
      * this — no callback can observe the canvas before the prefill. */
     width_ = metadata_.width;
     height_ = metadata_.height;
-    row_stride_ = width_ * 4;
-    staging_.assign(size_t(row_stride_) * size_t(height_), 0);
+    /* The sampled staging decision (the row-skip): the transmitted factor
+     * n >= 2 stages the phase grid's geometry. The session validates the
+     * scope (PNG static non-interlaced only) at configure; the interlace
+     * guard here is the stream's own hard guarantee — an interlaced image
+     * never stages reduced, whatever the factor says. */
+    staged_sampled_ = sample_size_ >= 2 && dims_interlace_ == 0;
+    out_width_ = staged_sampled_ ? rounded_dim(width_, sample_size_) : width_;
+    out_height_ = staged_sampled_ ? rounded_dim(height_, sample_size_) : height_;
+    row_stride_ = out_width_ * 4;
+    staging_.assign(size_t(row_stride_) * size_t(out_height_), 0);
+    if (staged_sampled_) {
+        /* One full-width scratch row: the combine target of a kept row
+         * (png_progressive_combine_row writes the full W*4 row bytes)
+         * before the kept columns extract into staging_. Reused across
+         * rows — the memory gain stays ~n^2 (outW*4*outH + 4*W). */
+        scratch_.assign(size_t(width_) * 4, 0);
+        kept_rows_ = 0;
+        next_kept_ = phase_coord(0, sample_size_, height_);
+    }
     if (metadata_.opaque)
-        for (int y = 0; y < height_; ++y)
-            for (int x = 0; x < width_; ++x)
+        for (int y = 0; y < out_height_; ++y)
+            for (int x = 0; x < out_width_; ++x)
                 staging_[size_t(y) * size_t(row_stride_) + size_t(x) * 4 + 3] = 255;
     staging_ready_ = true;
 }
@@ -211,7 +267,13 @@ Status PngStream::settled_status() const {
     /* Rows decide, not IEND: the engine's read_pixels returns Success as
      * soon as the last row's final pass is in, even mid-IDAT (the
      * corpus's interlace truncations past the last row decode to
-     * Success). */
+     * Success). The count is the SOURCE rows and the SOURCE height: a
+     * sampled decode that materialized every kept row still settles
+     * IncompleteInput while libpng has not inflated every source row —
+     * skipping the queue's materialization must never turn a truncated
+     * file into a complete one (the settle matrix's queue truth; the
+     * mutation proof: the delivery-space check turns tall-cut-r7 into a
+     * false FRAME_DONE and the matrix pin goes red). */
     return rows_complete_ >= height_ ? Status::Success : Status::IncompleteInput;
 }
 
@@ -392,12 +454,16 @@ bool PngStream::progress() {
 }
 
 Status PngStream::decode_rgba(uint8_t* dst, size_t size, size_t stride) {
-    /* The engine's decode target guard (PngDecoder::decode_rgba), then
-     * the whole canvas: zeros and opaque alpha beyond the decoded
-     * pixels, partial Adam7 pixels in every touched row — the facade
-     * copies all height rows for a PNG regardless of the verdict. */
+    /* The delivery geometry (the sampling factor decides — the same
+     * derivation arm_canvas() runs, computed WITHOUT arming so a refusing
+     * read allocates nothing): the engine's decode target guard, then the
+     * whole canvas: zeros and opaque alpha beyond the decoded pixels,
+     * partial Adam7 pixels in every touched row — the facade copies all
+     * armed rows for a PNG regardless of the verdict. */
     last_decode_rows_ = 0;
-    const int width = metadata_.width, height = metadata_.height;
+    const bool sampled = sample_size_ >= 2 && dims_interlace_ == 0;
+    const int width = sampled ? rounded_dim(metadata_.width, sample_size_) : metadata_.width;
+    const int height = sampled ? rounded_dim(metadata_.height, sample_size_) : metadata_.height;
     const size_t row = size_t(width) * 4;
     if (!dst || stride < row || size < row || size_t(height - 1) > (size - row) / stride)
         return Status::InvalidParameters;
@@ -409,8 +475,17 @@ Status PngStream::decode_rgba(uint8_t* dst, size_t size, size_t stride) {
     for (int y = 0; y < height; ++y)
         std::memcpy(dst + size_t(y) * stride, staging_.data() + size_t(y) * size_t(row_stride_), row);
     const Status status = settled_status();
+    /* The delivered count in DELIVERY space (the settle matrix rule 1: a
+     * skipped source row is never counted): the kept rows whose source row
+     * libpng completed. Success delivers every armed row. */
+    int delivered = rows_complete_;
+    if (staged_sampled_) {
+        delivered = 0;
+        while (delivered < out_height_ && phase_coord(delivered, sample_size_, height_) < rows_complete_)
+            ++delivered;
+    }
     last_decode_rows_ = status == Status::Success ? height
-                        : std::min(rows_complete_, height);
+                        : std::min(delivered, height);
     return status;
 }
 

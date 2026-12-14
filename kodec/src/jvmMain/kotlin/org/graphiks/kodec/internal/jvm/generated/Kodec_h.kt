@@ -486,7 +486,8 @@ class kdc_output {
             ValueLayout.JAVA_INT.withByteAlignment(4).withName("crop_x"),
             ValueLayout.JAVA_INT.withByteAlignment(4).withName("crop_y"),
             ValueLayout.JAVA_INT.withByteAlignment(4).withName("crop_width"),
-            ValueLayout.JAVA_INT.withByteAlignment(4).withName("crop_height")
+            ValueLayout.JAVA_INT.withByteAlignment(4).withName("crop_height"),
+            ValueLayout.JAVA_INT.withByteAlignment(4).withName("sample_size")
         ).withByteAlignment(4L).withName("kdc_output")
 
         val byteSize: Long
@@ -580,6 +581,15 @@ class kdc_output {
 
     fun crop_height(segment: MemorySegment, value: Int) =
         crop_height_VH.set(segment, 0L, value)
+
+    val sample_size_VH: VarHandle = layout.varHandle(groupElement("sample_size"))
+
+    @Suppress("UNCHECKED_CAST")
+    fun sample_size(segment: MemorySegment): Int =
+        sample_size_VH.get(segment, 0L) as Int
+
+    fun sample_size(segment: MemorySegment, value: Int) =
+        sample_size_VH.set(segment, 0L, value)
 } // End class
 
 /**
