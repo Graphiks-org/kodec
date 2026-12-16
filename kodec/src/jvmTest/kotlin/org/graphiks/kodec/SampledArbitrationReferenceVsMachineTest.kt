@@ -920,9 +920,13 @@ class SampledArbitrationReferenceVsMachineTest {
         // (the pre-fix verifyTail skipped its walk on the persistent corrupt
         // state and concluded a false Done on read 2).
         run {
+            // TOP-DOWN, 24×20 at n = 3 → 8×7: the kept rows end at image row
+            // 16 — the corrupt delta sits in row 19, the tail ONLY the
+            // verification walks (the decode stops at row 16's ops).
             val bytes = rle8Bmp(width = 24, height = 20, corruptTail = true)
-            val target = ImageSize(12, 10)
+            val target = ImageSize(8, 7)
             val full = ImageDecoder.decode(bufferOf(bytes), DecodeOptions(targetSize = target, incomplete = IncompletePolicy.ACCEPT_PARTIAL))
+            assertTrue(!full.isComplete, "the fixture's own corruption surfaces as an incomplete decode")
             val session = ImageDecoder.open(
                 bufferOf(bytes),
                 DecodeOptions(targetSize = target, incomplete = IncompletePolicy.ACCEPT_PARTIAL),
@@ -1040,12 +1044,15 @@ class SampledArbitrationReferenceVsMachineTest {
     }
 
     /**
-     * An 8-bpp BI_RLE8 bottom-up BMP: [width]/8 encoded runs per row (distinct
-     * indices per row/column), an explicit EOL after each row, a final EOB —
-     * the RLE machine's row resolutions are byte-addressable for the sweep.
-     * With [corruptTail] the LAST row's ops hold a delta running past the
-     * width (the machine corruption lands in the tail the verification walks)
-     * and the EOB never arrives.
+     * An 8-bpp BI_RLE8 BMP: [width]/8 encoded runs per row (distinct indices
+     * per row/column), an explicit EOL after each row, a final EOB — the RLE
+     * machine's row resolutions are byte-addressable for the sweep. With
+     * [corruptTail] the file is TOP-DOWN and the LAST row's ops hold a delta
+     * running past the width: the decode stops at the last KEPT row (n's
+     * grid), so the corruption lands in the tail ONLY the verification walks
+     * (the bottom-up order would walk it during the decode — dy 0 needs the
+     * file's last row — and the persistence would be the decode's own
+     * rleCorrupt check, not the tail state the fix pins).
      */
     private fun rle8Bmp(width: Int, height: Int, corruptTail: Boolean = false): ByteArray {
         val dataOffset = 14 + 40 + 256 * 4
@@ -1058,7 +1065,7 @@ class SampledArbitrationReferenceVsMachineTest {
         putLe32(out, 10, dataOffset)
         putLe32(out, 14, 40)
         putLe32(out, 18, width)
-        putLe32(out, 22, height) // positive: bottom-up
+        putLe32(out, 22, if (corruptTail) -height else height) // negative: TOP-DOWN for the corrupt tail
         putLe16(out, 26, 1)
         putLe16(out, 28, 8)
         putLe32(out, 30, 1) // BI_RLE8
