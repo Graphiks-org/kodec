@@ -72,8 +72,24 @@ internal interface ImageEngine : AutoCloseable {
      * (design §6.5 `outputSize(frame)`). The SPI default: the engine's canvas
      * (the single-canvas engines, design §6.2); engines with per-frame
      * geometries (ICO's per-entry DIBs) override.
+     *
+     * This stays the ENCODED geometry even on a sampled engine (the row-skip
+     * plan): the encoded facts feed the public `FrameInfo.bounds` (encoded
+     * coordinates by contract) and the open-time limits/budgets. The sampled
+     * engine's delivery geometry is [producedSize].
      */
     fun frameSize(frame: Int): ImageSize = ImageSize(width, height)
+
+    /**
+     * The PRODUCED geometry of [frame] — the rows `read` delivers (the
+     * session's `outputSize(frame)`, the buffer the caller sizes). The SPI
+     * default: [frameSize] (the engines without the sampled intent produce at
+     * their declared geometry). A sampled engine (the row-skip plan's
+     * `sampleSize`) produces the walk's rounded size of its own geometry —
+     * the pixels are the phase grid ([phaseCoord]) or the nearest picks
+     * ([nearestPick]).
+     */
+    fun producedSize(frame: Int): ImageSize = frameSize(frame)
 
     /**
      * Delivers up to [maxRows] rows of [frame] starting at the engine's row cursor,

@@ -170,7 +170,7 @@ internal fun icoPngEntryBytes(
 }
 
 /** An [EmbeddedPngDecoder] fake over one pre-built [ImageEngine]. */
-internal fun fakePngDecoder(engine: ImageEngine): EmbeddedPngDecoder = EmbeddedPngDecoder { _ ->
+internal fun fakePngDecoder(engine: ImageEngine): EmbeddedPngDecoder = EmbeddedPngDecoder { _, _ ->
     EngineOpen.Ready(engine)
 }
 

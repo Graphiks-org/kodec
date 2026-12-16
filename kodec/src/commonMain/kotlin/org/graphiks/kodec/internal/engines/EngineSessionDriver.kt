@@ -16,10 +16,11 @@ import org.graphiks.kodec.PixelFormat
  * engine + resampler instead of libkodec).
  *
  * The engine handed in is the RESAMPLED view ([maybeResampled]) when the options
- * carry a target or a crop: `frameSize(frame)` then answers the produced size per
- * frame (the ICO per-entry geometries scale at their own N/8 fraction), and the
- * reads deliver the option's geometry — the exact-sizing discipline of the native
- * path, mirrored.
+ * carry a target or a crop, or a SAMPLED engine (the row-skip plan's engines
+ * carry `sampleSize` themselves): `producedSize(frame)` answers the produced
+ * size per frame (the ICO per-entry geometries scale at their own divisor), and
+ * the reads deliver the produced geometry — the exact-sizing discipline of the
+ * native path, mirrored.
  *
  * Delivery: the engine's SPI read protocol is followed exactly (rows while
  * progress, the final call answering `Done` with its last rows, a settled
@@ -53,7 +54,7 @@ internal class EngineSessionDriver(
     /** The current frame is re-armed and mid-delivery (B1: disarmed by every terminal). */
     private var armed = false
 
-    override fun outputSize(frame: Int): ImageSize = engine.frameSize(frame)
+    override fun outputSize(frame: Int): ImageSize = engine.producedSize(frame)
 
     override fun readRows(buffer: ImageBuffer, frame: Int): ImageDecodeSession.DriverOutcome {
         if (frame != configuredFrame) {

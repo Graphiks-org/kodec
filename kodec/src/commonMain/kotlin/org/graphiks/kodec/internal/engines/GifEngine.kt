@@ -4,6 +4,7 @@ import kotlinx.io.Buffer
 import kotlinx.io.RawSource
 import org.graphiks.kodec.AlphaMode
 import org.graphiks.kodec.ImageFormat
+import org.graphiks.kodec.ImageSize
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -77,6 +78,21 @@ internal class GifEngine private constructor(
     private val globalPalette: IntArray?,
     private val frames: List<FrameTable>,
     override val repetitionCount: Int,
+    /**
+     * The sampled canvas divisor (the row-skip plan; 1 = the full decode).
+     * The engine composes DIRECTLY on a sampled canvas `outWidth × outHeight`
+     * (the walk's rounded size of the logical screen): the GIF composition is
+     * strictly point-to-point (SOURCE blend with binary transparency, the
+     * disposal fills, the whole-canvas RESTORE_PREVIOUS snapshot — no spatial
+     * filter), so composing only the grid pixels ([nearestPick]) is
+     * mathematically bit-pour-bit identical to the full-canvas composition
+     * followed by the nearest gather (design §4.1), with `canvas` and
+     * `savedCanvas` reduced by `n²`. The LZW stream still decodes in full
+     * (the truncation/corruption truth stays the whole frame's). `width`/
+     * `height` stay the ENCODED canvas; [producedSize] answers the sampled
+     * geometry.
+     */
+    private val sampleSize: Int = 1,
 ) : ImageEngine {
 
     /** The GCE delay (centiseconds × 10 = ms) for each frame. */
@@ -107,8 +123,28 @@ internal class GifEngine private constructor(
 
     override val frameCount: Int = frames.size
 
-    /** The ONE canvas (design §6.2): ARGB ints, reflecting [canvasFrame] when ≥ 0. */
-    private val canvas = IntArray(width * height)
+    /** The sampled geometry: the produced canvas size and the nearest-pick grids. */
+    internal val outWidth: Int = Resampler.roundedDimension(width, sampleSize)
+    internal val outHeight: Int = Resampler.roundedDimension(height, sampleSize)
+    private val pickX = IntArray(outWidth) { nearestPick(it, outWidth, width) }
+    private val pickY = IntArray(outHeight) { nearestPick(it, outHeight, height) }
+
+    /** The inverse maps: encoded coordinate → the output index that picks it (`-1` = unpicked). */
+    private val pickXInverse = IntArray(width) { -1 }.also { map ->
+        for (dx in 0 until outWidth) map[pickX[dx]] = dx
+    }
+    private val pickYInverse = IntArray(height) { -1 }.also { map ->
+        for (dy in 0 until outHeight) map[pickY[dy]] = dy
+    }
+
+    /** The produced (sampled) geometry of every frame (the canvas grid). */
+    override fun producedSize(frame: Int): ImageSize = ImageSize(outWidth, outHeight)
+
+    /**
+     * The ONE canvas (design §6.2): ARGB ints on the SAMPLED grid, reflecting
+     * [canvasFrame] when ≥ 0.
+     */
+    private val canvas = IntArray(outWidth * outHeight)
 
     /** Which frame's visible image the canvas holds (−1 = the transparent initial state). */
     private var canvasFrame = -1
@@ -158,12 +194,12 @@ internal class GifEngine private constructor(
         }
         // Serve the canvas rows with the native protocol shape.
         var written = 0
-        while (cursors[frame] < height && written < maxRows) {
+        while (cursors[frame] < outHeight && written < maxRows) {
             writeCanvasRow(dst, offset + written * stride, cursors[frame])
             cursors[frame]++
             written++
         }
-        if (cursors[frame] >= height) {
+        if (cursors[frame] >= outHeight) {
             val failure = frameFailures[frame]
             if (failure != null) {
                 // B5: the frame rendered its prefix only — EVERY complete read of it
@@ -179,8 +215,8 @@ internal class GifEngine private constructor(
 
     /** Writes one canvas row as RGBA bytes (the engine-wide row order, like BMP/ICO). */
     private fun writeCanvasRow(dst: ByteArray, at: Int, row: Int) {
-        for (x in 0 until width) {
-            val c = canvas[row * width + x]
+        for (x in 0 until outWidth) {
+            val c = canvas[row * outWidth + x]
             val o = at + x * 4
             dst[o] = ((c shr 16) and 0xFF).toByte()
             dst[o + 1] = ((c shr 8) and 0xFF).toByte()
@@ -217,6 +253,9 @@ internal class GifEngine private constructor(
         // The index→canvas mapping: the LZW emits the frame's rect row-major (or in
         // interlace pass order); only the pixels inside the canvas are painted — the
         // undecoded tail (a truncated frame) keeps the previous canvas state (m2).
+        // The sampled grid gates the paint: a pixel composes into the canvas only
+        // when BOTH its coordinates are picked (the point-to-point composition —
+        // the unpicked pixels the full compose would hold are never read).
         val palette = frame.palette ?: globalPalette
         val transparent = frame.transparentIndex
         val rowMap = if (frame.interlaced) interlaceRowMap(frame.height) else null
@@ -227,10 +266,14 @@ internal class GifEngine private constructor(
             val x = frame.left + (offset % frame.width).toInt()
             val y = frame.top + rectRow
             if (x in 0 until width && y in 0 until height) {
-                canvas[y * width + x] = if (palette != null && index < palette.size) {
-                    palette[index]
-                } else {
-                    0xFF shl 24 // an out-of-palette index: opaque black (wuffs parity)
+                val dx = pickXInverse[x]
+                val dy = pickYInverse[y]
+                if (dx >= 0 && dy >= 0) {
+                    canvas[dy * outWidth + dx] = if (palette != null && index < palette.size) {
+                        palette[index]
+                    } else {
+                        0xFF shl 24 // an out-of-palette index: opaque black (wuffs parity)
+                    }
                 }
             }
         }
@@ -259,14 +302,23 @@ internal class GifEngine private constructor(
         return map
     }
 
+    /**
+     * Fills the frame's rect with [color] on the SAMPLED grid: the picks that
+     * land inside the rect (`fillRect` is the TO_BACKGROUND disposal — the
+     * point-to-point composition fills exactly the picked pixels the full
+     * compose would fill).
+     */
     private fun fillRect(frame: FrameTable, color: Int) {
         val left = frame.left.coerceIn(0, width)
         val top = frame.top.coerceIn(0, height)
         val right = (frame.left + frame.width).coerceIn(0, width)
         val bottom = (frame.top + frame.height).coerceIn(0, height)
-        for (y in top until bottom) {
-            for (x in left until right) {
-                canvas[y * width + x] = color
+        for (dy in 0 until outHeight) {
+            val y = pickY[dy]
+            if (y < top || y >= bottom) continue
+            for (dx in 0 until outWidth) {
+                val x = pickX[dx]
+                if (x >= left && x < right) canvas[dy * outWidth + dx] = color
             }
         }
     }
@@ -278,30 +330,41 @@ internal class GifEngine private constructor(
     }
 
     /**
-     * The settled lift (the ICO/`IncompleteInput` semantics): the whole canvas —
-     * a GIF frame is canvas-based, so every row lifts (partial pixels included) —
-     * latched, repeating `rows = 0` until [restart].
+     * The settled lift (the ICO/`IncompleteInput` semantics): the whole SAMPLED
+     * canvas — a GIF frame is canvas-based, so every produced row lifts (partial
+     * pixels included) — latched, repeating `rows = 0` until [restart]. The
+     * settled count is the sampled canvas height (the GIF convention, §5.3:
+     * `decoded = outH`).
      */
     private fun settle(frame: Int, dst: ByteArray, offset: Int, stride: Int, verdict: EngineStatus): EngineRead {
         if (verdict == EngineStatus.Unsupported || verdict == EngineStatus.Limit) {
             // kodec.h delivery rules: refusals write NOTHING and report rows = 0.
-            cursors[frame] = height
+            cursors[frame] = outHeight
             latches[frame] = verdict
             return EngineRead(verdict, 0)
         }
         var placed = 0
-        for (row in cursors[frame] until height) {
+        for (row in cursors[frame] until outHeight) {
             writeCanvasRow(dst, offset + placed * stride, row)
             placed++
         }
-        cursors[frame] = height
+        cursors[frame] = outHeight
         latches[frame] = verdict
-        return EngineRead(verdict, height)
+        return EngineRead(verdict, outHeight)
     }
 
     override fun close() {
         // The cached file and canvas are plain arrays: nothing to release.
     }
+
+    /**
+     * The staged footprint in bytes (the row-skip plan's memory-budget probe):
+     * the sampled canvas plus the RESTORE_PREVIOUS snapshot — the engine's
+     * whole pixel materialization (`~n²` down from `4·width·height`; the
+     * cached ENCODED file is the format's own D6 cost, not staging).
+     */
+    internal val stagedBytes: Long
+        get() = canvas.size * 4L + (savedCanvas?.size ?: 0) * 4L
 
     companion object {
 
@@ -325,7 +388,7 @@ internal class GifEngine private constructor(
                 (prefix[4] == '7'.code.toByte() || prefix[4] == '9'.code.toByte()) &&
                 prefix[5] == 'a'.code.toByte()
 
-        fun open(source: RawSource, scratch: Buffer): EngineOpen {
+        fun open(source: RawSource, scratch: Buffer, target: ImageSize? = null): EngineOpen {
             // D6 for GIF: the WHOLE file is consumed at open (the frame table and the
             // loop count are only known at the trailer). The cache grows geometrically
             // as bytes arrive; an EOF-capped cache decodes its prefix (RR2/RR1
@@ -500,8 +563,14 @@ internal class GifEngine private constructor(
                     "the GIF canvas $canvasWidth×$canvasHeight exceeds the engine's budget (${MAX_SCREEN_BYTES / (1L shl 20)} MiB)",
                 )
             }
+            // The sampled canvas divisor from the LOGICAL SCREEN (the canvas the
+            // frames compose on — the walk per frame reaches the same divisor,
+            // the design's animated-GIF route), 1 = the identity.
+            val sampleSize = target?.let {
+                Resampler.computeSampleSize(canvasWidth, canvasHeight, it.width, it.height)
+            } ?: 1
             return EngineOpen.Ready(
-                GifEngine(canvasWidth, canvasHeight, globalPalette, frames, repetition),
+                GifEngine(canvasWidth, canvasHeight, globalPalette, frames, repetition, sampleSize),
             )
         }
 

@@ -1,6 +1,7 @@
 package org.graphiks.kodec.internal.engines
 
 import org.graphiks.kodec.ColorProfile
+import org.graphiks.kodec.ImageSize
 
 /**
  * The injected decoder for PNG-typed ICO entries (the K2 round): [IcoEngine]
@@ -9,11 +10,15 @@ import org.graphiks.kodec.ColorProfile
  * takes for a DIB payload.
  *
  * [open] receives the COMPLETE entry window (the cached bytes — a window cut by
- * end of stream hands its cached prefix, RR2) and answers:
+ * end of stream hands its cached prefix, RR2) and the session's sampled intent
+ * ([target] — the row-skip plan; the hook computes the divisor from the embedded
+ * PNG's own IHDR truth and transmits it as the native `sample_size`, the same
+ * route a top-level sampled PNG streams through), and answers:
  *
  *  - [EngineOpen.Ready] — an [ImageEngine] over the embedded PNG, the same row
  *    surface `BmpEngine.openEmbeddedDib`'s product exposes (`width`/`height` =
- *    the embedded image's truth, `read` streaming 32-bit rows, settled verdicts
+ *    the embedded image's encoded truth, [org.graphiks.kodec.internal.engines.ImageEngine.producedSize]
+ *    the sampled geometry, `read` streaming 32-bit rows, settled verdicts
  *    carrying the decoded-row count, terminal verdicts repeating `rows = 0`
  *    until `restart`).
  *  - [EngineOpen.Refused] — the mapped verdict, the native route's crossing
@@ -29,8 +34,8 @@ import org.graphiks.kodec.ColorProfile
  */
 internal fun interface EmbeddedPngDecoder {
 
-    /** Opens the embedded PNG payload; see the class contract. */
-    fun open(png: ByteArray): EngineOpen
+    /** Opens the embedded PNG payload with the sampled intent; see the class contract. */
+    fun open(png: ByteArray, target: ImageSize?): EngineOpen
 
     /**
      * The entry's colour profile, read from the entry's PRE-IDAT prefix (the

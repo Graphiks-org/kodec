@@ -118,21 +118,27 @@ public class DecodeOptions public constructor(
      *    fractions — the real frequency-domain scaling): the fraction whose
      *    output most closely contains the walk's decoded size rides
      *    natively, the remainder is the centered cut to the decoded size.
-     *  - PNG, BMP, WBMP, ICO (and a single-frame APNG): the full decode
-     *    and the point gather at the phase `n/2` — the output pixel (x, y)
-     *    is the encoded pixel (x·n + n/2, y·n + n/2), the tail index
-     *    clamped to the edge when the rounded size indexes past the source.
-     *    The memory-serving native row-skip is a later surface; the v1
-     *    gather decodes every row.
-     *  - GIF: the walk per frame, with the animation route's
-     *    nearest-pixel gather (`ceil((2x+1)·w / (2·outw)) − 1`, the integer
-     *    form of the nearest pick the downstream linear stretch expects).
+     *  - PNG (still) and APNG: the native row-skip decode
+     *    (`kdc_output.sample_size`): the decoded pixels are the phase grid
+     *    (x·n + n/2, y·n + n/2) over the rounded size — the tail index
+     *    clamped to the edge when the rounded size indexes past the source
+     *    — materialized directly at the sampled size (the staging never
+     *    holds the full image). The animated PNG rides the same route: the
+     *    divisor comes from the canvas IHDR and every `outputSize(frame)`
+     *    is the sampled canvas; the one layout the native cannot serve (the
+     *    frames declared after the image data — the fdAT-only animation)
+     *    throws [ImageDecodingException] with
+     *    [DecodeError.UNSUPPORTED_FEATURE] at the first use.
+     *  - BMP, WBMP, ICO, GIF: the pure-Kotlin engines skip the non-kept
+     *    rows and columns themselves (the stride/row skip on the stream,
+     *    the RLE materialization skip, the per-entry ICO propagation, the
+     *    GIF composition on the sampled canvas at the nearest picks
+     *    `ceil((2x+1)·w / (2·outw)) − 1` — the integer form of the nearest
+     *    pick the downstream linear stretch expects). The pixels are
+     *    bit-pour-bit the v1 gather's (the executable reference the
+     *    arbitration suite sweeps against).
      *  - WebP never samples: the intent is accepted and answered with the
      *    full decode (the identity), at every target.
-     *  - An animated PNG refuses the intent at open with
-     *    [ImageDecodingException] carrying [DecodeError.UNSUPPORTED_FEATURE]
-     *    (the per-frame rect composition on the canvas has no sampled
-     *    geometry yet) — decode without the intent.
      *
      * [targetSize] and [crop] are mutually exclusive in this version: the
      * constructor refuses the combination — the sampled decode serves the

@@ -1,25 +1,30 @@
 package org.graphiks.kodec.internal.engines
 
 import org.graphiks.kodec.AlphaMode
-import org.graphiks.kodec.DecodeError
-import org.graphiks.kodec.ImageDecodingException
 import org.graphiks.kodec.ImageFormat
 import org.graphiks.kodec.ImageSize
 
 /**
- * The sampled-decode routing (design §5, the per-format table). The SIZE is
+ * The sampled-decode routing (design §5.1, the per-format table). The SIZE is
  * shared: [Resampler.computeSampleSize] (the walk) picks the divisor n and
  * [Resampler.sampledSize] gives the decoded dimensions `round(dim/n)` — the
  * size [org.graphiks.kodec.ImageDecodeSession.outputSize] reports. The PIXELS
  * are per format:
  *
- * | Format                        | Delivery          | Pixels |
+ * | Format                        | Delivery                        | Pixels |
  * |---|---|---|
- * | JPEG                          | [SampledDelivery.NativeScaled] | the native DCT scaled decode (`decode_scaled_rgba`, libjpeg's N/8 fractions), centered cut to the decoded size |
- * | PNG (still), BMP, WBMP, ICO   | [SampledDelivery.PhaseGather]  | the full decode, the point gather at the phase n/2 |
- * | GIF (animated or still)       | [SampledDelivery.NearestGather] | the walk per frame, the nearest-pixel gather |
- * | WebP                          | — (no route)     | the full decode: the format never samples, the intent is the identity |
- * | PNG (animated)                | — (refused)      | the intent is refused at open (UNSUPPORTED_FEATURE) |
+ * | JPEG                          | [SampledDelivery.NativeScaled]  | the native DCT scaled decode (`decode_scaled_rgba`, libjpeg's N/8 fractions), centered cut to the decoded size |
+ * | PNG (still) and APNG          | [SampledDelivery.NativeSampled] | the native row-skip decode (`kdc_output.sample_size`): the phase grid `index·n + n/2` over the rounded size, materialized directly at `outW·4·outH` (+ one source row) — no full staging, no Kotlin gather |
+ * | BMP, WBMP, ICO, GIF           | the engines' own `sampleSize`   | the Kotlin engines skip the non-kept rows/columns themselves (`BmpEngine`/`WbmpEngine`/`IcoEngine`/`GifEngine`); [SampledEngine] below stays as the executable REFERENCE the arbitration sweeps against |
+ * | WebP                          | — (no route)                    | the full decode: the format never samples, the intent is the identity |
+ *
+ * The APNG route (design §4.5): the factor comes from the canvas IHDR, every
+ * `outputSize(frame)` is the sampled canvas, and the fdAT frames map their
+ * rect onto the global canvas grid. The one layout the native cannot serve is
+ * the fdAT-only animation (the frame-0 identity stays undetermined until end
+ * of stream): the configure then refuses, and the driver surfaces it as
+ * [org.graphiks.kodec.DecodeError.UNSUPPORTED_FEATURE] — the carried ticket
+ * (the row-skip plan's task-2 report §11).
  *
  * The phase gather's tail index clamps to the edge: the walk's ROUNDED size
  * can index one past the source (479 gathered at n = 2 produces 240 columns
@@ -44,19 +49,16 @@ internal enum class SampledDelivery {
     NativeScaled,
 
     /**
-     * PNG/BMP/WBMP/ICO: the session decodes FULL, and the gather
-     * (`phaseCoord`) picks the encoded pixels at the phase. The native
-     * driver stages one source row at a time; the memory-serving native
-     * row-skip is a separate surface (the design §6b findings).
+     * PNG (still and animated): the native row-skip decode delivers the
+     * phase grid over the rounded size straight from `PngStream` (`kdc_output.
+     * sample_size`) — the staging materializes at `outW·4·outH` (+ at most one
+     * source row, `outH·4·W` for Adam7), the reads stream the sampled rows,
+     * and the settle truth stays the full decode's (a cut tail after the last
+     * kept row still settles truncated, the design §5.3). The Kotlin gather
+     * ([gatherRgba] over the full decode) remains the executable reference
+     * the arbitration sweeps against.
      */
-    PhaseGather,
-
-    /**
-     * GIF: the walk per frame, then the animation route's nearest-pixel
-     * gather ([nearestPick]) — the recipe the animation consumers render
-     * from (the downstream linear stretch expects exactly these picks).
-     */
-    NearestGather,
+    NativeSampled,
 }
 
 /**
@@ -81,38 +83,37 @@ internal class SampledRoute internal constructor(
 
         /**
          * Resolves [target] against the encoded size [srcWidth]×[srcHeight]
-         * of [format] with [frameCount] frames. Returns `null` when the
-         * format never samples (WebP): the intent is accepted and answered
-         * with the full decode at every target — the identity.
+         * of [format]. Returns `null` when the format never samples (WebP):
+         * the intent is accepted and answered with the full decode at every
+         * target — the identity.
          *
-         * @throws ImageDecodingException with
-         * [DecodeError.UNSUPPORTED_FEATURE] for an animated PNG: the
-         * per-frame rect composition on the canvas has no sampled geometry
-         * in this version, and a half-sampled composition is never served.
+         * Only the NATIVE-route formats reach this (the pure-Kotlin formats
+         * sample in their engines before the native session exists). The
+         * animated PNG rides the same native row-skip as the still image:
+         * the factor comes from the canvas IHDR and every frame serves the
+         * sampled canvas (design §4.5) — the v1 refusal is unlocked.
+         *
+         * @throws IllegalStateException for a format that can never reach the
+         * native sampled route (a routing invariant: the engine-route formats
+         * carry their sampling in their engines, `SampledRoute` never sees
+         * them).
          */
         internal fun resolve(
             format: ImageFormat,
-            frameCount: Int,
             srcWidth: Int,
             srcHeight: Int,
             target: ImageSize,
         ): SampledRoute? {
             if (format == ImageFormat.WEBP) return null
-            if (format == ImageFormat.PNG && frameCount > 1) {
-                throw ImageDecodingException(
-                    DecodeError.UNSUPPORTED_FEATURE,
-                    "the sampled intent (targetSize) is not served for an animated PNG in this version: " +
-                        "the frames compose by rect on the canvas and the sampled composition is not defined yet " +
-                        "— decode without targetSize",
-                    null,
-                )
+            check(format == ImageFormat.PNG || format == ImageFormat.JPEG) {
+                "the sampled intent reached the native routing for $format: " +
+                    "the engine-route formats (GIF/BMP/WBMP/ICO) sample in their engines"
             }
             val sampleSize = Resampler.computeSampleSize(srcWidth, srcHeight, target.width, target.height)
             val (width, height) = Resampler.sampledSize(srcWidth, srcHeight, sampleSize)
             val delivery = when (format) {
                 ImageFormat.JPEG -> SampledDelivery.NativeScaled
-                ImageFormat.GIF -> SampledDelivery.NearestGather
-                else -> SampledDelivery.PhaseGather
+                else -> SampledDelivery.NativeSampled
             }
             return SampledRoute(sampleSize, width, height, delivery)
         }
@@ -240,6 +241,15 @@ internal fun maybeSampled(engine: ImageEngine, target: ImageSize?): ImageEngine 
  * phase (the still-image formats) or by the nearest picks (GIF, the
  * animation route).
  *
+ * **The executable reference (the row-skip plan's arbitration, design §5.4)**:
+ * production no longer routes through this wrapper — the engines carry the
+ * sampling themselves (the row-skip engines' `sampleSize`, the memory-serving
+ * routes). This class stays compiled as the full-decode-then-gather
+ * definition of the sampled result, and the arbitration suite sweeps it
+ * bit-pour-bit against the machines (the sampled engines, the native
+ * `sample_size` route): 0 bytes of difference, the statuses and the decoded
+ * counts identical, over the corpus extended with the per-format truncations.
+ *
  * The staging protocol mirrors [ResampledEngine] exactly (B3: the inner
  * engine is re-armed per stage; B1: the SPI read protocol asks until a
  * TERMINAL verdict; the truncation stages the gathered rows FULLY derived
@@ -261,14 +271,14 @@ internal class SampledEngine internal constructor(
     private val nearest: Boolean = engine.format == ImageFormat.GIF
 
     /** The produced size of frame 0 (the SPI facts for the single-canvas callers). */
-    override val width: Int = producedSize(0).width
-    override val height: Int = producedSize(0).height
+    override val width: Int = producedGeometry(0).width
+    override val height: Int = producedGeometry(0).height
 
     /** The truncated settle delivers only its fully-derived rows (the prefix rule, B1). */
     override val zeroFillsTailOnSettle: Boolean = false
 
     /** The per-frame decoded size (the walk per frame — the design's animated-GIF route). */
-    override fun frameSize(frame: Int): ImageSize = producedSize(frame)
+    override fun frameSize(frame: Int): ImageSize = producedGeometry(frame)
 
     private fun planFor(frame: Int): Plan {
         val fs = engine.frameSize(frame)
@@ -277,7 +287,7 @@ internal class SampledEngine internal constructor(
         return Plan(n, outW, outH, fs.width, fs.height)
     }
 
-    private fun producedSize(frame: Int): ImageSize {
+    private fun producedGeometry(frame: Int): ImageSize {
         val plan = planFor(frame)
         return ImageSize(plan.outW, plan.outH)
     }

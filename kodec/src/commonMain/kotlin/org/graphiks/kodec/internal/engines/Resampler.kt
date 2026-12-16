@@ -192,9 +192,14 @@ internal object Resampler {
     internal fun sampledSize(srcWidth: Int, srcHeight: Int, sampleSize: Int): Pair<Int, Int> =
         Pair(roundedDimension(srcWidth, sampleSize), roundedDimension(srcHeight, sampleSize))
 
-    /** `max(1, round-half-up(dim / sampleSize))` — the integer form of the
-     *  recipe's float32 rounding (see [computeSampleSize]). */
-    private fun roundedDimension(dim: Int, sampleSize: Int): Int {
+    /**
+     * `max(1, round-half-up(dim / sampleSize))` — the integer form of the
+     * recipe's float32 rounding (see [computeSampleSize]). Shared with the
+     * sampled engines: the row-skip engines derive their produced geometry
+     * from the same formula the walk reports (the native's `rounded_dim`,
+     * sampled_grid.h).
+     */
+    internal fun roundedDimension(dim: Int, sampleSize: Int): Int {
         val quotient = dim / sampleSize
         val remainder = dim % sampleSize
         return maxOf(1, if (remainder >= sampleSize - remainder) quotient + 1 else quotient)
@@ -376,8 +381,8 @@ internal class ResampledEngine internal constructor(
     override val frameCount: Int = engine.frameCount
 
     /** The produced size of frame 0 (the SPI facts for the single-canvas callers). */
-    override val width: Int = producedSize(0).width
-    override val height: Int = producedSize(0).height
+    override val width: Int = producedGeometry(0).width
+    override val height: Int = producedGeometry(0).height
 
     /** The truncated settle delivers only its fully-derived rows (the prefix rule, B1). */
     override val zeroFillsTailOnSettle: Boolean = false
@@ -387,9 +392,9 @@ internal class ResampledEngine internal constructor(
      * (ICO's per-entry DIBs) produce at their own size, engines with one canvas
      * (GIF) produce at the canvas for every frame.
      */
-    override fun frameSize(frame: Int): ImageSize = producedSize(frame)
+    override fun frameSize(frame: Int): ImageSize = producedGeometry(frame)
 
-    private fun producedSize(frame: Int): ImageSize {
+    private fun producedGeometry(frame: Int): ImageSize {
         val plan = planFor(frame)
         return ImageSize(plan.outW, plan.outH)
     }

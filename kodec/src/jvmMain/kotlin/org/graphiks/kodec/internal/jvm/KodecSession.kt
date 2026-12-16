@@ -134,7 +134,8 @@ internal data class KdcSize(val width: Int, val height: Int)
 /**
  * The `kdc_output` configuration. Every zero field means "unset" in the C contract:
  * 0/0 scaling is "no scaling", 0/0 crop is "the whole output", `premultiplied = 1` asks
- * for natively premultiplied alpha when the codec provides it.
+ * for natively premultiplied alpha when the codec provides it, `sampleSize` 0/1 is
+ * "no sampling".
  */
 internal data class Output(
     val frame: Int = 0,
@@ -145,6 +146,16 @@ internal data class Output(
     val cropY: Int = 0,
     val cropWidth: Int = 0,
     val cropHeight: Int = 0,
+
+    /**
+     * The sampled row-skip factor (kodec.h `kdc_output.sample_size`; the
+     * row-skip plan): 0/1 = the exact unsampled behavior, n ≥ 2 = the phase
+     * grid over the rounded size. PNG/APNG only — a JPEG/WebP session refuses
+     * it (`KDC_UNSUPPORTED`), and it is mutually exclusive with the scale and
+     * the region (`KDC_INVALID_ARGUMENT`). Mutually exclusive BY ROUTING with
+     * the other geometry fields: the sampled intent resolves alone.
+     */
+    val sampleSize: Int = 0,
 )
 
 /** A status together with the call's optional payload (null unless the status carries one). */
@@ -316,11 +327,11 @@ internal class KodecSession private constructor(
         ops.crop_y(segment, output.cropY)
         ops.crop_width(segment, output.cropWidth)
         ops.crop_height(segment, output.cropHeight)
-        // sample_size stays 0 (the segment's zero fill): the sampled
-        // row-skip decode is native-only for now — the binding's sampled
-        // intent (targetSize) routes per format at this layer and the
-        // PNG→sample_size routing is a later task of the row-skip plan.
-        // Writing nothing here is the exact v1 behavior (the identity).
+        // The sampled row-skip factor (the row-skip plan's Task 1-2 surface):
+        // 0/1 writes the exact unsampled behavior; the PNG/APNG sampled route
+        // transmits the walk's divisor here (the routing resolves it alone —
+        // the native refuses a factor together with a scale or a region).
+        ops.sample_size(segment, output.sampleSize)
         return mapOpen(kdc_decoder_configure(decoder, segment))
     }
 
