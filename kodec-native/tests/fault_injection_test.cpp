@@ -406,13 +406,17 @@ KODEC_FAULT_PROBE static void png_stream_denial_is_transient(const char* path) {
  * (libpng/zlib internals) may be absorbed by the benign read tail, and the
  * read then settles honestly (the reference verdict, a truncation or the
  * pixel-phase corruption — never beyond the reference rows). */
-KODEC_FAULT_PROBE static void sampled_read_denial_is_transient(const char* path, int32_t n) {
-    ProbeStamp stamp((std::string("sampled read ") + leaf(path)).c_str());
+KODEC_FAULT_PROBE static void sampled_read_denial_is_transient(const char* path, int32_t n,
+                                                               int32_t frame = 0) {
+    ProbeStamp stamp((std::string("sampled read ") + leaf(path) +
+                      (frame != 0 ? " frame " + std::to_string(frame) : "")).c_str());
     const std::vector<uint8_t> file = read_file(path);
     // The unfaulted sampled reference — the CANONICAL sampled flow: the
     // info served pre-EOF, the configure transmitted pre-EOF (the at-EOF
     // flow would refuse the changed factor — kodec.h), then end of stream
-    // and the whole-frame read.
+    // and the whole-frame read (the frame index validates only against
+    // the delivered count, so it configures at end of stream, the same
+    // factor re-arming freely).
     kdc_info ref_info{};
     int32_t ref_rows = 0;
     int32_t rw = 0, rh = 0;
@@ -425,6 +429,8 @@ KODEC_FAULT_PROBE static void sampled_read_denial_is_transient(const char* path,
         kdc_output sampled{}; sampled.sample_size = n;
         CHECK(kdc_decoder_configure(d, &sampled) == KDC_INFO_READY);
         kdc_decoder_eof(d);
+        kdc_output framed{}; framed.sample_size = n; framed.frame = frame;
+        CHECK(kdc_decoder_configure(d, &framed) == KDC_INFO_READY);
         CHECK(kdc_decoder_output_size(d, &rw, &rh) == KDC_INFO_READY);
         const size_t rstride = static_cast<size_t>(rw) * 4;
         ref_pixels.assign(rstride * static_cast<size_t>(rh), 0);
@@ -435,8 +441,9 @@ KODEC_FAULT_PROBE static void sampled_read_denial_is_transient(const char* path,
     const size_t stride = static_cast<size_t>(rw) * 4;
     // The measured window: everything the sampled session allocates from
     // the info onward (the replay, the metadata, the sampled staging, the
-    // scratch row, the decode) — the caller-side buffers allocated before
-    // the window so the k indices stay aligned across the sweep.
+    // scratch row, the ADAM7 kept-source table, the frame decode's rect
+    // row, the decode) — the caller-side buffers allocated before the
+    // window so the k indices stay aligned across the sweep.
     kdc_decoder* m = driven_session(file, false);
     CHECK(m != nullptr);
     kdc_info minfo{};
@@ -447,6 +454,8 @@ KODEC_FAULT_PROBE static void sampled_read_denial_is_transient(const char* path,
     kdc_output msampled{}; msampled.sample_size = n;
     CHECK(kdc_decoder_configure(m, &msampled) == KDC_INFO_READY);
     kdc_decoder_eof(m);
+    kdc_output mframed{}; mframed.sample_size = n; mframed.frame = frame;
+    CHECK(kdc_decoder_configure(m, &mframed) == KDC_INFO_READY);
     const kdc_status mread = kdc_decoder_read(m, mpixels.data(), mpixels.size(), stride, rh, &mrows);
     const size_t total = fault::count();
     const fault::TierInfo tiers = fault::snapshot();
@@ -467,7 +476,11 @@ KODEC_FAULT_PROBE static void sampled_read_denial_is_transient(const char* path,
             kdc_output fsampled{}; fsampled.sample_size = n;
             if (kdc_decoder_configure(f, &fsampled) == KDC_INFO_READY) {
                 kdc_decoder_eof(f);
-                st = kdc_decoder_read(f, pixels.data(), pixels.size(), stride, rh, &rows);
+                kdc_output fframed{}; fframed.sample_size = n; fframed.frame = frame;
+                if (kdc_decoder_configure(f, &fframed) == KDC_INFO_READY)
+                    st = kdc_decoder_read(f, pixels.data(), pixels.size(), stride, rh, &rows);
+                else
+                    st = KDC_OUT_OF_MEMORY;  // defensive: configure has no OOM path
             } else {
                 st = KDC_OUT_OF_MEMORY;  // defensive: configure has no OOM path
             }
@@ -487,6 +500,8 @@ KODEC_FAULT_PROBE static void sampled_read_denial_is_transient(const char* path,
         kdc_output rsampled{}; rsampled.sample_size = n;
         CHECK(kdc_decoder_configure(f, &rsampled) == KDC_INFO_READY);
         kdc_decoder_eof(f);
+        kdc_output rframed{}; rframed.sample_size = n; rframed.frame = frame;
+        CHECK(kdc_decoder_configure(f, &rframed) == KDC_INFO_READY);
         kdc_status read = KDC_NEED_INPUT;
         for (int attempt = 0; attempt < 4; ++attempt) {
             rows = 0;
@@ -504,8 +519,9 @@ KODEC_FAULT_PROBE static void sampled_read_denial_is_transient(const char* path,
         }
         kdc_decoder_free(f);
     }
-    std::printf("  sampled read %s n=%d: k=1..%zu (new %zu, c %zu, benign tails %zu)\n",
-                leaf(path), n, total, tiers.new_tier, tiers.c_tier, benign_tail);
+    std::printf("  sampled read %s%s n=%d: k=1..%zu (new %zu, c %zu, benign tails %zu)\n",
+                leaf(path), frame != 0 ? " frame" : "", n, total, tiers.new_tier,
+                tiers.c_tier, benign_tail);
 }
 
 /* The animated PNG's frame read (the K3 round): the whole-frame regime's
@@ -1500,6 +1516,13 @@ int main(int argc, char** argv) {
         png_stream_denial_is_transient((std::string(test_data) + "/" + name).c_str());
     sampled_read_denial_is_transient((std::string(test_data) + "/row-skip/tall-base.png").c_str(), 3);
     sampled_read_denial_is_transient((std::string(test_data) + "/row-skip/tall-base.png").c_str(), 4);
+    // The task-2 allocations: the Adam7 partial-pass buffer swaps the
+    // reduced staging for outH full-width rows and adds the kept-source
+    // table; the APNG frame read (sampled) adds the rect-row scratch.
+    // Each denial must surface the exact transient verdict and recover
+    // byte-identically.
+    sampled_read_denial_is_transient((std::string(test_data) + "/row-skip/adam7-base.png").c_str(), 3);
+    sampled_read_denial_is_transient((std::string(test_data) + "/row-skip/apng-base.png").c_str(), 2, 1);
     apng_frame_read_denial_is_transient((std::string(test_data) + "/images/png.anim.two.png").c_str());
     for (const char* name : {"images/jpeg.rgb.jpeg", "images/jpeg.progressive.jpeg",
                              "images/jpeg.cmyk.adobe0.jpeg"})

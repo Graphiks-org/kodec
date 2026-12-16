@@ -221,18 +221,38 @@ Status apng_settled(const ApngScan& scan);
  * data as IDAT — deliberately no IEND, see below) through the same libpng
  * progressive policy as the base frame, so the corpus-pinned conversion
  * set (png_policy::transforms) converts every pixel format identically.
- * dst receives the tight w×4×h RGBA image, prefilled like the engine's
- * decode target (zeros, or opaque alpha when the base image is opaque);
- * *decoded_rows receives the rows libpng actually combined. Truncated
- * frame data settles IncompleteInput over the rows decoded; a pixel-phase
- * png_error settles ErrorInInput; bad_alloc propagates (transient).
- * Declared here, defined in png_backend.cpp next to read_pixels' policy —
- * both engines (PngDecoder and PngStream) serve their frame reads through
- * it. */
+ * The destination is the caller's (the mapping decides, the row-skip
+ * plan's §4.5):
+ *   - map == nullptr: dst receives the tight frame_width×4×frame_height
+ *     RGBA image (dst_stride = frame_width*4), prefilled like the
+ *     engine's decode target (zeros, or opaque alpha when the base image
+ *     is opaque) — the full-materialization shape both engines served
+ *     before the row-skip plan;
+ *   - map->sampled(): dst IS the sampled canvas of the whole ANIMATION
+ *     (dst_stride = the canvas stride; the facade's zero fill stands
+ *     beyond the rect): only the rect's pixels ON the canvas's global
+ *     phase grid materialize, at their grid positions (dx, dy) — the
+ *     kept grid pixels of the rect prefill opaque alpha exactly like the
+ *     tight buffer's rows would, the decode overwrites them row by row.
+ * *decoded_rows receives the rows libpng actually combined, in the
+ * mapping's OUTPUT space (the kept grid rows of the rect when sampled —
+ * never the skipped source rows; the settle matrix's rule 1). Truncated
+ * frame data settles IncompleteInput over the SOURCE rect rows decoded
+ * (the frame's own truncation truth); a pixel-phase png_error settles
+ * ErrorInInput; bad_alloc propagates (transient). Declared here, defined
+ * in png_backend.cpp next to read_pixels' policy — the engine (PngDecoder)
+ * serves the tight shape and the session (PngStream) both shapes. */
+struct ApngSampledMap {
+    int sample_size = 1;            // the factor from the canvas IHDR
+    int canvas_width = 0, canvas_height = 0;  // the IHDR canvas the grid spans
+    int rect_x = 0, rect_y = 0;     // the frame's rect origin on the canvas
+    bool sampled() const { return sample_size >= 2; }
+};
+
 Status apng_decode_frame(const uint8_t* zdata, size_t size, int frame_width, int frame_height,
                          int depth, int color_type, bool opaque, const std::vector<uint8_t>* plte,
-                         const std::vector<uint8_t>* trns, std::vector<uint8_t>& dst,
-                         int* decoded_rows);
+                         const std::vector<uint8_t>* trns, uint8_t* dst, size_t dst_stride,
+                         int* decoded_rows, const ApngSampledMap* map = nullptr);
 
 /* Origin of the first valid eXIf chunk after IHDR within the given span:
  * EXIF 1..8, 1 when absent or malformed. The streaming session calls it
@@ -261,9 +281,11 @@ int exif_origin(const uint8_t* data, size_t size);
  * asks for rows or end of stream (after the Kotlin limit check), so
  * serving kdc_info pre-EOF never allocates it. The canvas geometry is the
  * transmitted sample_size (set_sample_size): the full w*4*h image, or the
- * sampled grid outW*4*outH plus one full-width scratch row (the row-skip:
- * libpng still inflates and unfilters every source row — the CPU stays —
- * but only the phase-grid rows materialize). Rows are combined by
+ * sampled grid — non-interlaced: outW*4*outH plus one full-width scratch
+ * row; Adam7: outH full-width kept rows (the partial-pass buffer — the
+ * passes combine into them and the delivery extracts the kept columns,
+ * copy_row). The row-skip never skips libpng's inflate+unfilter (the CPU
+ * stays) — only the phase-grid rows materialize. Rows are combined by
  * libpng's progressive callbacks into that canvas (the image,
  * prefilled like the engine's decode target); the decoder interface
  * serves the staged pixels: at end of stream decode_rgba copies the
@@ -306,15 +328,18 @@ public:
     bool progress();
     kodec::Status status() const { return status_; }
 
-    /* Arms the staging canvas — the deferred w×4×h allocation (zeros,
-       opaque alpha at 255 for an opaque image, like the engine's decode
-       target). Feeding stops at the IDAT header until this is called; the
-       session arms at the first read or at end of stream. bad_alloc
-       propagates (transient: the stream restarts). The geometry is the
-       sampling factor sample_size() decides: n >= 2 over a non-interlaced
-       image stages the SAMPLED grid (outW*4*outH plus one full-width
-       scratch row — the row-skip); anything else stages the full image
-       exactly as before. */
+    /* Arms the staging canvas — the deferred allocation (zeros, opaque
+       alpha at 255 for an opaque image, like the engine's decode target).
+       Feeding stops at the IDAT header until this is called; the session
+       arms at the first read or at end of stream. bad_alloc propagates
+       (transient: the stream restarts). The geometry is the sampling
+       factor sample_size() decides: n >= 2 stages the SAMPLED grid —
+       non-interlaced: outW*4*outH plus one full-width scratch row (the
+       row-skip, ~n^2 memory); Adam7: outH full-width rows (outH*4*W —
+       the partial-pass buffer, ~n memory: every pass combines into the
+       kept rows' full-width accumulation targets, the kept columns
+       extract at the delivery, copy_row). Anything else stages the full
+       image exactly as before. */
     void arm_canvas();
     bool staging_ready() const { return staging_ready_; }
     /* The sampling factor this stream arms with (1 = none). The session
@@ -324,16 +349,26 @@ public:
      * restart() keeps it: the replay re-arms with the same intent. */
     void set_sample_size(int n) { sample_size_ = n < 1 ? 1 : n; }
     int sample_size() const { return sample_size_; }
+    /* TRUE when the armed staging is the Adam7 sampled partial-pass buffer
+     * (the delivery copies need the kept-column extraction, copy_row). */
+    bool sampled_interlaced() const { return adam7_sampled_; }
+    /* One armed delivery row into dst, `count` output pixels starting at
+     * output column `first`: the plain staging copy, or — for the Adam7
+     * sampled staging — the kept-column extraction of the full-width
+     * partial-pass row at the phase grid over the source width. The
+     * decode (decode_rgba) and the streaming read both deliver through
+     * this one definition. Valid once arm_canvas() ran. */
+    void copy_row(int dy, int first, int count, uint8_t* dst) const;
     /* The IHDR interlace byte (parsed at the walk): the session validates
-     * the sampled scope (interlaced PNG refuses sample_size >= 2 for now)
-     * at configure — the headers are complete there. */
+     * the sampled scope at configure — the headers are complete there. */
     bool interlaced() const { return dims_interlace_ != 0; }
     /* Final-pass rows combined so far (SOURCE rows — the truncation truth,
      * never the skipped materialization) and the armed delivery geometry;
      * valid once arm_canvas() ran. canvas_rows() is the DELIVERY-space
-     * progress (kept rows when sampled, source rows otherwise) — the
-     * session's streaming cursor. */
-    int canvas_rows() const { return staged_sampled_ ? kept_rows_ : rows_complete_; }
+     * progress (kept rows when sampled — for Adam7 the kept rows whose
+     * final-pass slot libpng has fired, the only rows a pre-EOF read may
+     * serve, source rows otherwise) — the session's streaming cursor. */
+    int canvas_rows() const;
     int canvas_height() const { return out_height_; }
     const std::vector<uint8_t>& canvas() const { return staging_; }
     /* The frame's verdict as the engine's read_pixels would settle it: a
@@ -370,8 +405,10 @@ public:
        loops). */
     const Metadata& metadata() const override { return metadata_; }
     Status decode_rgba(uint8_t* dst, size_t size, size_t stride) override;
-    /* Final-pass rows combined so far; the session reports it as the
-       delivered row count when the verdict is not Success. */
+    /* The LAST decode's delivered row count (DELIVERY space — the kept
+       rows the decode completed; a skipped source row is never counted);
+       the session reports it as the delivered row count when the verdict
+       is not Success. */
     int decoded_rows() const override { return last_decode_rows_; }
     /* The animation surface (the WebP mirror): 1 frame / 0 repetition for
        a static image; the acTL facts for an animated one. frame_count is
@@ -463,18 +500,31 @@ public:
     int rows_complete_ = 0;
     /* The sampled decode (the row-skip): sample_size_ is the session's
      * transmitted factor (1 = none; survives restart()), the rest is armed
-     * state. staged_sampled_: the staging IS the sampled grid (outW*4*outH)
-     * and row_fn materializes only the phase-grid rows into it; out_width_/
-     * out_height_: the armed DELIVERY geometry (== width_/height_ when
-     * unsampled). kept_rows_/next_kept_: the phase cursor — the next source
-     * row that materializes is next_kept_ = phase_coord(kept_rows_, n, H);
-     * kept_rows_ is the delivery-space row count (canvas_rows() when
-     * sampled). scratch_: one full-width combined row (W*4) — the combine
-     * target of a kept row before the kept columns extract into staging_. */
+     * state. staged_sampled_: the staging IS the sampled grid (non-
+     * interlaced: outW*4*outH, row_fn materializes only the phase-grid
+     * rows into it; Adam7: outH full-width rows, every pass combines into
+     * the kept rows' accumulation targets). adam7_sampled_: the armed
+     * staging is the Adam7 partial-pass buffer (the delivery extracts).
+     * out_width_/out_height_: the armed DELIVERY geometry (== width_/
+     * height_ when unsampled). row_stride_: the ARMED row stride (outW*4,
+     * or W*4 for Adam7 sampled and the full image). kept_rows_/next_kept_:
+     * the non-interlaced phase cursor — the next source row that
+     * materializes is next_kept_ = phase_coord(kept_rows_, n, H);
+     * kept_rows_ is the delivery-space row count (canvas_rows()).
+     * kept_source_: the sorted kept SOURCE rows (Adam7 — the row_fn
+     * membership test: the passes re-walk the output rows, so y is not
+     * monotone and a binary search picks the staging row dy);
+     * final_kept_: the kept rows whose final-pass slot has fired (the
+     * Adam7 delivery-space count, canvas_rows()). scratch_: one full-width
+     * combined row (W*4) — the non-interlaced combine target of a kept row
+     * before the kept columns extract into staging_. */
     int sample_size_ = 1;
     bool staged_sampled_ = false;
+    bool adam7_sampled_ = false;
     int out_width_ = 0, out_height_ = 0;
     int kept_rows_ = 0, next_kept_ = 0;
+    int final_kept_ = 0;
+    std::vector<int32_t> kept_source_;
     std::vector<uint8_t> scratch_;
     Status pixel_status_ = Status::Success;      // pixel-phase png_error verdict
     Status leaf_status_ = Status::ErrorInInput;  // error_fn's verdict per feed

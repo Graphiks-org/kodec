@@ -130,15 +130,27 @@ typedef struct kdc_output {
                              * rounded size round(dim/n) (the shared integer
                              * walk of DecodeOptions.targetSize: no scaling to
                              * the exact target, no float). output_size reports
-                             * the rounded size. Support: PNG static images
-                             * only. Refused KDC_UNSUPPORTED: JPEG (the native
-                             * scale is the max_width/max_height N/8 route),
-                             * WebP (the format never samples, animated mux
-                             * included), an animated PNG (the sampled frame
-                             * composition is a later plan) and an interlaced
-                             * PNG (the Adam7 row-skip is a later task — this
-                             * surface refuses rather than deliver a geometry
-                             * it cannot materialize). Mutually exclusive with
+                             * the rounded size — for an animated PNG the
+                             * SAMPLED CANVAS for every frame (outputSize(frame)
+                             * keeps its contract; the factor always derives
+                             * from the canvas IHDR, never from a frame rect).
+                             * Support: PNG — static images (non-interlaced
+                             * and Adam7 interlaced alike; the interlaced
+                             * decode stages outH full-width kept rows, the
+                             * partial passes combine into them and the kept
+                             * columns extract at the delivery) and animated
+                             * PNG (the fdAT frames' rects map onto the
+                             * canvas's global grid, the kept pixels landing
+                             * at (dx, dy); the inter-frame composition stays
+                             * the consumer's — the frames' rects in
+                             * kdc_frame stay canvas coordinates). Refused
+                             * KDC_UNSUPPORTED: JPEG (the native scale is the
+                             * max_width/max_height N/8 route) and WebP (the
+                             * format never samples, animated mux included);
+                             * an animation over an interlaced base is
+                             * outside the managed decode scope before any
+                             * of this (its own sticky KDC_UNSUPPORTED).
+                             * Mutually exclusive with
                              * max_width/max_height and with crop_*: any of
                              * them non-zero alongside n >= 2 is
                              * KDC_INVALID_ARGUMENT (a negative value too).

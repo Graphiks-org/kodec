@@ -2,6 +2,7 @@
 
 #include <png.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <limits>
 #include <setjmp.h>
@@ -49,19 +50,43 @@ void info_fn(png_structp p, png_infop i) {
  * always armed before any IDAT payload is fed (the stream stops at the
  * IDAT header until arm_canvas); the guard is defensive.
  *
- * The sampled staging (non-interlaced row-skip): libpng inflates and
- * unfilters EVERY source row and calls this for each — the CPU stays at
- * 100%, only the MATERIALIZATION skips. A source row materializes only
- * when it lands on the phase grid (y == next_kept_, the monotone
- * phase_coord cursor — the clamp of the tail kept row is handled by the
- * same cursor); the combine then goes to the full-width scratch row and
- * the kept columns extract into staging_[kept_rows_]. rows_complete_
- * counts SOURCE rows either way: the settle truth (a truncated queue
- * must stay truncated) never loses a row the materialization skipped. */
+ * The sampled staging (the row-skip): libpng inflates and unfilters
+ * EVERY source row and calls this for each — the CPU stays at 100%, only
+ * the MATERIALIZATION skips.
+ *   - Non-interlaced: a source row materializes only when it lands on
+ *     the phase grid (y == next_kept_, the monotone phase_coord cursor —
+ *     the clamp of the tail kept row is handled by the same cursor); the
+ *     combine goes to the full-width scratch row and the kept columns
+ *     extract into staging_[kept_rows_].
+ *   - Adam7: the passes RE-WALK the output rows (row_fn fires for every
+ *     output row of every pass — real expanded data or NULL), so y is not
+ *     monotone and the kept-row test is a binary search in the sorted
+ *     kept_source_ list; a kept row combines EVERY pass that touches it
+ *     into the same full-width staging row (the even passes full-copy
+ *     their blocky expansion, the odd passes merge their pixels, pass 6
+ *     final-copies the odd rows) — the accumulation the delivery
+ *     extracts (copy_row). The accumulate target must persist across
+ *     passes, which is exactly the design's partial-pass buffer
+ *     (outH*4*W, ~n memory). rows_complete_ counts SOURCE rows either
+ *     way (the pass-6 fires — all output rows, NULL included): the
+ *     settle truth (a truncated queue must stay truncated) never loses a
+ *     row the materialization skipped. */
 void row_fn(png_structp p, png_bytep row, png_uint_32 y, int pass) {
     auto* s = static_cast<PngStream*>(png_get_progressive_ptr(p));
     if (!s->staging_ready_) return;
-    if (s->staged_sampled_) {
+    if (s->adam7_sampled_) {
+        const auto it = std::lower_bound(s->kept_source_.begin(), s->kept_source_.end(),
+                                         static_cast<int32_t>(y));
+        if (it != s->kept_source_.end() && *it == static_cast<int32_t>(y)) {
+            const int dy = static_cast<int>(it - s->kept_source_.begin());
+            /* NULL rows (the fires libpng uses to walk rows a pass does
+             * not own) are no-ops inside png_progressive_combine_row —
+             * the count below still advances, exactly like the full
+             * decode's canvas would. */
+            png_progressive_combine_row(p, s->staging_.data() + size_t(dy) * size_t(s->row_stride_),
+                                        row);
+        }
+    } else if (s->staged_sampled_) {
         if (int(y) == s->next_kept_) {
             png_progressive_combine_row(p, s->scratch_.data(), row);
             uint8_t* dst = s->staging_.data() + size_t(s->kept_rows_) * size_t(s->row_stride_);
@@ -82,7 +107,16 @@ void row_fn(png_structp p, png_bytep row, png_uint_32 y, int pass) {
     } else {
         png_progressive_combine_row(p, s->staging_.data() + size_t(y) * size_t(s->row_stride_), row);
     }
-    if (pass == s->final_pass_) ++s->rows_complete_;
+    if (pass == s->final_pass_) {
+        ++s->rows_complete_;
+        /* The Adam7 delivery-space cursor: a kept row is servable (final)
+         * once its pass-6 slot has fired — pass 6 walks the output rows
+         * in order, so the kept rows whose SOURCE row is below the fire
+         * count are exactly the fired ones. */
+        while (s->adam7_sampled_ && s->final_kept_ < s->out_height_ &&
+               s->kept_source_[s->final_kept_] < s->rows_complete_)
+            ++s->final_kept_;
+    }
 }
 
 void end_fn(png_structp p, png_infop) {
@@ -142,8 +176,12 @@ void PngStream::restart() {
      * replay re-arms with the same factor (a transient OOM must not drop
      * the sampling decision). */
     staged_sampled_ = false;
+    adam7_sampled_ = false;
     out_width_ = out_height_ = 0;
     kept_rows_ = next_kept_ = 0;
+    final_kept_ = 0;
+    kept_source_.clear();
+    kept_source_.shrink_to_fit();
     scratch_.clear();
     scratch_.shrink_to_fit();
     pixel_status_ = Status::Success;
@@ -237,29 +275,69 @@ void PngStream::arm_canvas() {
     width_ = metadata_.width;
     height_ = metadata_.height;
     /* The sampled staging decision (the row-skip): the transmitted factor
-     * n >= 2 stages the phase grid's geometry. The session validates the
-     * scope (PNG static non-interlaced only) at configure; the interlace
-     * guard here is the stream's own hard guarantee — an interlaced image
-     * never stages reduced, whatever the factor says. */
-    staged_sampled_ = sample_size_ >= 2 && dims_interlace_ == 0;
+     * n >= 2 stages the phase grid's geometry, whatever the interlace
+     * mode — the session validates the scope (PNG static and animated
+     * alike; an animated base is non-interlaced by the animation's own
+     * verdict) at configure. Non-interlaced stages the reduced grid
+     * (~n^2); Adam7 stages the kept rows at FULL width (the partial-pass
+     * buffer, ~n): every pass combines into the same row, so the
+     * accumulation target must survive across passes. */
+    staged_sampled_ = sample_size_ >= 2;
+    adam7_sampled_ = staged_sampled_ && dims_interlace_ != 0;
     out_width_ = staged_sampled_ ? rounded_dim(width_, sample_size_) : width_;
     out_height_ = staged_sampled_ ? rounded_dim(height_, sample_size_) : height_;
-    row_stride_ = out_width_ * 4;
+    row_stride_ = (adam7_sampled_ ? width_ : out_width_) * 4;
     staging_.assign(size_t(row_stride_) * size_t(out_height_), 0);
     if (staged_sampled_) {
-        /* One full-width scratch row: the combine target of a kept row
-         * (png_progressive_combine_row writes the full W*4 row bytes)
-         * before the kept columns extract into staging_. Reused across
-         * rows — the memory gain stays ~n^2 (outW*4*outH + 4*W). */
-        scratch_.assign(size_t(width_) * 4, 0);
-        kept_rows_ = 0;
-        next_kept_ = phase_coord(0, sample_size_, height_);
+        if (adam7_sampled_) {
+            /* The sorted kept SOURCE rows: row_fn's membership test (the
+             * passes re-walk the output rows, so a cursor cannot work) —
+             * outH*4 bytes, part of the ~n staging. */
+            kept_source_.resize(size_t(out_height_));
+            for (int dy = 0; dy < out_height_; ++dy)
+                kept_source_[size_t(dy)] = phase_coord(dy, sample_size_, height_);
+            final_kept_ = 0;
+        } else {
+            /* One full-width scratch row: the combine target of a kept row
+             * (png_progressive_combine_row writes the full W*4 row bytes)
+             * before the kept columns extract into staging_. Reused across
+             * rows — the memory gain stays ~n^2 (outW*4*outH + 4*W). */
+            scratch_.assign(size_t(width_) * 4, 0);
+            kept_rows_ = 0;
+            next_kept_ = phase_coord(0, sample_size_, height_);
+        }
     }
     if (metadata_.opaque)
         for (int y = 0; y < out_height_; ++y)
-            for (int x = 0; x < out_width_; ++x)
+            for (int x = 0; x < (adam7_sampled_ ? width_ : out_width_); ++x)
                 staging_[size_t(y) * size_t(row_stride_) + size_t(x) * 4 + 3] = 255;
     staging_ready_ = true;
+}
+
+/* The DELIVERY-space progress (the streaming read's cursor): the kept rows
+ * servable right now. Non-interlaced sampled: a kept row is final the
+ * moment its source row materializes (kept_rows_). Adam7 sampled: a kept
+ * row is final once its pass-6 slot has fired (final_kept_ — pass 6 walks
+ * the output rows in order, so earlier passes have fully settled the row
+ * by then; an unfired kept row may still change under the later passes and
+ * must not cross a streaming read). Unsampled: the source rows. */
+int PngStream::canvas_rows() const {
+    if (!staged_sampled_) return rows_complete_;
+    return adam7_sampled_ ? final_kept_ : kept_rows_;
+}
+
+void PngStream::copy_row(int dy, int first, int count, uint8_t* dst) const {
+    const uint8_t* src = staging_.data() + size_t(dy) * size_t(row_stride_);
+    if (adam7_sampled_) {
+        /* The kept-column extraction at the delivery (the design §4.4):
+         * the partial-pass row is full-width; the output gathers the
+         * phase grid over the source width. */
+        for (int dx = 0; dx < count; ++dx)
+            std::memcpy(dst + size_t(dx) * 4,
+                        src + size_t(phase_coord(first + dx, sample_size_, width_)) * 4, 4);
+    } else {
+        std::memcpy(dst, src + size_t(first) * 4, size_t(count) * 4);
+    }
 }
 
 Status PngStream::settled_status() const {
@@ -461,7 +539,7 @@ Status PngStream::decode_rgba(uint8_t* dst, size_t size, size_t stride) {
      * partial Adam7 pixels in every touched row — the facade copies all
      * armed rows for a PNG regardless of the verdict. */
     last_decode_rows_ = 0;
-    const bool sampled = sample_size_ >= 2 && dims_interlace_ == 0;
+    const bool sampled = sample_size_ >= 2;
     const int width = sampled ? rounded_dim(metadata_.width, sample_size_) : metadata_.width;
     const int height = sampled ? rounded_dim(metadata_.height, sample_size_) : metadata_.height;
     const size_t row = size_t(width) * 4;
@@ -473,11 +551,12 @@ Status PngStream::decode_rgba(uint8_t* dst, size_t size, size_t stride) {
     if (!staging_ready_) arm_canvas();
     if (!staging_ready_) return Status::InternalError;
     for (int y = 0; y < height; ++y)
-        std::memcpy(dst + size_t(y) * stride, staging_.data() + size_t(y) * size_t(row_stride_), row);
+        copy_row(y, 0, width, dst + size_t(y) * stride);
     const Status status = settled_status();
     /* The delivered count in DELIVERY space (the settle matrix rule 1: a
      * skipped source row is never counted): the kept rows whose source row
-     * libpng completed. Success delivers every armed row. */
+     * libpng completed — for Adam7, whose pass-6 slot fired. Success
+     * delivers every armed row. */
     int delivered = rows_complete_;
     if (staged_sampled_) {
         delivered = 0;
@@ -497,7 +576,10 @@ Status PngStream::decode_rgba(uint8_t* dst, size_t size, size_t stride) {
  * carrying the base image's PLTE/tRNS, through a synthetic single-image
  * PNG, so every pixel format converts exactly like the base image's) and
  * its rows land in the rect; the rest of dst stays untouched (the
- * facade's zero fill). */
+ * facade's zero fill). Sampled: the rect's kept pixels land at their
+ * GLOBAL canvas-grid positions directly (the design §4.5 — the factor
+ * comes from the canvas IHDR, outputSize(frame) stays the sampled
+ * canvas), no rect copy follows. */
 Status PngStream::decode_frame_rgba(uint8_t* dst, size_t size, size_t stride, int index) {
     last_decode_rows_ = 0;  // every outcome below reports a fresh row count (never a stale one)
     if (!anim_.active || index < 0 || index >= frame_count())
@@ -505,23 +587,50 @@ Status PngStream::decode_frame_rgba(uint8_t* dst, size_t size, size_t stride, in
     if (index >= int(anim_.frames.size())) return Status::IncompleteInput;  // declared, never delivered (truncated container)
     if (index == 0 && anim_.default_image_is_frame0) return decode_rgba(dst, size, stride);
     const FrameMeta& meta = anim_.frames[index];
-    const int width = metadata_.width, height = metadata_.height;
+    /* The delivery geometry (the sampling factor decides — the same
+     * derivation decode_rgba runs, computed WITHOUT arming): the caller's
+     * buffer is the SAMPLED canvas for a sampled session. */
+    const bool sampled = sample_size_ >= 2;
+    const int width = sampled ? rounded_dim(metadata_.width, sample_size_) : metadata_.width;
+    const int height = sampled ? rounded_dim(metadata_.height, sample_size_) : metadata_.height;
     const size_t row = size_t(width) * 4;
     if (!dst || stride < row || size < row || size_t(height - 1) > (size - row) / stride)
         return Status::InvalidParameters;
     const ApngFrame& span = anim_.frame_data[index];
-    std::vector<uint8_t> tight;
     int decoded = 0;
-    const Status status = apng_decode_frame(anim_.data.data() + span.data_begin,
-                                            span.data_end - span.data_begin,
-                                            meta.w, meta.h, dims_depth_, dims_color_type_,
-                                            metadata_.opaque != 0, &anim_.plte, &anim_.trns,
-                                            tight, &decoded);
-    if (status == Status::OutOfMemory) return status;  // transient: the caller retries
-    const size_t cell = size_t(meta.w) * 4;
-    for (int r = 0; r < meta.h; ++r)
-        std::memcpy(dst + size_t(meta.y + r) * stride + size_t(meta.x) * 4,
-                    tight.data() + size_t(r) * cell, cell);
+    Status status;
+    if (sampled) {
+        /* The fdAT rect mapped onto the canvas's global phase grid: the
+         * kept pixels of the rect materialize straight into the sampled
+         * canvas at (dx, dy) — only one rect row of scratch lives outside
+         * the canvas (the design's honest-gain table, ~n^2 total). */
+        ApngSampledMap map;
+        map.sample_size = sample_size_;
+        map.canvas_width = metadata_.width;
+        map.canvas_height = metadata_.height;
+        map.rect_x = meta.x;
+        map.rect_y = meta.y;
+        status = apng_decode_frame(anim_.data.data() + span.data_begin,
+                                   span.data_end - span.data_begin,
+                                   meta.w, meta.h, dims_depth_, dims_color_type_,
+                                   metadata_.opaque != 0, &anim_.plte, &anim_.trns,
+                                   dst, stride, &decoded, &map);
+    } else {
+        std::vector<uint8_t> tight(size_t(meta.w) * 4 * size_t(meta.h), 0);
+        status = apng_decode_frame(anim_.data.data() + span.data_begin,
+                                   span.data_end - span.data_begin,
+                                   meta.w, meta.h, dims_depth_, dims_color_type_,
+                                   metadata_.opaque != 0, &anim_.plte, &anim_.trns,
+                                   tight.data(), size_t(meta.w) * 4, &decoded);
+        if (status == Status::OutOfMemory) {  // transient: the caller retries
+            last_decode_rows_ = 0;
+            return status;
+        }
+        const size_t cell = size_t(meta.w) * 4;
+        for (int r = 0; r < meta.h; ++r)
+            std::memcpy(dst + size_t(meta.y + r) * stride + size_t(meta.x) * 4,
+                        tight.data() + size_t(r) * cell, cell);
+    }
     last_decode_rows_ = status == Status::Success ? height : std::min(decoded, height);
     return status;
 }

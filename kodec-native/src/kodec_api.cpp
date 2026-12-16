@@ -368,6 +368,7 @@ kdc_status read_streaming(kdc_decoder* decoder, uint8_t* dst, size_t size, size_
     kdc_status verdict = KDC_NEED_INPUT;
     const uint8_t* source = nullptr;  // the staging canvas
     size_t source_stride = 0;
+    bool adam7_extract = false;  // PNG Adam7 sampled: deliver via the kept-column extraction
     if (decoder->jpeg) {
         const size_t tight = static_cast<size_t>(out_w) * 4u;
         if (!decoder->decode_armed) {
@@ -411,6 +412,10 @@ kdc_status read_streaming(kdc_decoder* decoder, uint8_t* dst, size_t size, size_
         if (available > png->canvas_height()) available = png->canvas_height();
         source = png->canvas().data();
         source_stride = static_cast<size_t>(out_w) * 4u;
+        /* The Adam7 sampled staging delivers through the kept-column
+         * extraction (the partial-pass rows are full-width, one
+         * definition with the whole-frame decode's delivery). */
+        adam7_extract = png->sampled_interlaced();
         const kodec::Status s = png->settled_status();
         /* An animation's frame completes at END OF STREAM only: the
          * num_frames-vs-fcTL-count determination is a whole-stream
@@ -449,11 +454,21 @@ kdc_status read_streaming(kdc_decoder* decoder, uint8_t* dst, size_t size, size_
     if (take < 0) take = 0;
     if (take > 0) {
         const size_t cell = static_cast<size_t>(region_w) * 4u;
-        for (int32_t y = 0; y < take; ++y)
-            std::memcpy(dst + static_cast<size_t>(y) * stride,
-                        source + static_cast<size_t>(region_y + decoder->delivered + y) * source_stride +
-                            static_cast<size_t>(region_x) * 4u,
-                        cell);
+        if (adam7_extract) {
+            /* The Adam7 sampled delivery: the kept-column extraction
+             * (copy_row — one definition with decode_rgba's). The JPEG
+             * path never sets the flag; the PNG unsampled and
+             * non-interlaced-sampled stagings are plain row copies. */
+            for (int32_t y = 0; y < take; ++y)
+                decoder->png_live->copy_row(region_y + decoder->delivered + y, region_x, region_w,
+                                            dst + static_cast<size_t>(y) * stride);
+        } else {
+            for (int32_t y = 0; y < take; ++y)
+                std::memcpy(dst + static_cast<size_t>(y) * stride,
+                            source + static_cast<size_t>(region_y + decoder->delivered + y) * source_stride +
+                                static_cast<size_t>(region_x) * 4u,
+                            cell);
+        }
         decoder->delivered += take;
         *rows = take;
     }
@@ -751,16 +766,14 @@ kdc_status kdc_decoder_configure(kdc_decoder* decoder, const kdc_output* output)
             if (output->max_width != 0 || output->max_height != 0) return KDC_INVALID_ARGUMENT;
             if (output->crop_x != 0 || output->crop_y != 0 ||
                 output->crop_width != 0 || output->crop_height != 0) return KDC_INVALID_ARGUMENT;
-            // The format scope (kodec.h): PNG static non-interlaced only.
-            // JPEG keeps its native N/8 route (max_width/max_height), WebP
-            // never samples, and an animated or interlaced PNG is a later
-            // task of the row-skip plan — refused rather than served with a
-            // geometry the engine cannot materialize.
+            // The format scope (kodec.h): PNG — static (non-interlaced and
+            // Adam7 alike) and animated, the factor from the canvas IHDR.
+            // JPEG keeps its native N/8 route (max_width/max_height) and
+            // WebP never samples. An animation over an INTERLACED base is
+            // outside the managed decode scope before any of this — its
+            // KDC_UNSUPPORTED verdict (the animation's own) answers every
+            // configure through the sticky open.
             if (metadata->format != 0) return KDC_UNSUPPORTED;
-            if (decoder->png_live != nullptr) {
-                if (decoder->png_live->animated()) return KDC_UNSUPPORTED;
-                if (decoder->png_live->interlaced()) return KDC_UNSUPPORTED;
-            }
         }
         // Scaling is engine-native where it exists (JPEG n/8 scale_num/
         // scale_denom, WebP use_scaling — static images only) and refused
