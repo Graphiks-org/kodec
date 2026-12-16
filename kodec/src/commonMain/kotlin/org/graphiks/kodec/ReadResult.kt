@@ -23,8 +23,17 @@ public sealed interface ReadResult {
      * the output rows fully derived from the decoded source rows; a
      * bottom-up source keeps the rows-wherever-they-are convention, counting
      * the kept rows of the decoded suffix (the design §4.3 — the machine
-     * contract the §5.3 settle matrix pins). A re-read of the same session
-     * replays the same verdict and the same count, never a flip.
+     * contract the §5.3 settle matrix pins).
+     *
+     * The re-read convention: a re-read of the same session never flips a
+     * TRUNCATED verdict to Complete, and replays the same count — the
+     * truncation truth is stable. A CORRUPT verdict is stable only when the
+     * corruption was met by the engine's END-OF-DATA walk (a corrupt tail
+     * re-reads CORRUPT — the corrupt state persists through restart); a
+     * corruption met DURING the decode (before the last decoded row) re-reads
+     * TRUNCATED at the same count — the staged prefix re-delivered, the
+     * corrupt walk collapsed to cannot-progress. That corrupt-to-truncated
+     * re-read is the v1 behaviour, documented here rather than hidden.
      */
     public data class Incomplete(public val decodedRows: Int, public val reason: DecodeError) : ReadResult
 }

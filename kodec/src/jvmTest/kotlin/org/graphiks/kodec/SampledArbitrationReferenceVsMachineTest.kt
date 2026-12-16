@@ -915,16 +915,17 @@ class SampledArbitrationReferenceVsMachineTest {
         }
 
         // ── the corrupt RLE tail (a synthesized BI_RLE8 whose last row holds a
-        // delta running past the width): the machine corruption PERSISTS
-        // through restart — the corrupt tail settles CORRUPT on every read
-        // (the pre-fix verifyTail skipped its walk on the persistent corrupt
-        // state and concluded a false Done on read 2).
+        // delta running past the width): the corruption lands STRICTLY in the
+        // tail walk — TAIL-CONFINED: the file is TOP-DOWN 24×20 and the cut is
+        // n = 4 (the kept rows [2, 6, 10, 14, 18] — the last kept row 18, its
+        // EOL completes the decode), so the corrupt delta in row 19 is walked
+        // ONLY by the end-of-data verification, never by the decode. The
+        // corrupt tail settles CORRUPT on every read; a mutant that swallows
+        // corruption in the tail walk concludes a false Done on read 1 (the
+        // mutation evidence in the fix round 3 below).
         run {
-            // TOP-DOWN, 24×20 at n = 3 → 8×7: the kept rows end at image row
-            // 16 — the corrupt delta sits in row 19, the tail ONLY the
-            // verification walks (the decode stops at row 16's ops).
             val bytes = rle8Bmp(width = 24, height = 20, corruptTail = true)
-            val target = ImageSize(8, 7)
+            val target = ImageSize(6, 5)
             val full = ImageDecoder.decode(bufferOf(bytes), DecodeOptions(targetSize = target, incomplete = IncompletePolicy.ACCEPT_PARTIAL))
             assertTrue(!full.isComplete, "the fixture's own corruption surfaces as an incomplete decode")
             val session = ImageDecoder.open(
