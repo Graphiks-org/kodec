@@ -622,14 +622,20 @@ Status PngStream::decode_frame_rgba(uint8_t* dst, size_t size, size_t stride, in
                                    meta.w, meta.h, dims_depth_, dims_color_type_,
                                    metadata_.opaque != 0, &anim_.plte, &anim_.trns,
                                    tight.data(), size_t(meta.w) * 4, &decoded);
-        if (status == Status::OutOfMemory) {  // transient: the caller retries
-            last_decode_rows_ = 0;
-            return status;
+        if (status != Status::OutOfMemory) {
+            const size_t cell = size_t(meta.w) * 4;
+            for (int r = 0; r < meta.h; ++r)
+                std::memcpy(dst + size_t(meta.y + r) * stride + size_t(meta.x) * 4,
+                            tight.data() + size_t(r) * cell, cell);
         }
-        const size_t cell = size_t(meta.w) * 4;
-        for (int r = 0; r < meta.h; ++r)
-            std::memcpy(dst + size_t(meta.y + r) * stride + size_t(meta.x) * 4,
-                        tight.data() + size_t(r) * cell, cell);
+    }
+    /* A transient denial reports ZERO rows in both shapes (aligned: the
+     * decode delivered nothing the retry would not re-produce; the
+     * pre-denial partial count stays inside the engine — the caller
+     * checks *rows only on a settled verdict). */
+    if (status == Status::OutOfMemory) {
+        last_decode_rows_ = 0;
+        return status;
     }
     last_decode_rows_ = status == Status::Success ? height : std::min(decoded, height);
     return status;

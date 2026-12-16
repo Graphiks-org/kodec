@@ -2579,9 +2579,12 @@ c218956e39b956b0052a7b15529a133cb0caf62464ad5d650a54d596bb77b139  row-skip/adam7
 ac60e800394001986269d992fef3ce4564e4ac85844c149d4370fc8f83df26da  row-skip/adam7-cut-p5.png
 d305c8ea24dfd81a018516ead6e35d46b86881cf4eb10f2687d5a30a2fa6004f  row-skip/adam7-cut-p6-mid.png
 9623e13d17fac54beb724e899e0571d27b279e97c654701361479102695e6b87  row-skip/adam7-cut-p6-tail.png
-0c895c38d79a5469fd9bf8da444a194b9486d37b6b8c9688038bc07debfc53d4  row-skip/apng-base.png
-a1d3783bdb5ae818527c3dd0a2ffc94181d8b034edae80c70541538a1353b419  row-skip/apng-cut-fdat-1.png
-ceac42631682cef3c1399ca9c9dabed2363d4b95599a05ebf5036bb75af50a92  row-skip/apng-cut-fdat-3.png
+21c1740f65a4f3563eda35db01652e6b2da3c3d426558396a09006151e97ef7a  row-skip/apng-base.png
+fd7a02a7efaee540c068612de97b75d7ffc0bca527f99819ad0f7ad7e440512b  row-skip/apng-corrupt-fdat.png
+20bb0e3bc4c39417500631496792a297f47a1ef0496cb1adaf96e011c960a57c  row-skip/apng-cut-fdat-0.png
+f10c9e831ff8deb84d84c3176b8150b04aee04d95c2d009785a95716c13d836a  row-skip/apng-cut-fdat-1.png
+00ed33700b2f238aabdd15d35cda8defd3f18d777560cf9fc18d6e7aa70ad3ac  row-skip/apng-cut-fdat-3.png
+9e3343c48f48ed05beb0d119feecbde06e83ab8cb2c0ce924917be96cf964e90  row-skip/apng-cut-fdat-6.png
 f8f9d2524343ba7a8bd2ea165d0d47e45eae72e90c329e4be88c9acf72afabfd  row-skip/tall-base.png
 39d2d3cbd28ccd1b4570423431220b1dcf5757ad92da42676ac2ef51d3f30bc4  row-skip/tall-corrupt-mid.png
 e100f19329ad99c1434eb698eb13c702a578a922dc0a7e14c81ab74db0f59bcb  row-skip/tall-cut-r0.png

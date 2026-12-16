@@ -143,7 +143,23 @@ typedef struct kdc_output {
                              * canvas's global grid, the kept pixels landing
                              * at (dx, dy); the inter-frame composition stays
                              * the consumer's — the frames' rects in
-                             * kdc_frame stay canvas coordinates). Refused
+                             * kdc_frame stay canvas coordinates). The
+                             * sampled ANIMATION is the fcTL-before-IDAT
+                             * layout (the default image is frame 0): the
+                             * factor is transmitted at configure, which the
+                             * session serves once the headers are READY —
+                             * before end of stream. The fdAT-only layout
+                             * (the default image belongs to no frame) cannot
+                             * transmit: the frame-0 identity stays
+                             * undetermined while the streaming session waits
+                             * (the info and the configure hold
+                             * KDC_NEED_INPUT), the identity open at end of
+                             * stream arms with no factor, and the sampled
+                             * intent then refuses with
+                             * KDC_INVALID_ARGUMENT (a changed factor at end
+                             * of stream cannot re-decode) — the truthful
+                             * contract; serving that layout sampled is the
+                             * kodec carried ticket. Refused
                              * KDC_UNSUPPORTED: JPEG (the native scale is the
                              * max_width/max_height N/8 route) and WebP (the
                              * format never samples, animated mux included);

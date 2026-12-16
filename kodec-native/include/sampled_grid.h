@@ -36,6 +36,11 @@ inline int32_t phase_coord(int32_t i, int32_t n, int32_t src_dim) {
  * c, or −1 when the source coordinate c sits off the phase grid (the APNG
  * fdAT mapping §4.5: a rect row/column contributes exactly when its canvas
  * coordinate is a grid coordinate, and its kept pixels land at (dx, dy)).
+ * Domain: c is a CANVAS coordinate — 0 <= c < src_dim (the fcTL geometry
+ * validation guarantees the rect inside the canvas, so every rect
+ * row/column lands in this domain); anything outside it is off-domain and
+ * returns −1 like any off-grid coordinate (a caller passing an
+ * out-of-canvas entry gets "no grid row", never a wrapped index).
  * Uniqueness: phase_coord is strictly increasing until the single tail
  * clamp (two kept rows colliding on the clamped edge needs n <= 1), so for
  * n >= 2 at most one i maps to c — the unclamped rows hit the modular test,
@@ -44,6 +49,7 @@ inline int32_t phase_coord(int32_t i, int32_t n, int32_t src_dim) {
  * same outH−1). Integer arithmetic only; n >= 2 required (n < 2 has no
  * grid). */
 inline int32_t phase_inverse(int32_t c, int32_t n, int32_t src_dim) {
+    if (c < 0 || c >= src_dim) return -1;  // off-domain: not a canvas coordinate
     const int32_t half = n / 2;
     const int32_t out = rounded_dim(src_dim, n);
     if (c >= half && (c - half) % n == 0) {

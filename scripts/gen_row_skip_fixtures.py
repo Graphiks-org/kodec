@@ -89,9 +89,16 @@ committed bytes, exactly like every other generated fixture here).
   apng-base.png       a two-frame APNG on a 12×12 canvas (png.anim.two's
                       layout: fcTL 0 before IDAT — the default image IS
                       frame 0 — fcTL 1 for the rect (4,4,8,8) after IDAT,
-                      one fdAT). The default image's IDAT and the frame's
+                      one fdAT), COLOR TYPE 2 — the OPAQUE base, so the
+                      undecoded kept pixels pin the OPAQUE PREFILL class
+                      (the corpus's RGBA layouts pin the transparent-zero
+                      class). The default image's IDAT and the frame's
                       fdAT each carry per-row Z_SYNC_FLUSH boundaries, so
                       fdAT rect rows are byte-addressable.
+  apng-cut-fdat-0.png the cut after the FIRST fdAT chunk: frame 1's span
+                      holds rect row 0 = canvas row 4 — OFF the phase grid
+                      at n = 2 — the §5.3 "before phaseCoord(0)" class:
+                      TRUNCATED, decoded = 0.
   apng-cut-fdat-1.png the container cut after the second fdAT CHUNK — the
                       frame's datastream is split into per-row fdAT chunks
                       (the animation scan concatenates the COMPLETE chunks,
@@ -107,6 +114,24 @@ committed bytes, exactly like every other generated fixture here).
                       = canvas rows 4..7, of which 5 and 7 sit on the
                       grid — TRUNCATED, decoded = 2, the mid-rect class
                       of the settle matrix.
+  apng-cut-fdat-6.png the cut after the seventh fdAT chunk: rect rows
+                      0..6 = canvas rows 4..10 — at n = 4 the rect's kept
+                      rows (canvas 6, 10) are ALL complete while rect row
+                      7 (canvas 11) never inflated: the frame's source
+                      has not reached fh — TRUNCATED with decoded = 2 =
+                      the rect's FULL kept count at n = 4 (the APNG
+                      queue-truth class; at n = 2 the same cut is a
+                      mid-rect case: canvas 5,7,9 kept → decoded 3).
+  apng-corrupt-fdat.png the otherwise-complete container whose frame's
+                      rect row 5 (canvas row 9, a KEPT row at n = 2)
+                      carries an INVALID FILTER BYTE (7): libpng's
+                      "bad adaptive filter value" is a FATAL png_error in
+                      the frame's synthetic decode (the pixel phase) —
+                      CORRUPT with decoded = 2 (the kept rows 5,7 before
+                      it; the rows after hold the opaque prefill). A
+                      genuine malformed-data corruption, not a
+                      truncation: the corrupted row's own bytes never
+                      materialize.
 """
 from __future__ import annotations
 
@@ -331,22 +356,30 @@ APNG_RECT = (4, 4, 8, 8)  # x, y, w, h — inside the canvas, off the origin
 def apng_fixtures() -> dict:
     canvas = APNG_CANVAS
     rx, ry, rw, rh = APNG_RECT
+    # COLOR TYPE 2 (truecolor RGB — no alpha): the base is OPAQUE, so the
+    # undecoded kept pixels of a truncated/corrupt frame hold the OPAQUE
+    # PREFILL (0,0,0,255) — the settle matrix's opaque-prefill class, the
+    # mutation-visible half of the prefill discipline (the transparent
+    # zero class is the corpus's RGBA layouts').
+    bpp = 3
 
     def fctl(seq: int, x: int, y: int, w: int, h: int, delay=(10, 100)) -> bytes:
         return (struct.pack(">IIIII", seq, w, h, x, y) +
                 struct.pack(">HH", *delay) + bytes([0, 0]))  # dispose 0, blend 0
 
-    def row_stream(w: int, h: int, x_off: int = 0, y_off: int = 0):
-        """One RGBA pixel stream (the default image, or the frame rect):
+    def row_stream(w: int, h: int, x_off: int = 0, y_off: int = 0, bad_filter_row: int = -1):
+        """One pixel stream (the default image, or the frame rect):
         per-row filter-0 rows of LCG(7) noise, Z_SYNC_FLUSH after every
-        row. Returns (payload, per-row offsets)."""
+        row. bad_filter_row: that row's filter byte is 7 (an INVALID
+        filter type — a fatal png_error in the synthetic frame decode;
+        the corruption class). Returns (payload, per-row offsets)."""
         compressor = zlib.compressobj(9, zlib.DEFLATED, 15)
         payload = bytearray(compressor.compress(b""))
         offsets = []
         for y in range(h):
             state = (7 * 65537 + (y + y_off) * 2654435761 + x_off * 97) & 0xFFFFFFFF
-            row = bytearray([0])
-            for _ in range(w * 4):
+            row = bytearray([7 if y == bad_filter_row else 0])
+            for _ in range(w * bpp):
                 state = (state * 1664525 + 1013904223) & 0xFFFFFFFF
                 row.append((state >> 24) & 0xFF)
             payload += compressor.compress(bytes(row))
@@ -356,23 +389,32 @@ def apng_fixtures() -> dict:
         return bytes(payload), offsets
 
     def ihdr(w: int, h: int) -> bytes:
-        # RGBA (color type 6 — the TRANSPARENT-zero prefill class here:
-        # the frame buffers' undecoded pixels stay the facade's zeros).
-        return struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+        # 8-bit truecolor RGB (color type 2 — the decode ADDS alpha 255:
+        # the base is opaque, the prefill class above).
+        return struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
 
     base_payload, base_offsets = row_stream(canvas, canvas)
     rect_payload, rect_offsets = row_stream(rw, rh, x_off=rx, y_off=ry)
+    # The corruption variant: the same frame, rect row 5 (canvas row 9 —
+    # a KEPT row at n = 2) carrying the invalid filter byte. Everything
+    # else byte-identical, so the pin isolates the corruption.
+    corrupt_payload, corrupt_offsets = row_stream(rw, rh, x_off=rx, y_off=ry,
+                                                  bad_filter_row=5)
     # The frame's datastream, split into PER-ROW fdAT chunks: each chunk's
     # payload is the 4-byte sequence number + that row's flushed bytes.
     # The animation scan concatenates the payloads of the COMPLETE chunks
     # (sequence numbers stripped), so a cut after chunk k hands the frame
     # decode exactly k+1 rect rows — the honest row-addressable
     # truncation (png.anim.truncated's own mechanism).
-    row_chunks = []
-    for r in range(rh):
-        begin = 0 if r == 0 else rect_offsets[r - 1]
-        end = len(rect_payload) if r == rh - 1 else rect_offsets[r]  # the last chunk carries the finish
-        row_chunks.append(rect_payload[begin:end])
+    def row_chunks_of(payload: bytes, offsets: list) -> list:
+        chunks = []
+        for r in range(rh):
+            begin = 0 if r == 0 else offsets[r - 1]
+            end = len(payload) if r == rh - 1 else offsets[r]  # the last chunk carries the finish
+            chunks.append(payload[begin:end])
+        return chunks
+
+    row_chunks = row_chunks_of(rect_payload, rect_offsets)
 
     def container(rect_payload_bytes: bytes) -> bytes:
         return (SIGNATURE + chunk(b"IHDR", ihdr(canvas, canvas)) +
@@ -383,8 +425,8 @@ def apng_fixtures() -> dict:
                 chunk(b"fdAT", struct.pack(">I", 2) + rect_payload_bytes) +
                 chunk(b"IEND", b""))
 
-    def fdat_chunks(upto_rows: int) -> bytes:
-        return b"".join(chunk(b"fdAT", struct.pack(">I", 2 + r) + row_chunks[r])
+    def fdat_chunks(upto_rows: int, chunks=None) -> bytes:
+        return b"".join(chunk(b"fdAT", struct.pack(">I", 2 + r) + (chunks or row_chunks)[r])
                         for r in range(upto_rows))
 
     def cut(rect_rows: int) -> bytes:
@@ -399,17 +441,43 @@ def apng_fixtures() -> dict:
                 chunk(b"fcTL", fctl(1, rx, ry, rw, rh, delay=(25, 100))) +
                 fdat_chunks(rect_rows))
 
+    # The corruption container: COMPLETE (the corruption is the point),
+    # the frame's datastream the corruption variant — all 8 per-row
+    # chunks, then IEND.
+    def corrupt_container() -> bytes:
+        return (SIGNATURE + chunk(b"IHDR", ihdr(canvas, canvas)) +
+                chunk(b"acTL", struct.pack(">II", 2, 0)) +
+                chunk(b"fcTL", fctl(0, 0, 0, canvas, canvas)) +
+                chunk(b"IDAT", base_payload) +
+                chunk(b"fcTL", fctl(1, rx, ry, rw, rh, delay=(25, 100))) +
+                fdat_chunks(rh, row_chunks_of(corrupt_payload, corrupt_offsets)) +
+                chunk(b"IEND", b""))
+
     files = {
         "apng-base.png": container(rect_payload),
+        # Rect row 0 = canvas row 4 — OFF the grid at n=2 → decoded 0
+        # (the §5.3 "before phaseCoord(0)" class).
+        "apng-cut-fdat-0.png": cut(1),
         # Rect rows 0..1 = canvas rows 4,5 — row 5 is the first kept row
         # at n=2 → the frame read's decoded count is 1.
         "apng-cut-fdat-1.png": cut(2),
         # Rect rows 0..3 = canvas rows 4..7 — rows 5,7 on the grid →
         # decoded 2.
         "apng-cut-fdat-3.png": cut(4),
+        # Rect rows 0..6 = canvas rows 4..10 — at n=4 the rect's kept
+        # rows (6,10) are ALL done while rect row 7 (canvas 11) is
+        # missing: the queue truth (TRUNCATED, decoded = 2 = the full
+        # kept count at n=4); at n=2 a mid case (rows 5,7,9 → decoded 3).
+        "apng-cut-fdat-6.png": cut(7),
+        # The corruption class: rect row 5's invalid filter byte fires
+        # the frame's pixel phase (CORRUPT), decoded = the kept rows
+        # 5,7 before it.
+        "apng-corrupt-fdat.png": corrupt_container(),
     }
-    for name, rows_count in (("apng-cut-fdat-1.png", 2), ("apng-cut-fdat-3.png", 4)):
-        print(f"  {name}: {rows_count} fdAT rect row chunk(s) complete")
+    for name, rows_count in (("apng-cut-fdat-0.png", 1), ("apng-cut-fdat-1.png", 2),
+                             ("apng-cut-fdat-3.png", 4), ("apng-cut-fdat-6.png", 7),
+                             ("apng-corrupt-fdat.png", 8)):
+        print(f"  {name}: {rows_count} fdAT rect row chunk(s)")
     return files
 
 
