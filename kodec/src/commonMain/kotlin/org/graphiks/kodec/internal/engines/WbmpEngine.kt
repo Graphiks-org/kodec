@@ -122,11 +122,15 @@ internal class WbmpEngine private constructor(
                 row = next
                 if (!tailVerified) {
                     tailVerified = true
+                    // The source cursor advances only past VERIFIED rows (the
+                    // fix round 2's rule): a failing skip leaves it at the
+                    // failing row — every re-read re-attempts the same skip
+                    // and settles truncated again, never a false Done.
                     while (fileRowsConsumed < height) {
-                        fileRowsConsumed++
                         if (!skipBytes(rowBytes.toLong())) {
                             return settle(dst, offset, stride)
                         }
+                        fileRowsConsumed++
                     }
                 }
                 row = outHeight
@@ -216,8 +220,10 @@ internal class WbmpEngine private constructor(
     private fun decodeNextKeptRow(): ByteArray? {
         val keptFileRow = phaseCoord(staging.size, sampleSize, height)
         while (fileRowsConsumed < keptFileRow) {
-            fileRowsConsumed++
+            // The cursor advances only past VERIFIED rows (the fix round 2's
+            // rule): a failing skip leaves it at the failing row.
             if (!skipBytes(rowBytes.toLong())) return null
+            fileRowsConsumed++
         }
         val packedRow = packed ?: ByteArray(rowBytes).also { packed = it }
         var have = 0

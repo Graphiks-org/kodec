@@ -426,14 +426,14 @@ class SampledArbitrationReferenceVsMachineTest {
     // ── the machine vs the reference ────────────────────────────────────────
 
     /** The machine's settled outcome on [bytes]: the status class, the count, the pixels. */
-    private class MachineOutcome(
+    private data class MachineOutcome(
         val complete: Boolean,
         val truncated: Boolean,
         val decodedRows: Int,
         val pixels: ByteArray,
     )
 
-    private fun machineOf(bytes: ByteArray, target: ImageSize): MachineOutcome? {
+    private fun machineOf(bytes: ByteArray, target: ImageSize, label: String): MachineOutcome? {
         val session = try {
             ImageDecoder.open(bufferOf(bytes), DecodeOptions(targetSize = target, incomplete = IncompletePolicy.ACCEPT_PARTIAL))
         } catch (error: ImageDecodingException) {
@@ -443,14 +443,42 @@ class SampledArbitrationReferenceVsMachineTest {
             val size = it.outputSize(0)
             val buffer = ImageBuffer(size)
             try {
-                while (true) {
-                    when (val read = it.read(buffer, 0)) {
-                        is ReadResult.Rows -> continue
-                        is ReadResult.Complete -> return MachineOutcome(true, false, size.height, buffer.pixels.copyOf())
-                        is ReadResult.Incomplete ->
-                            return MachineOutcome(false, read.reason == DecodeError.TRUNCATED, read.decodedRows, buffer.pixels.copyOf())
+                fun drive(): MachineOutcome {
+                    while (true) {
+                        when (val read = it.read(buffer, 0)) {
+                            is ReadResult.Rows -> continue
+                            is ReadResult.Complete -> return MachineOutcome(true, false, size.height, buffer.pixels.copyOf())
+                            is ReadResult.Incomplete ->
+                                return MachineOutcome(false, read.reason == DecodeError.TRUNCATED, read.decodedRows, buffer.pixels.copyOf())
+                        }
                     }
                 }
+                // The first pass drives the frame to its verdict; the second
+                // pass re-arms the same session and must land on the SAME
+                // verdict, the same decoded count and the same bytes (the
+                // engines re-settle truthfully after a restart, T4-B5 — a
+                // flip is a false verdict, the row-skip fix round 2's rule).
+                val first = drive()
+                val firstCopy = buffer.pixels.copyOf()
+                buffer.pixels.fill(0)
+                val second = drive()
+                if (first.truncated != second.truncated || first.complete != second.complete ||
+                    first.decodedRows != second.decodedRows || !first.pixels.contentEquals(second.pixels)
+                ) {
+                    var diff = -1
+                    for (i in firstCopy.indices) {
+                        if (firstCopy[i] != second.pixels[i]) { diff = i; break }
+                    }
+                    fail(
+                        "$label: the re-read flipped the verdict: truncated " +
+                            "${first.truncated}->${second.truncated}, complete " +
+                            "${first.complete}->${second.complete}, decodedRows " +
+                            "${first.decodedRows}->${second.decodedRows}" +
+                            (if (diff >= 0) ", the first differing byte at $diff " +
+                                "(row ${diff / size.width}: ${firstCopy[diff]} -> ${second.pixels[diff]})" else ""),
+                    )
+                }
+                return first
             } finally {
                 buffer.close()
             }
@@ -466,8 +494,8 @@ class SampledArbitrationReferenceVsMachineTest {
         }
         val inner = innerTruth(bytes, label, 0) ?: return 0
         val reference = referenceOf(inner, target, format)
-        val machine = machineOf(bytes, target) ?: return 0
         val where = "$label [${bytes.size}B]"
+        val machine = machineOf(bytes, target, where) ?: return 0
         assertEquals(
             reference.complete, machine.complete,
             "$where: the completion verdicts must agree (reference complete=${reference.complete}, machine=${machine.complete})",
@@ -780,123 +808,173 @@ class SampledArbitrationReferenceVsMachineTest {
      */
     @Test
     fun theTailTruthPinsHold() {
-        // WBMP (a synthesized 9×7 at n = 3 → 3×2): the kept source rows are
-        // {1, 4} — the tail margin (rows 0, 2, 3, 5, 6) is real. The cut at
-        // 14 bytes keeps file rows 0..4: every kept row decoded, the margin
-        // cut — the frame settles truncated with the truthful kept count and
-        // delivers the FULL sampled grid (the pre-fix settle zero-filled from
-        // the pre-call cursor: the whole buffer wiped — red).
+        // ── the WBMP pins (a synthesized 9×7 at n = 3 → 3×2; the kept source
+        // rows are {1, 4}): the settled truth on EVERY read (1, 2, 3 — the
+        // reviewer's round-0 rows reproduce exactly when the source cursor
+        // advances past a failing skip: a later re-verification then passes
+        // and a read concludes a false Done).
         val wbmp = wbmpBytes(9, 7, ByteArray(((9 + 7) / 8) * 7) { (it * 37 + 11).toByte() })
-        val wbmpSession = ImageDecoder.open(
-            bufferOf(wbmp.copyOf(14)),
-            DecodeOptions(targetSize = ImageSize(3, 2), incomplete = IncompletePolicy.ACCEPT_PARTIAL),
-        )
-        wbmpSession.use { session ->
-            assertEquals(ImageSize(3, 2), session.outputSize(0), "the sampled size")
-            val buffer = ImageBuffer(ImageSize(3, 2))
-            try {
-                var incomplete: ReadResult.Incomplete? = null
-                while (true) {
-                    when (val read = session.read(buffer, 0)) {
-                        is ReadResult.Rows -> continue
-                        is ReadResult.Complete -> fail("the tail-cut WBMP must not conclude Done")
-                        is ReadResult.Incomplete -> {
-                            incomplete = read
-                            break
-                        }
+        val wbmpFull = ImageDecoder.decode(bufferOf(wbmp), DecodeOptions(targetSize = ImageSize(3, 2)))
+        val rowBytes3 = 3 * 4
+
+        // (a) The TAIL MARGIN cut (14 bytes: the kept rows decoded, the margin
+        // rows gone) — truncated with the truthful kept count, the FULL grid
+        // delivered, on every read.
+        run {
+            val session = ImageDecoder.open(
+                bufferOf(wbmp.copyOf(14)),
+                DecodeOptions(targetSize = ImageSize(3, 2), incomplete = IncompletePolicy.ACCEPT_PARTIAL),
+            )
+            session.use {
+                assertEquals(ImageSize(3, 2), it.outputSize(0), "the sampled size")
+                val buffer = ImageBuffer(ImageSize(3, 2))
+                try {
+                    for (read in 1..3) {
+                        val incomplete = settleOf(it, buffer, 0, "wbmp margin read$read")
+                        assertEquals(2, incomplete.decodedRows, "wbmp margin read$read: the kept rows decoded")
+                        assertEquals(DecodeError.TRUNCATED, incomplete.reason, "wbmp margin read$read: the stream truth")
+                        assertContentEquals(wbmpFull.pixels, buffer.pixels, "wbmp margin read$read: the kept rows delivered, never zeroed")
                     }
+                } finally {
+                    buffer.close()
                 }
-                assertEquals(2, requireNotNull(incomplete).decodedRows, "the kept rows decoded (the truthful count)")
-                assertEquals(DecodeError.TRUNCATED, incomplete!!.reason, "the tail truncation is the stream truth")
-                // The kept rows it decoded are IN THE BUFFER (never zeroed by
-                // the settle): every pixel equals the full decode's gather.
-                val full = ImageDecoder.decode(bufferOf(wbmp), DecodeOptions(targetSize = ImageSize(3, 2)))
-                assertContentEquals(full.pixels, buffer.pixels, "the kept rows are delivered, never zeroed")
-                // The RE-READ: re-armed (the tail state re-arms with it), the
-                // tail re-verifies — truncated again, byte-identical. (The
-                // pre-fix restart kept the tail state: the re-read concluded
-                // Done — a false Complete — red.)
-                val again = session.readFrame(0)
-                assertTrue(!again.isComplete, "the re-read settles truncated again, never a false Done")
-                assertContentEquals(full.pixels, again.pixels, "the re-read replays the kept rows byte-identically")
-            } finally {
-                buffer.close()
             }
         }
 
-        // BMP bottom-up (rgb24prof, 127×64 at n = 3 → 42×21): the kept image
-        // rows are {1, 4, …, 61}; the cut keeps file rows 0..2 (the image's
-        // bottom rows 63..61) plus 2 bytes of the margin — exactly one kept
-        // row decodes (dy = 20), the tail verification fails at the first
-        // margin row, and the settle lifts the decoded row at its position
-        // with the zero fill beyond.
-        val bmp = fixtureBytes("capture-2026-11/inputs/rgb24prof.bmp")
-        val dataOffset = (bmp[10].toInt() and 0xFF) or ((bmp[11].toInt() and 0xFF) shl 8) or
-            ((bmp[12].toInt() and 0xFF) shl 16) or ((bmp[13].toInt() and 0xFF) shl 24)
-        val stride = ((127 * 24 + 31) / 32) * 4
-        val lastKeptImageRow = 20 * 3 + 1 // 61 — the sampled bottom row
-        val lastKeptFileRow = 64 - 1 - lastKeptImageRow // 2 (the bottom-up mapping)
-        val bmpSession = ImageDecoder.open(
-            bufferOf(bmp.copyOfRange(0, dataOffset + (lastKeptFileRow + 1) * stride + 2)),
-            DecodeOptions(targetSize = ImageSize(42, 21), incomplete = IncompletePolicy.ACCEPT_PARTIAL),
-        )
-        bmpSession.use { session ->
-            assertEquals(ImageSize(42, 21), session.outputSize(0), "the sampled size (the walk's rounded 42×21)")
-            val buffer = ImageBuffer(ImageSize(42, 21))
-            try {
-                var incomplete: ReadResult.Incomplete? = null
-                while (true) {
-                    when (val read = session.read(buffer, 0)) {
-                        is ReadResult.Rows -> continue
-                        is ReadResult.Complete -> fail("the tail-cut BMP must not conclude Done")
-                        is ReadResult.Incomplete -> {
-                            incomplete = read
-                            break
+        // (b) The cut INSIDE THE LAST KEPT ROW (13 bytes: row 4's bytes cut
+        // mid-row) — the last kept row never decodes: truncated with the
+        // earlier kept row's count, the decoded row delivered, the rest of
+        // the lift zero, on every read.
+        run {
+            val session = ImageDecoder.open(
+                bufferOf(wbmp.copyOf(13)),
+                DecodeOptions(targetSize = ImageSize(3, 2), incomplete = IncompletePolicy.ACCEPT_PARTIAL),
+            )
+            session.use {
+                val buffer = ImageBuffer(ImageSize(3, 2))
+                try {
+                    for (read in 1..3) {
+                        val incomplete = settleOf(it, buffer, 0, "wbmp lastkept read$read")
+                        assertEquals(1, incomplete.decodedRows, "wbmp lastkept read$read: the truthful kept count")
+                        assertEquals(DecodeError.TRUNCATED, incomplete.reason, "wbmp lastkept read$read: the stream truth")
+                        assertContentEquals(
+                            wbmpFull.pixels.copyOfRange(0, rowBytes3),
+                            buffer.pixels.copyOfRange(0, rowBytes3),
+                            "wbmp lastkept read$read: the decoded row delivered",
+                        )
+                        for (i in rowBytes3 until buffer.pixels.size) {
+                            assertEquals(0, buffer.pixels[i].toInt(), "wbmp lastkept read$read: the lift stays zero")
                         }
                     }
+                } finally {
+                    buffer.close()
                 }
-                assertEquals(DecodeError.TRUNCATED, incomplete!!.reason, "the tail truncation is the stream truth")
-                assertEquals(1, incomplete.decodedRows, "the truthful kept count (dy = 20 only)")
-                // The decoded row at its position (the settled lift), the
-                // never-decoded rows zero-filled — against the full decode.
-                val full = ImageDecoder.decode(bufferOf(bmp), DecodeOptions(targetSize = ImageSize(42, 21)))
-                val rowBytes = 42 * 4
-                assertContentEquals(
-                    full.pixels.copyOfRange(20 * rowBytes, 21 * rowBytes),
-                    buffer.pixels.copyOfRange(20 * rowBytes, 21 * rowBytes),
-                    "the decoded kept row is delivered at its position",
-                )
-                for (r in 0 until 20) {
-                    for (i in 0 until rowBytes) {
-                        assertEquals(0, buffer.pixels[r * rowBytes + i].toInt(), "row $r: the never-decoded lift stays zero")
+            }
+        }
+
+        // ── the BMP pin (rgb24prof, 127×64 bottom-up at n = 3 → 42×21): the
+        // tail margin cut after the last kept FILE row — exactly one kept row
+        // decodes (dy = 20), the settled lift delivers it at its position
+        // with the zero fill beyond, truncated on every read.
+        run {
+            val bmp = fixtureBytes("capture-2026-11/inputs/rgb24prof.bmp")
+            val dataOffset = (bmp[10].toInt() and 0xFF) or ((bmp[11].toInt() and 0xFF) shl 8) or
+                ((bmp[12].toInt() and 0xFF) shl 16) or ((bmp[13].toInt() and 0xFF) shl 24)
+            val stride = ((127 * 24 + 31) / 32) * 4
+            val lastKeptImageRow = 20 * 3 + 1 // 61 — the sampled bottom row
+            val lastKeptFileRow = 64 - 1 - lastKeptImageRow // 2 (the bottom-up mapping)
+            val full = ImageDecoder.decode(bufferOf(bmp), DecodeOptions(targetSize = ImageSize(42, 21)))
+            val rowBytes = 42 * 4
+            val session = ImageDecoder.open(
+                bufferOf(bmp.copyOfRange(0, dataOffset + (lastKeptFileRow + 1) * stride + 2)),
+                DecodeOptions(targetSize = ImageSize(42, 21), incomplete = IncompletePolicy.ACCEPT_PARTIAL),
+            )
+            session.use {
+                assertEquals(ImageSize(42, 21), it.outputSize(0), "the sampled size (the walk's rounded 42×21)")
+                val buffer = ImageBuffer(ImageSize(42, 21))
+                try {
+                    for (read in 1..3) {
+                        val incomplete = settleOf(it, buffer, 0, "bmp bottom-up read$read")
+                        assertEquals(DecodeError.TRUNCATED, incomplete.reason, "bmp bottom-up read$read: the stream truth")
+                        assertEquals(1, incomplete.decodedRows, "bmp bottom-up read$read: the truthful kept count")
+                        assertContentEquals(
+                            full.pixels.copyOfRange(20 * rowBytes, 21 * rowBytes),
+                            buffer.pixels.copyOfRange(20 * rowBytes, 21 * rowBytes),
+                            "bmp bottom-up read$read: the decoded kept row at its position",
+                        )
+                        for (r in 0 until 20) {
+                            for (i in 0 until rowBytes) {
+                                assertEquals(0, buffer.pixels[r * rowBytes + i].toInt(), "bmp bottom-up read$read: row $r stays zero")
+                            }
+                        }
                     }
+                } finally {
+                    buffer.close()
                 }
-                // The RE-READ: truncated again, byte-identical (the pre-fix
-                // restart kept the tail state — a false Complete).
-                val again = session.readFrame(0)
-                assertTrue(!again.isComplete, "the re-read settles truncated again, never a false Done")
-                assertContentEquals(buffer.pixels, again.pixels, "the re-read replays the partial truth byte-identically")
-            } finally {
-                buffer.close()
+            }
+        }
+
+        // ── the corrupt RLE tail (a synthesized BI_RLE8 whose last row holds a
+        // delta running past the width): the machine corruption PERSISTS
+        // through restart — the corrupt tail settles CORRUPT on every read
+        // (the pre-fix verifyTail skipped its walk on the persistent corrupt
+        // state and concluded a false Done on read 2).
+        run {
+            val bytes = rle8Bmp(width = 24, height = 20, corruptTail = true)
+            val target = ImageSize(12, 10)
+            val full = ImageDecoder.decode(bufferOf(bytes), DecodeOptions(targetSize = target, incomplete = IncompletePolicy.ACCEPT_PARTIAL))
+            val session = ImageDecoder.open(
+                bufferOf(bytes),
+                DecodeOptions(targetSize = target, incomplete = IncompletePolicy.ACCEPT_PARTIAL),
+            )
+            session.use {
+                val buffer = ImageBuffer(target)
+                try {
+                    for (read in 1..3) {
+                        val incomplete = settleOf(it, buffer, 0, "rle corrupt read$read")
+                        assertEquals(DecodeError.CORRUPT, incomplete.reason, "rle corrupt read$read: the corruption persists through restart")
+                        assertEquals(target.height, incomplete.decodedRows, "rle corrupt read$read: the staged rows lift (the RLE convention)")
+                        assertContentEquals(full.pixels, buffer.pixels, "rle corrupt read$read: the re-read replays byte-identically")
+                    }
+                } finally {
+                    buffer.close()
+                }
+            }
+        }
+    }
+
+    /** Drives one settled read of [frame] into [buffer] (through [Incomplete]). */
+    private fun settleOf(session: ImageDecodeSession, buffer: ImageBuffer, frame: Int, label: String): ReadResult.Incomplete {
+        while (true) {
+            when (val read = session.read(buffer, frame)) {
+                is ReadResult.Rows -> continue
+                is ReadResult.Complete -> fail("$label: must not conclude Done")
+                is ReadResult.Incomplete -> return read
             }
         }
     }
 
     /**
-     * The G2 header-block parse pins the trap palette: an 8-bpp DIB entry
-     * whose biClrUsed (the payload offset 32) declares 4 entries, with a TRAP
-     * at the standalone-BMP FILE offset (46) — the file-offset read saw a huge
-     * count, bounded the plan-time cache at it, and the parse over-pulled the
-     * palette past the entry window: refused, and the frame size fell back to
-     * the directory declaration (256×256). The DIB-offset read parses the
-     * truth (8×8).
+     * The G2 header-block parse pins the trap palette — PALETTE-ESSENTIAL:
+     * an 8-bpp DIB entry with a full 256-entry palette (the header block =
+     * 40 + 1024, well past the plan-time minimum of 124) whose biClrUsed
+     * (the payload offset 32) is 0 (the full table), with a TRAP planted
+     * after the palette fill at the standalone-BMP FILE offset (46) — the
+     * trap lives in the palette bytes 6..9, so it CHANGES the decoded colors
+     * (the fixture is palette-essential: bpp ≤ 8, the entries define the
+     * colors). The file-offset read saw a SHORT count, bounded the plan-time
+     * cache at it, and the parse over-pulled the 256-entry palette past that
+     * bound: refused, and the frame size fell back to the directory
+     * declaration (256×256). The DIB-offset read bounds the cache through the
+     * whole header block and parses the truth (8×8), the pixels from the
+     * fixture's own (trap-overlapped) palette.
      */
     @Test
     fun theTrapPaletteEntryParsesTheHeaderBlock() {
         val size = 8
         val xorStride = size // 8 bpp
         val maskStride = ((size + 31) / 32) * 4
-        val paletteEntries = 4
+        val paletteEntries = 256
         val dibSize = 40 + paletteEntries * 4 + xorStride * size + maskStride * size
         val dataOffset = 6 + 16
         val out = ByteArray(dataOffset + dibSize)
@@ -911,12 +989,16 @@ class SampledArbitrationReferenceVsMachineTest {
         putLe16(out, dib + 12, 1)
         putLe16(out, dib + 14, 8) // 8 bpp
         putLe32(out, dib + 16, 0) // BI_RGB (the payload offset 16)
-        putLe32(out, dib + 32, paletteEntries) // biClrUsed (the payload offset 32)
-        putLe32(out, dib + 46, -1) // the TRAP at the file-offset read's position
+        putLe32(out, dib + 32, 0) // biClrUsed (the payload offset 32): the FULL 256-entry table
         for (i in 0 until paletteEntries) {
             val o = dib + 40 + i * 4
-            out[o] = (i * 60).toByte(); out[o + 1] = (i * 60).toByte(); out[o + 2] = (i * 60).toByte(); out[o + 3] = 0xFF.toByte()
+            out[o] = (i * 7).toByte(); out[o + 1] = (i * 13).toByte(); out[o + 2] = (i * 29).toByte(); out[o + 3] = 0xFF.toByte()
         }
+        // The TRAP, planted AFTER the palette fill (it lives in the palette
+        // bytes 6..9 — the file-offset read's biClrUsed position): a SHORT
+        // count — the plan-time cache bounds at the trap, the parse pulls the
+        // real 256-entry palette past it and refuses: the declared fallback.
+        putLe32(out, dib + 46, 1)
         val xor = dib + 40 + paletteEntries * 4
         for (row in 0 until size) {
             for (x in 0 until size) out[xor + row * xorStride + x] = ((row + x) and 0xFF).toByte()
@@ -925,9 +1007,23 @@ class SampledArbitrationReferenceVsMachineTest {
             is EngineOpen.Ready -> (opened.engine as IcoEngine).use { engine ->
                 assertEquals(
                     ImageSize(size, size), engine.frameSize(0),
-                    "the DIB truth (the palette parsed through its own offsets — the file-offset read over-pulled " +
-                        "the palette past the entry window and fell back to the declared 256×256)",
+                    "the DIB truth (the palette parsed through its own offsets — the file-offset read bounded " +
+                        "the plan-time cache at the trap and fell back to the declared 256×256)",
                 )
+                // PALETTE-ESSENTIAL: the decoded pixels come from the fixture's
+                // own (trap-overlapped) palette — the bottom-up delivery row 7
+                // reads file row 0, whose byte at column 1 is the XOR index 1:
+                // palette entry 1's red byte IS the trap (payload 46 = 1, the
+                // fill would have written 29) — the colors change with the
+                // trap, so the pin bites on the colors, not just the geometry.
+                val produced = engine.producedSize(0)
+                val plane = ByteArray(produced.width * 4 * produced.height)
+                assertEquals(EngineStatus.Done, engine.read(0, plane, 0, produced.width * 4, produced.height).status, "the entry decodes")
+                val at = 7 * produced.width * 4 + 1 * 4 // delivery row 7, column 1 → the XOR index 1
+                assertEquals(1, plane[at].toInt() and 0xFF, "the R channel — the TRAP byte itself (payload 46; the fill would write 29)")
+                assertEquals(13, plane[at + 1].toInt() and 0xFF, "the G channel from the fixture's palette entry 1")
+                assertEquals(7, plane[at + 2].toInt() and 0xFF, "the B channel from the fixture's palette entry 1")
+                assertEquals(255, plane[at + 3].toInt() and 0xFF, "the palette alpha")
             }
             is EngineOpen.Refused -> fail("the trap fixture must open: ${opened.detail}")
         }
@@ -947,12 +1043,15 @@ class SampledArbitrationReferenceVsMachineTest {
      * An 8-bpp BI_RLE8 bottom-up BMP: [width]/8 encoded runs per row (distinct
      * indices per row/column), an explicit EOL after each row, a final EOB —
      * the RLE machine's row resolutions are byte-addressable for the sweep.
+     * With [corruptTail] the LAST row's ops hold a delta running past the
+     * width (the machine corruption lands in the tail the verification walks)
+     * and the EOB never arrives.
      */
-    private fun rle8Bmp(width: Int, height: Int): ByteArray {
+    private fun rle8Bmp(width: Int, height: Int, corruptTail: Boolean = false): ByteArray {
         val dataOffset = 14 + 40 + 256 * 4
         val runsPerRow = width / 8
         val rowBytes = runsPerRow * 2 + 2 // the runs + the EOL
-        val rleSize = rowBytes * height + 2 // + the EOB
+        val rleSize = if (corruptTail) rowBytes * (height - 1) + runsPerRow * 2 + 4 else rowBytes * height + 2
         val out = ByteArray(dataOffset + rleSize)
         out[0] = 'B'.code.toByte(); out[1] = 'M'.code.toByte()
         putLe32(out, 2, out.size)
@@ -970,13 +1069,24 @@ class SampledArbitrationReferenceVsMachineTest {
         }
         var at = dataOffset
         for (row in 0 until height) {
+            if (corruptTail && row == height - 1) {
+                // The corrupt tail: one run, then a delta (00 02 dx dy) whose
+                // dx runs the cursor past the width — the machine corruption.
+                out[at++] = 8
+                out[at++] = ((row * 11) and 0xFF).toByte()
+                out[at++] = 0; out[at++] = 2
+                out[at++] = 0x64; out[at++] = 0
+                break
+            }
             for (r in 0 until runsPerRow) {
                 out[at++] = 8
                 out[at++] = ((row * 11 + r * 8) and 0xFF).toByte()
             }
             out[at++] = 0; out[at++] = 0 // the EOL
         }
-        out[at++] = 0; out[at++] = 1 // the EOB
+        if (!corruptTail) {
+            out[at++] = 0; out[at++] = 1 // the EOB
+        }
         return out
     }
 

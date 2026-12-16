@@ -345,18 +345,22 @@ internal class BmpEngine private constructor(
      * stream order; the non-kept ones are skipped on the source (`skipBytes` —
      * the real IO skip, no decode, no allocation), the kept ones decode their
      * kept columns only. The staged set at any moment is exactly the kept rows
-     * the stream delivered so far.
+     * the stream delivered so far. The source cursor advances only past
+     * VERIFIED rows: a failing pull/skip leaves it at the failing row (the
+     * truncation truth persists through restart, the fix round 2's rule).
      */
     private fun decodeUncompressedMore(targetSampledRow: Int): StageResult {
         while (fileRowsConsumed < height) {
-            val fileRow = fileRowsConsumed++
+            val fileRow = fileRowsConsumed
             val imageRow = if (topDown) fileRow else height - 1 - fileRow
             val sampled = rowToSampled[imageRow]
             if (sampled >= 0) {
                 val bytes = pullRowBytes(fileRowStride) ?: return StageResult.EXHAUSTED
+                fileRowsConsumed++
                 if (staging[sampled] == null) staging[sampled] = decodeKeptRow(bytes)
-            } else if (!skipBytes(fileRowStride.toLong())) {
-                return StageResult.EXHAUSTED
+            } else {
+                if (!skipBytes(fileRowStride.toLong())) return StageResult.EXHAUSTED
+                fileRowsConsumed++
             }
             if (staging[targetSampledRow] != null) return StageResult.STAGED
         }
@@ -368,12 +372,21 @@ internal class BmpEngine private constructor(
      * behind the last kept one must exist on the stream — skipped, never
      * decoded. At `sampleSize == 1` every row was kept: the decode itself
      * consumed the whole plane and this returns verified without reading.
+     *
+     * The state machine's rule (the fix round 2): the source cursor advances
+     * only past VERIFIED rows — a failing skip leaves it AT the failing row,
+     * so every re-read re-attempts the same skip and fails again (the
+     * truncation truth persists through restart; a cursor advanced past a
+     * failing skip would let a later re-verification pass and conclude a
+     * false Done). The machine corruption persists identically: a corrupt
+     * tail settles corrupt on every re-read.
      */
     private fun verifyTail(): TailResult {
+        if (rleCorrupt) return TailResult.Corrupt // the machine state persists through restart
         if (rle == 0) {
             while (fileRowsConsumed < height) {
-                fileRowsConsumed++
                 if (!skipBytes(fileRowStride.toLong())) return TailResult.Truncated
+                fileRowsConsumed++
             }
             return TailResult.Verified
         }
@@ -398,7 +411,7 @@ internal class BmpEngine private constructor(
                 else -> {}
             }
         }
-        return TailResult.Verified
+        return if (rleCorrupt) TailResult.Corrupt else TailResult.Verified
     }
 
     /** The outcome of the pre-Done tail verification (the settle matrix §5.3). */
