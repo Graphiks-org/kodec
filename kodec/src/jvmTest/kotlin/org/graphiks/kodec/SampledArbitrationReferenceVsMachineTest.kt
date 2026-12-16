@@ -97,6 +97,10 @@ class SampledArbitrationReferenceVsMachineTest {
     /** The truncation-sweep fixtures (small enough for dense cut sweeps). */
     private val truncationCorpus = listOf(
         "sampled-decode/inputs/baby_tux.png",
+        // The OPAQUE PNG (colortype 2): the machine's truncated tail rows are
+        // the native's opaque prefill (§5.3) — the corner the alpha fixtures
+        // cannot expose (their prefill is transparent zeros either way).
+        "sampled-decode/inputs/mandrill_512.png",
         "images/png.anim.two.png",
         "images/png.anim.statictwin.png",
         "images/ico.mixed.ico",
@@ -555,6 +559,10 @@ class SampledArbitrationReferenceVsMachineTest {
         states += sweepBmpBoundaries("capture-2026-11/inputs/rgb24prof.bmp", bottomUp = true, ::record)
         // BMP top-down.
         states += sweepBmpBoundaries("capture-2026-11/inputs/32bpp-topdown-320x240.bmp", bottomUp = false, ::record)
+        // BMP bottom-up ODD height (33×21): the phase grid's tail member is
+        // CLAMPED (10·2+1 = 21 indexes one past the 21-row source) — the
+        // corner the even-height fixtures cannot expose.
+        states += sweepBmpBoundariesSynthetic(bottomUp = true, ::record)
         // BMP RLE8 (bottom-up, the data-dependent stream: the machine walks
         // every op; the reference resolves the rows the same walk resolved).
         states += sweepRleBoundaries(::record)
@@ -619,6 +627,57 @@ class SampledArbitrationReferenceVsMachineTest {
                 )
             }
             record("BMP ${if (bottomUp) "bottom-up" else "top-down"}", n, states - before)
+        }
+        return states
+    }
+
+    /** A 24-bpp bottom-up BMP, [w]×[h], gradient rows (the sweep's synthetic fixture). */
+    private fun bmp24(w: Int, h: Int): ByteArray {
+        val stride = ((w * 24 + 31) / 32) * 4
+        val dataOffset = 54
+        val out = ByteArray(dataOffset + stride * h)
+        out[0] = 'B'.code.toByte(); out[1] = 'M'.code.toByte()
+        putLe32(out, 2, out.size)
+        putLe32(out, 10, dataOffset)
+        putLe32(out, 14, 40)
+        putLe32(out, 18, w)
+        putLe32(out, 22, h) // positive: bottom-up
+        putLe16(out, 26, 1)
+        putLe16(out, 28, 24)
+        putLe32(out, 30, 0) // BI_RGB
+        for (row in 0 until h) {
+            val at = dataOffset + row * stride
+            for (x in 0 until w) {
+                val o = at + x * 3
+                out[o] = (x * 5).toByte(); out[o + 1] = (row * 7).toByte(); out[o + 2] = ((x + row) and 0xFF).toByte()
+            }
+        }
+        return out
+    }
+
+    /** The synthetic-BMP boundary sweep (the odd-height clamped-member corner). */
+    private fun sweepBmpBoundariesSynthetic(bottomUp: Boolean, record: (String, Int, Int) -> Unit): Int {
+        val width = 33
+        val height = 21
+        val bytes = bmp24(width, height)
+        val dataOffset = 54
+        val stride = ((width * 24 + 31) / 32) * 4
+        var states = 0
+        for (n in listOf(2, 3, 4)) {
+            val before = states
+            val target = targetFor(width, height, n)
+            for (keptImageRow in keptRows(height, n)) {
+                val fileRow = if (bottomUp) height - 1 - keptImageRow else keptImageRow
+                states += arbitrate(
+                    bytes.copyOfRange(0, minOf(dataOffset + (fileRow + 1) * stride, bytes.size)),
+                    target, "bmp33x21 n$n row$keptImageRow",
+                )
+                states += arbitrate(
+                    bytes.copyOfRange(0, minOf(dataOffset + fileRow * stride + stride / 2, bytes.size)),
+                    target, "bmp33x21 n$n midrow$keptImageRow",
+                )
+            }
+            record("BMP bottom-up odd 33×21", n, states - before)
         }
         return states
     }
