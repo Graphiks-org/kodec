@@ -3768,6 +3768,64 @@ static void sampled_settle_matrix(const char* test_data) {
     }
 }
 
+/* The streaming regime (the fix round's N-2 pin): a session fed
+ * INCREMENTALLY — the info polled pre-EOF, the sampled configure served
+ * pre-EOF, rows read before end of stream, the tail pushed between the
+ * reads — delivers byte-identically to the at-EOF resolve (the two regimes
+ * agree: the staging geometry is the transmitted factor's, whichever
+ * regime arms it). */
+static void sampled_streaming_matches_whole(const char* test_data) {
+    const std::string path = std::string(test_data) + "/row-skip/tall-base.png";
+    const std::vector<uint8_t> file = read_file(path.c_str());
+    CHECK(file.size() > 24);
+    // The at-EOF resolve (the oracle).
+    kdc_status status = KDC_NEED_INPUT;
+    int32_t rows = 0, w = 0, h = 0;
+    const std::vector<uint8_t> whole = sampled_whole_read(path, 3, &status, &rows, &w, &h);
+    CHECK(status == KDC_FRAME_DONE && w == 15 && h == 3);
+    // The streaming session: everything short of end of stream.
+    kdc_decoder* d = kdc_decoder_new();
+    CHECK(d != nullptr);
+    const size_t head = file.size() - 24;
+    CHECK(kdc_decoder_push(d, file.data(), head) == KDC_NEED_INPUT);
+    kdc_info info{};
+    CHECK(kdc_decoder_info(d, &info) == KDC_INFO_READY);  // the pre-EOF verdict
+    const kdc_output sampled = sampled_output(3);
+    CHECK(kdc_decoder_configure(d, &sampled) == KDC_INFO_READY);
+    int32_t sw = 0, sh = 0;
+    CHECK(kdc_decoder_output_size(d, &sw, &sh) == KDC_INFO_READY);
+    CHECK(sw == 15 && sh == 3);  // the streaming geometry is the sampled one
+    // Incremental single-row reads BEFORE end of stream: the tail pushes
+    // happen between reads, exactly the binding's lazy-feed shape. The
+    // frame may settle BEFORE the file ends (a static image's rows decide —
+    // the corpus-pinned pre-EOF completion): the settling call may deliver
+    // the last row itself (KDC_ROWS and KDC_FRAME_DONE both carry *rows).
+    std::vector<uint8_t> streamed;
+    uint8_t row[15 * 4];
+    size_t fed = head;
+    for (int guard = 0; guard < 64; ++guard) {
+        const kdc_status st = kdc_decoder_read(d, row, sizeof row, sizeof row, 1, &rows);
+        if (st == KDC_ROWS || st == KDC_FRAME_DONE) {
+            CHECK(rows >= 0 && rows <= 1);
+            streamed.insert(streamed.end(), row,
+                            row + static_cast<size_t>(rows) * sizeof row);
+            if (st == KDC_FRAME_DONE) break;
+            continue;
+        }
+        CHECK(st == KDC_NEED_INPUT);
+        if (fed < file.size()) {  // feed the rest, one 8-byte bite at a time
+            const size_t bite = file.size() - fed < 8 ? file.size() - fed : 8;
+            CHECK(kdc_decoder_push(d, file.data() + fed, bite) == KDC_NEED_INPUT);
+            fed += bite;
+            continue;
+        }
+        kdc_decoder_eof(d);
+    }
+    CHECK(streamed.size() == whole.size());
+    CHECK(streamed == whole);  // the two regimes agree, byte-for-byte
+    kdc_decoder_free(d);
+}
+
 /* The re-configure paths: pre-EOF a changed factor after rows streamed
  * restarts the decode over the retained input (the replay re-arms with the
  * new factor) and lands byte-identical to a fresh session of that factor;
@@ -3839,6 +3897,27 @@ static void sampled_reconfigure_paths(const char* test_data) {
     CHECK(kdc_decoder_read(e, buf.data(), buf.size(), 15 * 4, 3, &rows) == KDC_FRAME_DONE && rows == 3);
     CHECK(buf == fresh3);
     kdc_decoder_free(e);
+    // The symmetric direction (N-3): a session whose settled canvas is the
+    // n=2 sampled grid refuses a change to n=3 the same way — the regime
+    // naming is the header's: the streaming regime's retained input is
+    // released at the end-of-stream open, so no factor change can re-decode.
+    kdc_decoder* g = kdc_decoder_new();
+    CHECK(g != nullptr);
+    CHECK(kdc_decoder_push(g, file.data(), file.size()) == KDC_NEED_INPUT);
+    CHECK(kdc_decoder_info(g, &info) == KDC_INFO_READY);
+    kdc_output g2 = sampled_output(2);
+    CHECK(kdc_decoder_configure(g, &g2) == KDC_INFO_READY);
+    kdc_decoder_eof(g);
+    std::vector<uint8_t> gbuf(23 * 4 * 5, 0);
+    CHECK(kdc_decoder_read(g, gbuf.data(), gbuf.size(), 23 * 4, 5, &rows) == KDC_FRAME_DONE);
+    CHECK(rows == 5);
+    kdc_output g3 = sampled_output(3);
+    CHECK(kdc_decoder_configure(g, &g3) == KDC_INVALID_ARGUMENT);
+    kdc_output g0{};
+    CHECK(kdc_decoder_configure(g, &g0) == KDC_INVALID_ARGUMENT);
+    // The refusals left the terminal state intact: the read repeats it.
+    CHECK(kdc_decoder_read(g, gbuf.data(), gbuf.size(), 23 * 4, 5, &rows) == KDC_FRAME_DONE && rows == 0);
+    kdc_decoder_free(g);
 }
 
 int main(int argc, char** argv) {
@@ -3900,6 +3979,7 @@ int main(int argc, char** argv) {
     sampled_png_matches_the_kotlin_goldens(test_data);
     sampled_settle_matrix(test_data);
     sampled_reconfigure_paths(test_data);
+    sampled_streaming_matches_whole(test_data);
     if (failures) std::printf("kodec_api: %d failure(s)\n", failures);
     else std::printf("kodec_api: OK\n");
     return failures ? 1 : 0;

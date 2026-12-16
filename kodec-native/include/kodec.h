@@ -150,10 +150,19 @@ typedef struct kdc_output {
                              * after the decode armed restarts the decode over
                              * the retained input (PngStream::restart, the
                              * jpeg->decode_reset mirror) before end of stream;
-                             * at end of stream the settled canvas cannot
-                             * re-materialize the skipped rows and the changed
-                             * factor is refused with KDC_INVALID_ARGUMENT
-                             * (the same factor re-configures freely). */
+                             * at end of stream the streaming regime's retained
+                             * input is released (the open), so a changed
+                             * factor cannot re-decode and is refused with
+                             * KDC_INVALID_ARGUMENT (the same factor
+                             * re-configures freely). The settle truth stays
+                             * the SOURCE rows: the rows past the last kept
+                             * one are skipped-but-verified — the decoder
+                             * still inflates every source row and a stream
+                             * truncated in that tail settles
+                             * KDC_TRUNCATED, never a false completion. *rows
+                             * counts DELIVERY rows (the kept rows whose
+                             * source row the decoder completed), never the
+                             * skipped source rows. */
 } kdc_output;
 
 typedef struct kdc_planes { /* 8-bit Y, U, V planes of a JPEG */
