@@ -9,6 +9,7 @@ import org.graphiks.kodec.internal.engines.EngineOpen
 import org.graphiks.kodec.internal.engines.EngineRead
 import org.graphiks.kodec.internal.engines.EngineStatus
 import org.graphiks.kodec.internal.engines.ImageEngine
+import org.graphiks.kodec.internal.engines.Resampler
 import kotlin.time.Duration
 
 /**
@@ -31,7 +32,7 @@ import kotlin.time.Duration
  */
 internal object NativeEmbeddedPngDecoder : EmbeddedPngDecoder {
 
-    override fun open(png: ByteArray): EngineOpen {
+    override fun open(png: ByteArray, target: ImageSize?): EngineOpen {
         val session = try {
             KodecSession.open()
         } catch (error: IllegalStateException) {
@@ -44,13 +45,26 @@ internal object NativeEmbeddedPngDecoder : EmbeddedPngDecoder {
             )
         }
         try {
-            // The window is whole: one push (any chunking, kodec.h), then EOF —
-            // the whole-input regime.
+            // The window is whole: one push (any chunking, kodec.h), then the
+            // headers. The SAMPLED factor must transmit BEFORE end of stream
+            // (the row-skip plan): a PNG session that settles at EOF arms its
+            // canvas at the identity, and a changed factor then refuses (the
+            // task-2 ruling) — so the drive polls first and signals EOF only
+            // when the headers need it, leaving the live session un-armed for
+            // the sampled configure whenever the headers settle on their own.
             if (session.push(png) == Status.OutOfMemory) {
                 return refused(session, EngineStatus.OutOfMemory, "the session refused the embedded PNG payload")
             }
-            session.eof()
-            val info = session.info()
+            var info = session.info()
+            var settledAtEof = false
+            if (info.status == Status.NeedInput) {
+                // The headers never settled on the pushed bytes (a window cut
+                // before the IDAT header): end of stream decides (the v1
+                // shape — the truncated truth maps below).
+                session.eof()
+                settledAtEof = true
+                info = session.info()
+            }
             if (info.status != Status.Success) {
                 return refused(
                     session,
@@ -66,7 +80,24 @@ internal object NativeEmbeddedPngDecoder : EmbeddedPngDecoder {
                 )
             }
             val kdc = requireNotNull(info.value) { "the embedded PNG opened without a payload" }
-            val configured = session.configure(Output(premultiplied = 0))
+            // The sampled intent (the row-skip plan): the divisor from the
+            // embedded PNG's OWN IHDR truth — the same walk, transmitted as
+            // the native `sample_size` (0/1 = the identity configure).
+            val sampleSize = target?.let {
+                Resampler.computeSampleSize(kdc.width, kdc.height, it.width, it.height)
+            } ?: 0
+            if (settledAtEof && sampleSize >= 2) {
+                // The canvas armed at the identity while the headers settled:
+                // a sampled factor cannot transmit (the task-2 ruling — the
+                // truthful unsupported-feature refusal, nothing written).
+                return refused(
+                    session,
+                    EngineStatus.Unsupported,
+                    "the embedded PNG payload settles only at end of stream: the sampled factor " +
+                        "($sampleSize) cannot transmit over the armed identity",
+                )
+            }
+            val configured = session.configure(Output(premultiplied = 0, sampleSize = sampleSize))
             if (configured != Status.Success) {
                 return refused(
                     session,
@@ -79,7 +110,13 @@ internal object NativeEmbeddedPngDecoder : EmbeddedPngDecoder {
                     "the embedded PNG payload did not configure ($configured)",
                 )
             }
-            return EngineOpen.Ready(NativeEmbeddedPngEngine(session, kdc.width, kdc.height))
+            if (!settledAtEof) {
+                // The live session took the factor (the canvas arms at it when
+                // end of stream lands); a truncated payload settles its reads
+                // with the truthful decoded count, exactly the v1 shape.
+                session.eof()
+            }
+            return EngineOpen.Ready(NativeEmbeddedPngEngine(session, kdc.width, kdc.height, sampleSize))
         } catch (error: Throwable) {
             session.close()
             throw error
@@ -151,12 +188,22 @@ internal class NativeEmbeddedPngEngine(
     private val session: KodecSession,
     width: Int,
     height: Int,
+    /**
+     * The transmitted `sample_size` (the row-skip plan; 0/1 = the identity):
+     * the engine's rows are the native sampled grid, `producedSize` answers
+     * the walk's rounded size of the encoded truth — the ICO engine consumes
+     * the produced geometry exactly like a sampled DIB entry's.
+     */
+    private val sampleSize: Int = 0,
 ) : ImageEngine {
 
     override val format: ImageFormat = ImageFormat.PNG
     override val alphaMode: AlphaMode = AlphaMode.UNPREMULTIPLIED
     override val width: Int = width
     override val height: Int = height
+
+    override fun producedSize(frame: Int): ImageSize =
+        Resampler.sampledSize(width, height, maxOf(sampleSize, 1)).let { ImageSize(it.first, it.second) }
 
     private var cursor = 0
     private var latch: EngineStatus? = null
@@ -207,7 +254,8 @@ internal class NativeEmbeddedPngEngine(
     override fun restart(frame: Int) {
         // A fresh read sequence re-arms the native read (the configure re-arm of
         // kodec.h): the delivery cursor returns to row 0, a latched verdict clears.
-        val status = session.configure(Output(premultiplied = 0))
+        // The transmitted sample_size rides along (the same geometry re-arms).
+        val status = session.configure(Output(premultiplied = 0, sampleSize = sampleSize))
         check(status == Status.Success) { "the embedded PNG session did not re-arm ($status)" }
         cursor = 0
         latch = null

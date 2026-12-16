@@ -4,6 +4,7 @@ import kotlinx.io.Buffer
 import kotlinx.io.RawSource
 import org.graphiks.kodec.AlphaMode
 import org.graphiks.kodec.ImageFormat
+import org.graphiks.kodec.ImageSize
 
 /**
  * The WAP WBMP engine (type 0, the only defined WAP bitmap type — WAP-237-WAEMT-20010515-a
@@ -30,12 +31,31 @@ import org.graphiks.kodec.ImageFormat
  * once the stream can make no more progress, terminal repeats with `rows = 0`, and
  * [restart] re-arming (design §6.2: any frame, any order, twice). Decoded rows are
  * staged so a re-armed read re-delivers them byte-identically.
+ *
+ * **The sampled row-skip (the row-skip plan)**: opened with a `target`, the engine
+ * computes the walk's divisor and stages ONLY the kept rows (the phase grid at the
+ * walk's rounded size), each decoding its kept columns only; the non-kept rows are
+ * skipped byte-wise on the source — the real IO/CPU skip the format's flat row layout
+ * affords (design §5.1: memory `~n²`, CPU real). The settle truth stays the full
+ * decode's: the rows behind the last kept one are verified before Done (§5.3), and
+ * the settled count is the kept rows the stream delivered. [SampledEngine] is the
+ * executable reference this machine arbitrates against bit-pour-bit.
  */
 internal class WbmpEngine private constructor(
     private val source: RawSource,
     private val scratch: Buffer,
     override val width: Int,
     override val height: Int,
+    /**
+     * The sampled row-skip divisor (the row-skip plan; 1 = the full decode).
+     * The engine stages ONLY the kept rows (the phase grid `phaseCoord(dy, n,
+     * height)`, the walk's rounded size) and, within a kept row, only the kept
+     * columns; the non-kept rows are skipped on the source (`skipBytes` — the
+     * real IO skip). The staging is `outWidth·4·outHeight`, never the encoded
+     * canvas. `width`/`height` stay the ENCODED canvas; [producedSize] answers
+     * the sampled geometry.
+     */
+    private val sampleSize: Int = 1,
 ) : ImageEngine {
 
     override val format: ImageFormat = ImageFormat.WBMP
@@ -43,17 +63,40 @@ internal class WbmpEngine private constructor(
     /** WBMP type 0 declares no alpha channel (design §6.5: `OPAQUE`). */
     override val alphaMode: AlphaMode = AlphaMode.OPAQUE
 
-    /** The delivery cursor: the next row to hand out in the current read sequence. */
+    /** The delivery cursor: the next PRODUCED row to hand out in the current read sequence. */
     private var row = 0
+
+    /** The sampled geometry: the produced size and the phase column grid. */
+    internal val outWidth: Int = Resampler.roundedDimension(width, sampleSize)
+    internal val outHeight: Int = Resampler.roundedDimension(height, sampleSize)
+    private val keptColumns = IntArray(outWidth) { phaseCoord(it, sampleSize, width) }
+
+    /** The produced (sampled) geometry of the single frame. */
+    override fun producedSize(frame: Int): ImageSize = ImageSize(outWidth, outHeight)
 
     /** The packed byte width of one bitmap row (`ceil(width / 8)`). */
     private val rowBytes = (width + 7) / 8
 
-    /** The pixel bytes of one row (`width × 4`). */
-    private val pixelWidth = width * 4
+    /** The pixel bytes of one produced row (`outWidth × 4`). */
+    private val pixelWidth = outWidth * 4
 
-    /** Decoded rows, retained so a re-armed read re-delivers them byte-identically. */
+    /**
+     * The decoded KEPT rows, in image order (WBMP is top-down: the file rows
+     * and the sampled rows advance together) — `staging[dy]` is the dy-th
+     * kept row. Retained so a re-armed read re-delivers byte-identically.
+     */
     private val staging = ArrayList<ByteArray>()
+
+    /** How many FILE rows the decoder has consumed (kept and skipped alike). */
+    private var fileRowsConsumed = 0
+
+    /**
+     * Whether the tail behind the last kept row was verified (the settle
+     * matrix §5.3 — the bytes after the last kept row must exist before the
+     * frame concludes Done; at `sampleSize == 1` the decode itself consumed
+     * every row and the verification is trivially satisfied).
+     */
+    private var tailVerified = false
 
     /** The latched terminal verdict; repeats with `rows = 0` until [restart]. */
     private var latched: EngineStatus? = null
@@ -68,8 +111,29 @@ internal class WbmpEngine private constructor(
         var written = 0
         while (true) {
             val next = row + written
-            if (next >= height) {
-                row = height
+            if (next >= outHeight) {
+                // The settle matrix §5.3: the rows behind the last kept one
+                // must exist on the stream (the v1 full decode always pulled
+                // them) — a file cut in its bottom margin settles truncated,
+                // never a false Done. The cursor advances FIRST (the rows
+                // this call delivered count toward it): a settled tail
+                // truncation zero-fills only beyond the delivered rows, and
+                // the verdict reports the kept rows actually decoded.
+                row = next
+                if (!tailVerified) {
+                    tailVerified = true
+                    // The source cursor advances only past VERIFIED rows (the
+                    // fix round 2's rule): a failing skip leaves it at the
+                    // failing row — every re-read re-attempts the same skip
+                    // and settles truncated again, never a false Done.
+                    while (fileRowsConsumed < height) {
+                        if (!skipBytes(rowBytes.toLong())) {
+                            return settle(dst, offset, stride)
+                        }
+                        fileRowsConsumed++
+                    }
+                }
+                row = outHeight
                 latched = EngineStatus.Done
                 return EngineRead(EngineStatus.Done, written) // the final delivery
             }
@@ -77,7 +141,7 @@ internal class WbmpEngine private constructor(
                 row = next
                 return EngineRead(EngineStatus.Rows, written) // progress; call again
             }
-            val pixels = if (next < staging.size) staging[next] else decodeNextRow()?.also { staging.add(it) } ?: break
+            val pixels = if (next < staging.size) staging[next] else decodeNextKeptRow() ?: break
             copyRow(pixels, dst, offset + written * stride)
             written++
         }
@@ -91,12 +155,22 @@ internal class WbmpEngine private constructor(
             row += written
             return EngineRead(EngineStatus.Rows, written)
         }
-        val zeroRows = height - row
+        return settle(dst, offset, stride)
+    }
+
+    /**
+     * The settled lift: the remaining PRODUCED rows (the decoded ones from the
+     * staging, the never-decoded ones zero-filled) and the verdict reporting
+     * the DECODED-row count — in the SAMPLED space (the kept rows the stream
+     * delivered; a skipped row is never counted, the settle matrix §5.3).
+     */
+    private fun settle(dst: ByteArray, offset: Int, stride: Int): EngineRead {
+        val zeroRows = outHeight - row
         for (r in 0 until zeroRows) {
             val start = offset + r * stride
             for (i in 0 until pixelWidth) dst[start + i] = 0
         }
-        row = height
+        row = outHeight
         latched = EngineStatus.IncompleteInput
         return EngineRead(EngineStatus.IncompleteInput, staging.size)
     }
@@ -105,9 +179,13 @@ internal class WbmpEngine private constructor(
         if (frame != 0) return // single-frame engine: the driver guards the range
         // Re-arm (design §6.2): the cursor returns to row 0 and a latched verdict is
         // cleared; the staging is retained so the re-armed read re-delivers the decoded
-        // rows byte-identically (the same truth the first delivery reported).
+        // rows byte-identically (the same truth the first delivery reported). The TAIL
+        // state re-arms with it (the row-skip plan): a tail-truncated frame re-verifies
+        // on the re-read and settles truncated again — never a false Done (T4-B5: the
+        // re-read re-settles truthfully).
         row = 0
         latched = null
+        tailVerified = false
     }
 
     override fun close() {
@@ -115,13 +193,38 @@ internal class WbmpEngine private constructor(
         scratch.clear()
     }
 
+    /**
+     * The staged footprint in bytes (the row-skip plan's memory-budget probe):
+     * the decoded KEPT rows — `outWidth·4·outHeight` at most, never the
+     * encoded canvas.
+     */
+    internal val stagedBytes: Long
+        get() {
+            var total = 0L
+            for (row in staging) total += row.size
+            return total
+        }
+
     /** Places one staged row at [start]. */
     private fun copyRow(pixels: ByteArray, dst: ByteArray, start: Int) {
         pixels.copyInto(dst, start, 0, pixelWidth)
     }
 
-    /** Pulls the next packed row from the source, decodes it into the staging; `null` on drain. */
-    private fun decodeNextRow(): ByteArray? {
+    /**
+     * Pulls packed rows from the source, skipping the non-kept ones on the
+     * stream, until the NEXT kept row decodes into the staging (`null` on
+     * drain). WBMP is top-down: the dy-th kept row is the file row
+     * `phaseCoord(dy, sampleSize, height)` — the rows before it are skipped
+     * byte-wise (`rowBytes` each, no decode, no allocation).
+     */
+    private fun decodeNextKeptRow(): ByteArray? {
+        val keptFileRow = phaseCoord(staging.size, sampleSize, height)
+        while (fileRowsConsumed < keptFileRow) {
+            // The cursor advances only past VERIFIED rows (the fix round 2's
+            // rule): a failing skip leaves it at the failing row.
+            if (!skipBytes(rowBytes.toLong())) return null
+            fileRowsConsumed++
+        }
         val packedRow = packed ?: ByteArray(rowBytes).also { packed = it }
         var have = 0
         while (have < rowBytes) {
@@ -130,10 +233,12 @@ internal class WbmpEngine private constructor(
             if (n <= 0L) return null
             have += n.toInt()
         }
+        fileRowsConsumed++
         val pixels = ByteArray(pixelWidth)
         var o = 0
-        for (p in 0 until width) {
-            val bit = (packedRow[p ushr 3].toInt() shr (7 - (p and 7))) and 1
+        for (dx in 0 until outWidth) {
+            val p = keptColumns[dx]
+            val bit = (packedRow[p shr 3].toInt() shr (7 - (p and 7))) and 1
             if (bit == 1) {
                 pixels[o] = -1; pixels[o + 1] = -1; pixels[o + 2] = -1 // white
             } else {
@@ -142,7 +247,20 @@ internal class WbmpEngine private constructor(
             pixels[o + 3] = -1 // opaque
             o += 4
         }
+        staging.add(pixels)
         return pixels
+    }
+
+    /** Discards exactly [count] bytes through the scratch; `false` at a short read. */
+    private fun skipBytes(count: Long): Boolean {
+        var remaining = count
+        while (remaining > 0L) {
+            if (scratch.size == 0L && refill() == 0L) return false
+            val take = minOf(remaining, scratch.size)
+            scratch.skip(take)
+            remaining -= take
+        }
+        return true
     }
 
     /** Refills the scratch from the source; kotlinx-io moves at most one segment per call. */
@@ -170,9 +288,11 @@ internal class WbmpEngine private constructor(
         /**
          * Opens the stream: parses the header (the D6 header-only read — the bitmap
          * streams at [read]) and refuses with the engine's verdict vocabulary when the
-         * stream is truncated, malformed, unsupported or oversized.
+         * stream is truncated, malformed, unsupported or oversized. [target] is the
+         * sampled intent (the row-skip plan): the divisor is computed from the header's
+         * own geometry, 1 = the identity (the full decode).
          */
-        fun open(source: RawSource, scratch: Buffer): EngineOpen {
+        fun open(source: RawSource, scratch: Buffer, target: ImageSize? = null): EngineOpen {
             val reader = PullReader(source, scratch)
             val type = reader.uintvar()
                 ?: return EngineOpen.Refused(EngineStatus.IncompleteInput, "the WBMP type field is truncated")
@@ -216,7 +336,12 @@ internal class WbmpEngine private constructor(
                     "the WBMP geometry $width×$height exceeds the engine's absolute envelope ($ABSOLUTE_DIMENSION)",
                 )
             }
-            return EngineOpen.Ready(WbmpEngine(source, scratch, width.toInt(), height.toInt()))
+            return EngineOpen.Ready(
+                WbmpEngine(
+                    source, scratch, width.toInt(), height.toInt(),
+                    sampleSize = target?.let { Resampler.computeSampleSize(width.toInt(), height.toInt(), it.width, it.height) } ?: 1,
+                ),
+            )
         }
 
         /**

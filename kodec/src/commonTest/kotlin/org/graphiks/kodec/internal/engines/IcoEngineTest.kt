@@ -503,7 +503,7 @@ class IcoEngineTest {
         // internals, invalid bytes, limits) settles the entry with the mapped
         // verdict, the other frames untouched.
         val png = icoPngEntryBytes(2, 2)
-        val refusing = EmbeddedPngDecoder { _ ->
+        val refusing = EmbeddedPngDecoder { _, _ ->
             EngineOpen.Refused(EngineStatus.InvalidInput, "the embedded PNG payload is corrupt")
         }
         val engine = icoOpenWith(

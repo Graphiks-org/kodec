@@ -450,24 +450,41 @@ class SampledDecodeTest {
         }
     }
 
-    // ── APNG: the animated refusal ──────────────────────────────────────────
+    // ── APNG: the animated native row-skip route ────────────────────────────
 
     @Test
-    fun animatedPngRefusesTheSampledIntent() {
-        // The intent on an animated PNG refuses at open, naming the
-        // limitation — never a half-sampled composition. The same image
-        // without the intent opens fine (the refusal is the intent's).
+    fun animatedPngRidesTheNativeSampledRoute() {
+        // png.anim.two.png is a 12×12 canvas with a full-frame default image
+        // and an 8×8 rect at (4, 4). The target 5×5 walks to n = 2 (the
+        // rounded 6×6); the target 8×8 would be the walk's identity (a 12×12
+        // canvas cannot serve 8×8: the divisor 1 answers 12×12 ≥ 8×8).
         val bytes = fixtureBytes("images/png.anim.two.png")
-        val thrown = assertFailsWith<ImageDecodingException> {
-            ImageDecoder.open(bufferOf(bytes), DecodeOptions(targetSize = ImageSize(100, 100)))
-        }
-        assertEquals(DecodeError.UNSUPPORTED_FEATURE, thrown.reason)
-        assertTrue(
-            thrown.message!!.contains("animated PNG"),
-            "the refusal must name the limitation: ${thrown.message}",
-        )
-        ImageDecoder.open(bufferOf(bytes)).use { session ->
-            assertEquals(2, session.info.frameCount, "the control: the animation opens without the intent")
+        val full = ImageDecoder.decode(bufferOf(bytes))
+        assertEquals(ImageSize(12, 12), full.size)
+        ImageDecoder.open(bufferOf(bytes), DecodeOptions(targetSize = ImageSize(5, 5))).use { session ->
+            assertEquals(ImageSize(12, 12), session.info.size, "ImageInfo.size stays the ENCODED canvas")
+            assertEquals(2, session.info.frameCount)
+            assertEquals(ImageSize(6, 6), session.outputSize(0), "frame 0: the sampled canvas")
+            assertEquals(ImageSize(6, 6), session.outputSize(1), "frame 1: the same sampled canvas")
+            val buffer = ImageBuffer(ImageSize(6, 6))
+            session.read(buffer, 0)
+            // Frame 0's sampled pixels are the phase grid of the full frame:
+            // pixel (x, y) is the canvas pixel (2x+1, 2y+1) (the tail clamps).
+            for (y in listOf(0, 3, 5)) {
+                val sourceY = minOf(y * 2 + 1, 11)
+                for (x in listOf(0, 2, 5)) {
+                    val sourceX = minOf(x * 2 + 1, 11)
+                    val s = (sourceY * 12 + sourceX) * 4
+                    val d = (y * 6 + x) * 4
+                    for (c in 0 until 4) {
+                        assertEquals(
+                            full.pixels[s + c],
+                            buffer.pixels[d + c],
+                            "frame 0 pixel ($x,$y) channel $c must gather the canvas pixel ($sourceX,$sourceY)",
+                        )
+                    }
+                }
+            }
         }
     }
 

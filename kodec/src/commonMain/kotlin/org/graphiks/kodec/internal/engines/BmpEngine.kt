@@ -4,6 +4,7 @@ import kotlinx.io.Buffer
 import kotlinx.io.RawSource
 import org.graphiks.kodec.AlphaMode
 import org.graphiks.kodec.ImageFormat
+import org.graphiks.kodec.ImageSize
 
 /**
  * The BMP engine over the DIB header variants BITMAPCOREHEADER (12), BITMAPINFOHEADER
@@ -49,6 +50,20 @@ import org.graphiks.kodec.ImageFormat
  * [restart] re-arming (design §6.2). Decoded rows are staged so a re-armed read
  * re-delivers them byte-identically. Corruption (a delta running past the row width,
  * an exhausted RLE operation budget) settles `InvalidInput` with the decoded count.
+ *
+ * **The sampled row-skip (the row-skip plan)**: opened with a `target`, the engine
+ * computes the walk's divisor and stages ONLY the kept rows/columns (the phase grid
+ * at the walk's rounded size — the memory budget drops from `width·4·height` to
+ * `outWidth·4·outHeight`). The uncompressed rows skip the non-kept file rows on the
+ * source (the real IO/CPU skip, top-down and bottom-up alike — the phase grid anchors
+ * in IMAGE coordinates, design §4.3); the RLE machine still walks every op (the
+ * truncation/corruption truth is the full stream's) but paints kept rows only; the
+ * embedded AND mask pulls every mask row and applies the kept pixels only. The
+ * settle truth stays the full decode's: the file rows behind the last kept one are
+ * verified before Done (§5.3 — a cut bottom margin settles truncated, never a false
+ * Done), and the decoded counts live in the sampled space. [SampledEngine] (the full
+ * decode + the Kotlin gather) is the executable reference this machine arbitrates
+ * against bit-pour-bit.
  */
 internal class BmpEngine private constructor(
     private val source: RawSource,
@@ -63,6 +78,18 @@ internal class BmpEngine private constructor(
     private val palette: IntArray,
     private val masks: ChannelMasks?,
     private val embedded: Boolean = false,
+    /**
+     * The sampled row-skip divisor (the row-skip plan; 1 = the full decode).
+     * The engine stages ONLY the kept rows (the phase grid `phaseCoord(dy, n,
+     * height)`, the walk's rounded size) and, within a kept row, only the kept
+     * columns — the staging materializes at `outW·4·outH` instead of
+     * `width·4·height`. The non-kept rows are skipped on the stream (the real
+     * IO/CPU skip for the uncompressed rows) and the RLE machine still walks
+     * every op (the truncation truth stays the full stream's), painting kept
+     * rows only. `width`/`height` stay the ENCODED canvas; [producedSize]
+     * answers the sampled geometry.
+     */
+    private val sampleSize: Int = 1,
 ) : ImageEngine {
 
     override val format: ImageFormat = ImageFormat.BMP
@@ -71,24 +98,57 @@ internal class BmpEngine private constructor(
     internal val bitsPerPixel: Int get() = bpp
 
     /**
+     * The sampled grid: the produced geometry (the walk's rounded size, the
+     * same `rounded_dim` the native uses, sampled_grid.h) and the phase maps
+     * — the image row ↔ sampled-row index and the encoded column ↔ sampled-
+     * column index (`-1` = not kept). At `sampleSize == 1` both maps are the
+     * identity: every shape below runs the v1 code path exactly.
+     */
+    internal val outWidth: Int = Resampler.roundedDimension(width, sampleSize)
+    internal val outHeight: Int = Resampler.roundedDimension(height, sampleSize)
+    private val rowToSampled = IntArray(height) { -1 }
+    private val columnToSampled = IntArray(width) { -1 }
+
+    init {
+        for (dy in 0 until outHeight) rowToSampled[phaseCoord(dy, sampleSize, height)] = dy
+        for (dx in 0 until outWidth) columnToSampled[phaseCoord(dx, sampleSize, width)] = dx
+    }
+
+    /** The produced (sampled) geometry of the single frame. */
+    override fun producedSize(frame: Int): ImageSize = ImageSize(outWidth, outHeight)
+
+    /**
      * Embedded-ICO state: the AND mask (1 bpp, 32-bit-padded rows, XOR row order) is
      * pulled after the last XOR row and applied to the staging before any row is
      * delivered (32-bpp entries carry a real alpha channel and ignore their mask).
      */
-    private val andMaskBytes = (((width + 31L) / 32L) * 4L * height).toInt()
     private var frameResolved = false
 
-    /** The delivery cursor (image rows handed out in the current read sequence). */
+    /** The delivery cursor (produced rows handed out in the current read sequence). */
     private var row = 0
 
-    /** The pixel bytes of one row (`width × 4`). */
-    private val pixelWidth = width * 4
+    /** The pixel bytes of one produced row (`outWidth × 4`). */
+    private val pixelWidth = outWidth * 4
 
-    /** Decoded rows by IMAGE index (`null` = not decoded yet); retained for re-arms. */
-    private val staging = arrayOfNulls<ByteArray>(height)
+    /**
+     * Decoded KEPT rows by SAMPLED index (`null` = not decoded yet); retained
+     * for re-arms. The staging is `outHeight` rows of `outWidth` pixels — the
+     * sampled staging envelope (the row-skip plan's memory budget), never the
+     * encoded canvas.
+     */
+    private val staging = arrayOfNulls<ByteArray>(outHeight)
 
     /** How many FILE rows the uncompressed decoder has consumed. */
     private var fileRowsConsumed = 0
+
+    /**
+     * Whether the pixel-plane tail behind the last kept row was verified
+     * (the settle matrix §5.3: the bytes after the last kept row must exist
+     * before the frame concludes Done — a file cut in its bottom margin never
+     * turns falsely Done; at `sampleSize == 1` every row is kept and the
+     * verification is trivially satisfied by the decode itself).
+     */
+    private var tailVerified = false
 
     /** The latched terminal verdict; repeats with `rows = 0` until [restart]. */
     private var latched: EngineStatus? = null
@@ -102,6 +162,14 @@ internal class BmpEngine private constructor(
     private var rleCorrupt = false
     private var rleBudget = 0L
     private var pendingFileRow = 0
+
+    /**
+     * Whether the machine has begun the row at [pendingFileRow] (an op arrived
+     * for it). A KEPT row allocates [pendingRow] (sampled width) at the start;
+     * a skipped row runs pending with `pendingRow = null` — the machine walks,
+     * nothing materializes.
+     */
+    private var pendingStarted = false
     private var pendingRow: ByteArray? = null
 
     override fun read(frame: Int, dst: ByteArray, offset: Int, stride: Int, maxRows: Int): EngineRead {
@@ -115,21 +183,32 @@ internal class BmpEngine private constructor(
             // `row` stays 0: the rows serve after the mask.)
             frameResolved = true
             var target = 0
-            while (target < height) {
+            while (target < outHeight) {
                 when (decodeMore(target)) {
                     StageResult.STAGED -> target++
                     StageResult.EXHAUSTED -> return settle(dst, offset, stride, EngineStatus.IncompleteInput)
                     StageResult.CORRUPT -> return settle(dst, offset, stride, EngineStatus.InvalidInput)
                 }
             }
+            // The XOR plane's tail behind the last kept row must be consumed
+            // BEFORE the AND mask pulls (the mask trails the XOR rows on the
+            // stream — pulling early would read XOR bytes as mask bits). The
+            // same settle-matrix truth as the standalone tail verification;
+            // idempotent (a later Done-time call finds nothing left).
+            when (verifyTail()) {
+                TailResult.Verified -> {}
+                TailResult.Truncated -> return settle(dst, offset, stride, EngineStatus.IncompleteInput)
+                TailResult.Corrupt -> return settle(dst, offset, stride, EngineStatus.InvalidInput)
+            }
+            tailVerified = true
             if (bitsPerPixel != 32) {
                 // The AND mask trails the XOR rows on the stream; a truncated mask
                 // applies the complete rows it holds (parity with the predecessor's
                 // decodeIcoMask early-return) and the frame settles IncompleteInput
-                // with the DECODED-row count.
-                val mask = pullBytesAtMost(andMaskBytes)
-                applyAndMask(mask)
-                if (mask.size < andMaskBytes) {
+                // with the DECODED-row count. The mask rows are pulled row-wise and
+                // applied to the KEPT rows/columns only — the sampled grid decides
+                // what decodes, the stream decides what existed.
+                if (!applyAndMaskStreaming()) {
                     return settle(dst, offset, stride, EngineStatus.IncompleteInput)
                 }
             }
@@ -137,8 +216,25 @@ internal class BmpEngine private constructor(
         var written = 0
         while (true) {
             val next = row + written
-            if (next >= height) {
-                row = height
+            if (next >= outHeight) {
+                // The settle matrix §5.3: before the frame concludes Done, the
+                // pixel-plane tail behind the last kept row must exist on the
+                // stream (the v1 full decode always staged it — the parity rule;
+                // a file cut in its bottom margin settles truncated, never a
+                // false Done). The cursor advances FIRST (the rows this call
+                // delivered count toward it): a settled tail truncation
+                // zero-fills only beyond the delivered rows, and the verdict
+                // reports the kept rows actually decoded.
+                row = next
+                if (!tailVerified) {
+                    tailVerified = true
+                    when (verifyTail()) {
+                        TailResult.Verified -> {}
+                        TailResult.Truncated -> return settle(dst, offset, stride, EngineStatus.IncompleteInput)
+                        TailResult.Corrupt -> return settle(dst, offset, stride, EngineStatus.InvalidInput)
+                    }
+                }
+                row = outHeight
                 latched = EngineStatus.Done
                 return EngineRead(EngineStatus.Done, written) // the final delivery
             }
@@ -168,15 +264,15 @@ internal class BmpEngine private constructor(
     }
 
     /**
-     * The settled lift (the native whole-input semantics): writes every remaining row
-     * at its position — the decoded ones from the staging, the never-decoded ones as
-     * zero fill — and the verdict reports the DECODED-row count (the native whole-input
-     * `*rows = region_delivered`), so the whole-input driver regime lands on the
-     * truthful decodedRows through the settled() formula.
+     * The settled lift (the native whole-input semantics): writes every remaining
+     * PRODUCED row at its position — the decoded ones from the staging, the
+     * never-decoded ones as zero fill — and the verdict reports the DECODED-row
+     * count (the native whole-input `*rows = region_delivered`), so the whole-input
+     * driver regime lands on the truthful decodedRows through the settled() formula.
      */
     private fun settle(dst: ByteArray, offset: Int, stride: Int, verdict: EngineStatus): EngineRead {
         var placed = 0
-        for (idx in row until height) {
+        for (idx in row until outHeight) {
             val start = offset + placed * stride
             val pixels = staging[idx]
             if (pixels != null) {
@@ -187,52 +283,197 @@ internal class BmpEngine private constructor(
             placed++
         }
         val decoded = decodedRowCount()
-        row = height
+        row = outHeight
         latched = verdict
         // The orientation truth: a bottom-up truncation decodes a BOTTOM suffix
         // (file rows fill slots height−1−f) — no decoded row is contiguous from
-        // the top; a top-down truncation is a true top prefix.
+        // the top; a top-down truncation is a true top prefix. In the SAMPLED
+        // space the same rule holds: the kept rows of a bottom-up file decode
+        // from the sampled bottom (dy = outHeight−1 downward).
         return EngineRead(verdict, decoded, if (topDown) decoded else 0)
     }
 
-    /** The decoded-row truth at this moment: staged image rows (each counted once). */
+    /** The decoded-row truth at this moment: staged produced rows (each counted once). */
     private fun decodedRowCount(): Int = staging.count { it != null }
 
     override fun restart(frame: Int) {
         if (frame != 0) return // single-frame engine: the driver guards the range
         // Re-arm (design §6.2): the cursor returns to row 0 and a latched verdict is
         // cleared; the staging is retained so the re-armed read re-delivers the decoded
-        // rows byte-identically.
+        // rows byte-identically. The TAIL state re-arms with it (the row-skip plan): a
+        // tail-truncated frame re-verifies on the re-read and settles truncated again —
+        // never a false Done (T4-B5: the re-read re-settles truthfully). The
+        // verification itself is idempotent on a completed plane (nothing left to
+        // skip/walk) and truthful on a cut one (the skip/walk fails again).
         row = 0
         latched = null
+        tailVerified = false
     }
 
     override fun close() {
         scratch.clear()
     }
 
-    /** Stages the pixel row for [targetImageRow] (or reports why it cannot). */
-    private fun decodeMore(targetImageRow: Int): StageResult {
-        if (targetImageRow < height && staging[targetImageRow] != null) return StageResult.STAGED
-        return if (rle == 0) decodeUncompressedMore(targetImageRow) else decodeRleMore(targetImageRow)
+    /**
+     * The staged footprint in bytes (the row-skip plan's memory-budget probe):
+     * the staged KEPT rows plus the pending RLE row and the shared black fill —
+     * the engine's whole pixel materialization. The sampled engine holds
+     * `outWidth·4·outHeight` (+ at most one pending row), never the encoded
+     * canvas; the memory-budget suite measures this against `4·width·height`.
+     */
+    internal val stagedBytes: Long
+        get() {
+            var total = 0L
+            for (row in staging) if (row != null) total += row.size
+            pendingRow?.let { total += it.size }
+            sharedBlackFill?.let { total += it.size }
+            return total
+        }
+
+    /** Stages the pixel row for [targetSampledRow] (or reports why it cannot). */
+    private fun decodeMore(targetSampledRow: Int): StageResult {
+        if (targetSampledRow < outHeight && staging[targetSampledRow] != null) return StageResult.STAGED
+        return if (rle == 0) decodeUncompressedMore(targetSampledRow) else decodeRleMore(targetSampledRow)
     }
 
     private enum class StageResult { STAGED, EXHAUSTED, CORRUPT }
 
     // ── uncompressed rows ───────────────────────────────────────────────────
 
-    private fun decodeUncompressedMore(targetImageRow: Int): StageResult {
+    /**
+     * Stages the KEPT row for [targetSampledRow]: the file rows advance in
+     * stream order; the non-kept ones are skipped on the source (`skipBytes` —
+     * the real IO skip, no decode, no allocation), the kept ones decode their
+     * kept columns only. The staged set at any moment is exactly the kept rows
+     * the stream delivered so far. The source cursor advances only past
+     * VERIFIED rows: a failing pull/skip leaves it at the failing row (the
+     * truncation truth persists through restart, the fix round 2's rule).
+     */
+    private fun decodeUncompressedMore(targetSampledRow: Int): StageResult {
         while (fileRowsConsumed < height) {
-            val fileRow = fileRowsConsumed++
-            val slot = if (topDown) fileRow else height - 1 - fileRow
-            if (staging[slot] == null) {
+            val fileRow = fileRowsConsumed
+            val imageRow = if (topDown) fileRow else height - 1 - fileRow
+            val sampled = rowToSampled[imageRow]
+            if (sampled >= 0) {
                 val bytes = pullRowBytes(fileRowStride) ?: return StageResult.EXHAUSTED
-                staging[slot] = decodePixels(bytes, 0, fileRowStride)
+                fileRowsConsumed++
+                if (staging[sampled] == null) staging[sampled] = decodeKeptRow(bytes)
+            } else {
+                if (!skipBytes(fileRowStride.toLong())) return StageResult.EXHAUSTED
+                fileRowsConsumed++
             }
-            if (staging[targetImageRow] != null) return StageResult.STAGED
+            if (staging[targetSampledRow] != null) return StageResult.STAGED
         }
         return StageResult.EXHAUSTED
     }
+
+    /**
+     * The tail check before Done (the settle matrix §5.3): the file rows
+     * behind the last kept one must exist on the stream — skipped, never
+     * decoded. At `sampleSize == 1` every row was kept: the decode itself
+     * consumed the whole plane and this returns verified without reading.
+     *
+     * The state machine's rule (the fix round 2): the source cursor advances
+     * only past VERIFIED rows — a failing skip leaves it AT the failing row,
+     * so every re-read re-attempts the same skip and fails again (the
+     * truncation truth persists through restart; a cursor advanced past a
+     * failing skip would let a later re-verification pass and conclude a
+     * false Done). The machine corruption persists identically: a corrupt
+     * tail settles corrupt on every re-read.
+     */
+    private fun verifyTail(): TailResult {
+        if (rleCorrupt) return TailResult.Corrupt // the machine state persists through restart
+        if (rle == 0) {
+            while (fileRowsConsumed < height) {
+                if (!skipBytes(fileRowStride.toLong())) return TailResult.Truncated
+                fileRowsConsumed++
+            }
+            return TailResult.Verified
+        }
+        // The RLE machine still has ops to walk (rows behind the last kept one
+        // resolve at their end ops, exactly the rows the v1 decode staged):
+        // drive it to its end; a data end mid-row is the truncation, a machine
+        // corruption is the corruption.
+        rleBudget = 1024L + width.toLong() * height * 2L + height * 8L
+        while (!rleDone && !rleCorrupt && rleY < height) {
+            if (--rleBudget < 0L) {
+                rleCorrupt = true
+                stagePending()
+                return TailResult.Corrupt
+            }
+            when (rleStep()) {
+                RleStep.DataEnd -> return TailResult.Truncated
+                RleStep.Corrupt -> {
+                    rleCorrupt = true
+                    stagePending()
+                    return TailResult.Corrupt
+                }
+                else -> {}
+            }
+        }
+        return if (rleCorrupt) TailResult.Corrupt else TailResult.Verified
+    }
+
+    /** The outcome of the pre-Done tail verification (the settle matrix §5.3). */
+    private enum class TailResult { Verified, Truncated, Corrupt }
+
+    /** Discards exactly [count] bytes through the scratch; `false` at a short read. */
+    private fun skipBytes(count: Long): Boolean {
+        var remaining = count
+        while (remaining > 0L) {
+            if (scratch.size == 0L && refill() == 0L) return false
+            val take = minOf(remaining, scratch.size)
+            scratch.skip(take)
+            remaining -= take
+        }
+        return true
+    }
+
+    /**
+     * Expands one file row into the KEPT columns only: the sampled row of
+     * `outWidth` pixels at the phase columns (`phaseCoord(dx, n, width)`).
+     * The per-pixel formulas are the full decode's, applied to the grid —
+     * the v1 extraction (full row, then `gatherRgba`) minus the full-row
+     * materialization.
+     */
+    private fun decodeKeptRow(bytes: ByteArray): ByteArray {
+        val row = ByteArray(pixelWidth)
+        for (dx in 0 until outWidth) {
+            val x = keptColumns[dx]
+            when (bpp) {
+                1 -> {
+                    val bit = (bytes[x shr 3].toInt() shr (7 - (x and 7))) and 1
+                    placeIndexed(row, dx, bit)
+                }
+                4 -> {
+                    val shift = 4 - (x and 1) * 4
+                    placeIndexed(row, dx, (bytes[x shr 1].toInt() shr shift) and 0xF)
+                }
+                8 -> placeIndexed(row, dx, bytes[x].toInt() and 0xFF)
+                16 -> {
+                    val pixel = (bytes[x * 2].toInt() and 0xFF) or
+                        ((bytes[x * 2 + 1].toInt() and 0xFF) shl 8)
+                    placeMasked(row, dx, pixel, masks ?: ChannelMasks(0x7C00, 0x03E0, 0x001F, 0))
+                }
+                24 -> {
+                    val o = x * 3
+                    row[dx * 4] = bytes[o + 2]; row[dx * 4 + 1] = bytes[o + 1]; row[dx * 4 + 2] = bytes[o]
+                    row[dx * 4 + 3] = -1
+                }
+                32 -> {
+                    val pixel = (bytes[x * 4].toInt() and 0xFF) or
+                        ((bytes[x * 4 + 1].toInt() and 0xFF) shl 8) or
+                        ((bytes[x * 4 + 2].toInt() and 0xFF) shl 16) or
+                        ((bytes[x * 4 + 3].toInt() and 0xFF) shl 24)
+                    placeMasked(row, dx, pixel, masks ?: ChannelMasks(0x00FF0000, 0x0000FF00, 0x000000FF, 0))
+                }
+            }
+        }
+        return row
+    }
+
+    /** The encoded column each produced column gathers at (the phase grid). */
+    private val keptColumns = IntArray(outWidth) { phaseCoord(it, sampleSize, width) }
 
     private fun pullRowBytes(stride: Int): ByteArray? {
         val row = ByteArray(stride)
@@ -258,13 +499,13 @@ internal class BmpEngine private constructor(
 
     // ── RLE ─────────────────────────────────────────────────────────────────
 
-    private fun decodeRleMore(targetImageRow: Int): StageResult {
+    private fun decodeRleMore(targetSampledRow: Int): StageResult {
         if (rleDone || rleCorrupt) {
             // Everything the bitmap painted is already staged (EOB stage-black-from or
             // the corrupt lift): the target stays unfilled → exhausted.
-            return if (staging[targetImageRow] != null) StageResult.STAGED else StageResult.EXHAUSTED
+            return if (staging[targetSampledRow] != null) StageResult.STAGED else StageResult.EXHAUSTED
         }
-        if (staging[targetImageRow] != null) return StageResult.STAGED
+        if (staging[targetSampledRow] != null) return StageResult.STAGED
         // The anti-loop bound in Long: width·height·2 overflows Int for e.g. 32768².
         rleBudget = 1024L + width.toLong() * height * 2L + height * 8L
         while (true) {
@@ -275,81 +516,100 @@ internal class BmpEngine private constructor(
                 stagePending()
                 return StageResult.CORRUPT
             }
-            if (rleY >= height) {
-                stagePending()
-                stageBlackFrom(rleY)
-                rleDone = true
-                return if (staging[targetImageRow] != null) StageResult.STAGED else StageResult.EXHAUSTED
-            }
-            if (pendingRow == null) {
-                pendingFileRow = rleY
-                pendingRow = blackRow()
-            }
-            val op = (pullByte() ?: return if (staging[targetImageRow] != null) {
-                StageResult.STAGED
-            } else StageResult.EXHAUSTED).toInt() and 0xFF
-            if (op != 0) { // encoded run: `op` pixels from one index byte (nibble pairs for RLE4)
-                val index = (pullByte() ?: return if (staging[targetImageRow] != null) {
+            when (rleStep()) {
+                RleStep.DataEnd -> return if (staging[targetSampledRow] != null) {
                     StageResult.STAGED
-                } else StageResult.EXHAUSTED).toInt()
-                paintRun(pendingRow!!, index, op)
-                justAutoStaged = rleX >= width
-                if (rleX >= width) stagePending()
-                if (staging[targetImageRow] != null) return StageResult.STAGED
-                continue
+                } else StageResult.EXHAUSTED
+                RleStep.Corrupt -> {
+                    rleCorrupt = true
+                    stagePending()
+                    return StageResult.CORRUPT
+                }
+                RleStep.End -> return if (staging[targetSampledRow] != null) {
+                    StageResult.STAGED
+                } else StageResult.EXHAUSTED
+                RleStep.Progress -> if (staging[targetSampledRow] != null) return StageResult.STAGED
             }
-            val escape = (pullByte() ?: return if (staging[targetImageRow] != null) {
-                StageResult.STAGED
-            } else StageResult.EXHAUSTED).toInt() and 0xFF
-            when (escape) {
-                0 -> if (justAutoStaged) {
+        }
+    }
+
+    /** One RLE op's outcome (the machine's verdicts, the callers settle). */
+    private enum class RleStep { Progress, End, DataEnd, Corrupt }
+
+    /**
+     * Processes ONE op of the RLE stream (the v1 machine, walked op for op —
+     * the stream truth is the full decode's, never the grid's). The machine
+     * PAINTS only kept rows (`pendingRow` is allocated sampled-width for a
+     * kept file row, stays null for a skipped one) and only kept columns
+     * ([columnToSampled] gates [placeIndexed]); the cursor `rleX`, the escape
+     * semantics and the row resolution are untouched — the deltas and the end
+     * ops of the rows the grid skipped still resolve exactly as the v1 decode
+     * resolved them.
+     */
+    private fun rleStep(): RleStep {
+        if (rleY >= height) {
+            stagePending()
+            stageBlackFrom(rleY)
+            rleDone = true
+            return RleStep.End
+        }
+        if (!pendingStarted) {
+            pendingFileRow = rleY
+            pendingStarted = true
+            val imageRow = if (topDown) rleY else height - 1 - rleY
+            pendingRow = if (rowToSampled[imageRow] >= 0) blackRow() else null
+        }
+        val op = (pullByte() ?: return RleStep.DataEnd).toInt() and 0xFF
+        if (op != 0) { // encoded run: `op` pixels from one index byte (nibble pairs for RLE4)
+            val index = pullByte() ?: return RleStep.DataEnd
+            paintRun(pendingRow, index.toInt(), op)
+            justAutoStaged = rleX >= width
+            if (rleX >= width) stagePending()
+            return RleStep.Progress
+        }
+        val escape = (pullByte() ?: return RleStep.DataEnd).toInt() and 0xFF
+        return when (escape) {
+            0 -> {
+                if (justAutoStaged) {
                     justAutoStaged = false // redundant: the previous op filled the row exactly
                 } else {
                     stagePending() // end of line — a bare EOL ends a blank line and advances
                 }
-                1 -> { // end of bitmap: the rest of the frame is the black fill
-                    stagePending()
-                    stageBlackFrom(rleY) // rleY is already the first unpainted row
-                    rleDone = true
-                    return if (staging[targetImageRow] != null) StageResult.STAGED else StageResult.EXHAUSTED
-                }
-                2 -> { // delta: the position moves dx right and dy up FROM the current position
-                    val dx = (pullByte() ?: return if (staging[targetImageRow] != null) {
-                        StageResult.STAGED
-                    } else StageResult.EXHAUSTED).toInt()
-                    val dy = (pullByte() ?: return if (staging[targetImageRow] != null) {
-                        StageResult.STAGED
-                    } else StageResult.EXHAUSTED).toInt()
-                    if (rleX + dx > width) {
-                        rleCorrupt = true
-                        stagePending()
-                        return StageResult.CORRUPT
+                RleStep.Progress
+            }
+            1 -> { // end of bitmap: the rest of the frame is the black fill
+                stagePending()
+                stageBlackFrom(rleY) // rleY is already the first unpainted row
+                rleDone = true
+                RleStep.End
+            }
+            2 -> { // delta: the position moves dx right and dy up FROM the current position
+                val dx = pullByte() ?: return RleStep.DataEnd
+                val dy = pullByte() ?: return RleStep.DataEnd
+                if (rleX + dx.toInt() > width) return RleStep.Corrupt
+                val fromX = rleX
+                justAutoStaged = false
+                if (dy.toInt() > 0) {
+                    val current = pendingFileRow // the row being abandoned
+                    stagePending() // stages it (its unpainted tail is black); rleY = current + 1
+                    rleX = fromX + dx.toInt() // the landing column is relative to where we were
+                    stageBlackFrom(current + 1, current + dy.toInt() - 1) // the rows jumped over
+                    rleY = minOf(current + dy.toInt(), height)
+                    if (rleY >= height) {
+                        rleDone = true
+                        return RleStep.End
                     }
-                    val fromX = rleX
-                    justAutoStaged = false
-                    if (dy > 0) {
-                        val current = pendingFileRow // the row being abandoned
-                        stagePending() // stages it (its unpainted tail is black); rleY = current + 1
-                        rleX = fromX + dx // the landing column is relative to where we were
-                        stageBlackFrom(current + 1, current + dy - 1) // the rows jumped over
-                        rleY = minOf(current + dy, height)
-                        if (rleY >= height) {
-                            rleDone = true
-                            return if (staging[targetImageRow] != null) StageResult.STAGED else StageResult.EXHAUSTED
-                        }
-                    } else {
-                        rleX = fromX + dx
-                    }
+                } else {
+                    rleX = fromX + dx.toInt()
                 }
-                else -> { // absolute mode: `escape` literal indices, padded to even bytes
-                    val payload = pullBytes(absolutePayloadBytes(escape)) ?: return if (staging[targetImageRow] != null) {
-                        StageResult.STAGED
-                    } else StageResult.EXHAUSTED
-                    paintAbsolute(pendingRow!!, payload, escape)
-                    justAutoStaged = rleX >= width
-                    if (rleX >= width) stagePending()
-                    if (staging[targetImageRow] != null) return StageResult.STAGED
-                }
+                RleStep.Progress
+            }
+            else -> { // absolute mode: `escape` literal indices, padded to even bytes
+                val payload = pullBytes(absolutePayloadBytes(escape)) ?: return RleStep.DataEnd
+                paintAbsolute(pendingRow, payload, escape)
+                justAutoStaged = rleX >= width
+                if (rleX >= width) stagePending()
+                RleStep.Progress
             }
         }
     }
@@ -361,32 +621,40 @@ internal class BmpEngine private constructor(
             else -> ((count + 1) / 2) + (((count + 1) / 2) and 1)
         }
 
-    /** AND bit 1 → the pixel turns fully transparent (0, 0, 0, 0); bit 0 → the XOR color. */
-    private fun applyAndMask(mask: ByteArray) {
-        val rowBytes = (width + 31) / 32 * 4
-        val rowsApplied = mask.size / rowBytes // a truncated mask applies its complete rows
-        for (fileRow in 0 until rowsApplied) {
+    /**
+     * The AND mask, pulled row-wise from the stream (it trails the XOR rows in
+     * the same bottom-up row order — the pull consumes every mask row, the
+     * stream truth) and applied to the KEPT pixels only. A truncated mask
+     * applies the complete rows it holds (the predecessor's decodeIcoMask
+     * parity) and the `false` return settles the frame IncompleteInput with
+     * the DECODED-row count.
+     */
+    private fun applyAndMaskStreaming(): Boolean {
+        val maskRowBytes = (width + 31) / 32 * 4
+        val maskRow = ByteArray(maskRowBytes)
+        for (fileRow in 0 until height) {
+            var have = 0
+            while (have < maskRowBytes) {
+                if (scratch.size == 0L && refill() == 0L) return false
+                val n = scratch.readAtMostTo(maskRow, have, maskRowBytes)
+                if (n <= 0L) return false
+                have += n.toInt()
+            }
             val imageRow = height - 1 - fileRow // the mask shares the XOR row order
-            val staged = staging[imageRow] ?: continue
-            for (x in 0 until width) {
-                val bit = (mask[fileRow * rowBytes + (x shr 3)].toInt() shr (7 - (x and 7))) and 1
-                if (bit == 1) {
-                    val o = x * 4
-                    staged[o] = 0; staged[o + 1] = 0; staged[o + 2] = 0; staged[o + 3] = 0
+            val sampled = rowToSampled[imageRow]
+            val staged = if (sampled >= 0) staging[sampled] else null
+            if (staged != null) {
+                for (dx in 0 until outWidth) {
+                    val x = keptColumns[dx]
+                    val bit = (maskRow[x shr 3].toInt() shr (7 - (x and 7))) and 1
+                    if (bit == 1) {
+                        val o = dx * 4
+                        staged[o] = 0; staged[o + 1] = 0; staged[o + 2] = 0; staged[o + 3] = 0
+                    }
                 }
             }
         }
-    }
-
-    /** Pulls up to [count] bytes (short only at the source's end). */
-    private fun pullBytesAtMost(count: Int): ByteArray {
-        val out = ByteArray(count)
-        var have = 0
-        while (have < count) {
-            val b = pullByte() ?: break
-            out[have++] = b
-        }
-        return if (have == count) out else out.copyOf(have)
+        return true
     }
 
     /** The black opaque pixels of one row (a FRESH array — pending rows get painted into). */
@@ -407,12 +675,21 @@ internal class BmpEngine private constructor(
         return row
     }
 
-    /** Stages the pending row at the slot its FILE row maps to, advancing to the next row. */
+    /**
+     * Stages the pending row at its KEPT slot (the sampled index), advancing to
+     * the next row. A skipped file row (no pending row — the machine never
+     * allocated one) still advances: the row is resolved exactly as the v1
+     * decode resolved it, its (invisible) staging simply never materializes.
+     */
     private fun stagePending() {
-        val pixels = pendingRow ?: return
-        val slot = if (topDown) pendingFileRow else height - 1 - pendingFileRow
-        if (slot in 0 until height && staging[slot] == null) staging[slot] = pixels
-        pendingRow = null
+        val pixels = pendingRow
+        if (pixels != null) {
+            val imageRow = if (topDown) pendingFileRow else height - 1 - pendingFileRow
+            val sampled = if (imageRow in 0 until height) rowToSampled[imageRow] else -1
+            if (sampled >= 0 && staging[sampled] == null) staging[sampled] = pixels
+            pendingRow = null
+        }
+        pendingStarted = false
         rleY++
         rleX = 0
     }
@@ -420,8 +697,9 @@ internal class BmpEngine private constructor(
     /** Stages the black fill for every row whose FILE row is [fileRow] or later, through [through]. */
     private fun stageBlackFrom(fileRow: Int, through: Int = height - 1) {
         for (candidate in fileRow..through) {
-            val slot = if (topDown) candidate else height - 1 - candidate
-            if (slot in 0 until height && staging[slot] == null) staging[slot] = sharedBlackRow()
+            val imageRow = if (topDown) candidate else height - 1 - candidate
+            val sampled = if (imageRow in 0 until height) rowToSampled[imageRow] else -1
+            if (sampled >= 0 && staging[sampled] == null) staging[sampled] = sharedBlackRow()
         }
     }
 
@@ -443,29 +721,40 @@ internal class BmpEngine private constructor(
         return out
     }
 
-    /** Paints `count` pixels at the cursor from one RLE index byte (nibble pairs for RLE4), clamped at the width. */
-    private fun paintRun(row: ByteArray, index: Int, count: Int) {
-        val hi = (index.toInt() shr 4) and 0xF
-        val lo = index.toInt() and 0xF
+    /**
+     * Paints `count` pixels at the cursor from one RLE index byte (nibble pairs
+     * for RLE4), clamped at the width. The cursor advances over every pixel
+     * (the op semantics); only the KEPT columns place into [row] (`null` for a
+     * skipped row — the machine walks, nothing materializes).
+     */
+    private fun paintRun(row: ByteArray?, index: Int, count: Int) {
+        val hi = (index shr 4) and 0xF
+        val lo = index and 0xF
         repeat(count) { step ->
             if (rleX < width) {
-                val index4 = if (step % 2 == 0) hi else lo
-                placeIndexed(row, rleX, if (rle == 2) index4 else index and 0xFF)
+                val sampled = columnToSampled[rleX]
+                if (row != null && sampled >= 0) {
+                    val index4 = if (step % 2 == 0) hi else lo
+                    placeIndexed(row, sampled, if (rle == 2) index4 else index and 0xFF)
+                }
                 rleX++
             }
         }
     }
 
     /** Paints `count` literal indices (RLE4 alternates nibbles, high first), clamped at the width. */
-    private fun paintAbsolute(row: ByteArray, payload: ByteArray, count: Int) {
+    private fun paintAbsolute(row: ByteArray?, payload: ByteArray, count: Int) {
         repeat(count) { step ->
             if (rleX < width) {
-                if (rle == 1) {
-                    placeIndexed(row, rleX, payload[step].toInt() and 0xFF)
-                } else {
-                    val byteIndex = step / 2
-                    val shift = 4 - (step and 1) * 4
-                    placeIndexed(row, rleX, (payload[byteIndex].toInt() shr shift) and 0xF)
+                val sampled = columnToSampled[rleX]
+                if (row != null && sampled >= 0) {
+                    if (rle == 1) {
+                        placeIndexed(row, sampled, payload[step].toInt() and 0xFF)
+                    } else {
+                        val byteIndex = step / 2
+                        val shift = 4 - (step and 1) * 4
+                        placeIndexed(row, sampled, (payload[byteIndex].toInt() shr shift) and 0xF)
+                    }
                 }
                 rleX++
             }
@@ -481,46 +770,6 @@ internal class BmpEngine private constructor(
         row[x * 4 + 1] = ((rgba shr 8) and 0xFF).toByte()
         row[x * 4 + 2] = (rgba and 0xFF).toByte()
         row[x * 4 + 3] = ((rgba shr 24) and 0xFF).toByte()
-    }
-
-    /** Expands one uncompressed row: palette indices or raw channel bytes → RGBA. */
-    private fun decodePixels(bytes: ByteArray, from: Int, stride: Int): ByteArray {
-        val row = ByteArray(pixelWidth)
-        when (bpp) {
-            1 -> for (x in 0 until width) {
-                val bit = (bytes[from + (x ushr 3)].toInt() shr (7 - (x and 7))) and 1
-                placeIndexed(row, x, bit)
-            }
-            4 -> for (x in 0 until width) {
-                val shift = 4 - (x and 1) * 4
-                placeIndexed(row, x, (bytes[from + (x shr 1)].toInt() shr shift) and 0xF)
-            }
-            8 -> for (x in 0 until width) placeIndexed(row, x, bytes[from + x].toInt() and 0xFF)
-            16 -> {
-                val masks = masks ?: ChannelMasks(0x7C00, 0x03E0, 0x001F, 0)
-                for (x in 0 until width) {
-                    val pixel = (bytes[from + x * 2].toInt() and 0xFF) or
-                        ((bytes[from + x * 2 + 1].toInt() and 0xFF) shl 8)
-                    placeMasked(row, x, pixel, masks)
-                }
-            }
-            24 -> for (x in 0 until width) {
-                val o = from + x * 3
-                row[x * 4] = bytes[o + 2]; row[x * 4 + 1] = bytes[o + 1]; row[x * 4 + 2] = bytes[o]
-                row[x * 4 + 3] = -1
-            }
-            32 -> {
-                val masks = masks ?: ChannelMasks(0x00FF0000, 0x0000FF00, 0x000000FF, 0)
-                for (x in 0 until width) {
-                    val pixel = (bytes[from + x * 4].toInt() and 0xFF) or
-                        ((bytes[from + x * 4 + 1].toInt() and 0xFF) shl 8) or
-                        ((bytes[from + x * 4 + 2].toInt() and 0xFF) shl 16) or
-                        ((bytes[from + x * 4 + 3].toInt() and 0xFF) shl 24)
-                    placeMasked(row, x, pixel, masks)
-                }
-            }
-        }
-        return row
     }
 
     /** A mask-decoded pixel; an absent alpha mask leaves the pixel opaque. */
@@ -542,7 +791,7 @@ internal class BmpEngine private constructor(
         fun matches(prefix: ByteArray): Boolean =
             prefix.size >= 2 && prefix[0] == 'B'.code.toByte() && prefix[1] == 'M'.code.toByte()
 
-        fun open(source: RawSource, scratch: Buffer): EngineOpen {
+        fun open(source: RawSource, scratch: Buffer, target: ImageSize? = null): EngineOpen {
             val reader = PullReader(source, scratch)
             // File header: "BM" + fileSize + two reserved u16s + dataOffset.
             val magic = reader.u16le()
@@ -567,7 +816,7 @@ internal class BmpEngine private constructor(
                     "the BMP pixel-data offset ($dataOffset) is past the declared file size ($fileSize)",
                 )
             }
-            return openDib(source, scratch, reader, dataOffset, embedded = false)
+            return openDib(source, scratch, reader, dataOffset, embedded = false, target = target)
         }
 
         /**
@@ -577,9 +826,13 @@ internal class BmpEngine private constructor(
          * AND-mask rows on the stream for the ICO engine's transparency combination.
          * RLE payloads inside an entry are refused (`Unsupported`): their XOR extent
          * is data-dependent, which would shift the AND mask unpredictably.
+         *
+         * [target] is the sampled intent: the divisor is computed from the DIB's OWN
+         * geometry (the parsed truth — the directory's declared size is informational),
+         * per entry (design §4.1: each entry samples at its own divisor).
          */
-        internal fun openEmbeddedDib(source: RawSource, scratch: Buffer): EngineOpen =
-            openDib(source, scratch, PullReader(source, scratch), dataOffset = null, embedded = true)
+        internal fun openEmbeddedDib(source: RawSource, scratch: Buffer, target: ImageSize? = null): EngineOpen =
+            openDib(source, scratch, PullReader(source, scratch), dataOffset = null, embedded = true, target = target)
 
         private fun openDib(
             source: RawSource,
@@ -587,6 +840,7 @@ internal class BmpEngine private constructor(
             reader: PullReader,
             dataOffset: Long?,
             embedded: Boolean,
+            target: ImageSize?,
         ): EngineOpen {
             // DIB header dispatch.
             val headerSize = reader.u32le()
@@ -805,10 +1059,16 @@ internal class BmpEngine private constructor(
                 2L -> 2
                 else -> 0
             }
+            // The sampled divisor from the DIB's own geometry (the parsed
+            // truth — the directory's declaration is informational): the
+            // walk's `computeSampleSize`, 1 = the identity (the full decode).
+            val sampleSize = target?.let {
+                Resampler.computeSampleSize(width.toInt(), canvasHeight.toInt(), it.width, it.height)
+            } ?: 1
             return EngineOpen.Ready(
                 BmpEngine(
                     source, scratch, alpha, width.toInt(), canvasHeight.toInt(), topDown, bpp, rle,
-                    fileRowStride, palette, effectiveMasks, embedded,
+                    fileRowStride, palette, effectiveMasks, embedded, sampleSize,
                 ),
             )
         }

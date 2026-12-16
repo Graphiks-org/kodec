@@ -67,6 +67,18 @@ internal class IcoEngine private constructor(
     private val scratch: Buffer,
     private val entries: List<Entry>,
     private val pngDecoder: EmbeddedPngDecoder?,
+    /**
+     * The sampled intent (the row-skip plan; `null` = the full decode): each
+     * entry samples at its OWN divisor — the walk of the entry's DIB/IHDR
+     * geometry against this target (design §4.1; the directory's declared
+     * size is informational, the parsed header truth drives the walk). The
+     * divisor propagates into `BmpEngine.openEmbeddedDib` (the DIB entries:
+     * the stride/row skip, the RLE materialization skip, the mask skip) and
+     * through the [EmbeddedPngDecoder] hook (the PNG entries: the native
+     * `sample_size` row-skip). `frameSize` keeps answering the entry's
+     * ENCODED truth; [producedSize] answers the sampled per-entry geometry.
+     */
+    private val target: ImageSize? = null,
 ) : ImageEngine {
 
     /** One ICONDIRENTRY: the declared canvas and the payload's extent. */
@@ -185,6 +197,21 @@ internal class IcoEngine private constructor(
         return frameGeometry[frame] ?: computeFrameSize(frame).also { frameGeometry[frame] = it }
     }
 
+    /**
+     * The PRODUCED geometry of [frame]: the entry's encoded truth walked
+     * against the target at its OWN divisor (the design §4.1 per-entry
+     * sampling — the ICO entries are images of their own, each at its own
+     * walk). `frameSize`'s lazy parse feeds it; without the intent this is
+     * `frameSize` itself.
+     */
+    override fun producedSize(frame: Int): ImageSize {
+        val intent = target ?: return frameSize(frame)
+        val geometry = frameSize(frame)
+        val divisor = Resampler.computeSampleSize(geometry.width, geometry.height, intent.width, intent.height)
+        val (outWidth, outHeight) = Resampler.sampledSize(geometry.width, geometry.height, divisor)
+        return ImageSize(outWidth, outHeight)
+    }
+
     /** The per-frame produced sizes (F2: the DIB truth, computed on demand). */
     private val frameGeometry = arrayOfNulls<ImageSize>(entries.size)
 
@@ -196,10 +223,15 @@ internal class IcoEngine private constructor(
         // fallback here keeps `frameSize` exception-free (the wrapped path then
         // settles the identical refusal, the lift sized by the same `declared`).
         if (startsInsideDirectory(entry)) return declared
-        // G2: the HEADER is all frameSize needs — for a DIB payload 124 bytes (the
-        // V5 maximum), for a PNG payload the 24 bytes through the IHDR dimensions.
+        // G2: the HEADER BLOCK is all frameSize needs — for a PNG payload the
+        // 24 bytes through the IHDR dimensions; for a DIB payload the header
+        // (12/40/108/124) plus its BITFIELDS masks (12, the INFO layout only)
+        // plus its palette (the entries the header declares — an 8-bpp entry's
+        // 1 024-byte palette is part of the header block the decode parses).
         // The pixel payload is not pulled at plan time (the D6 read profile).
-        ensureBodyThrough(entry.imageOffset + 124L) // EOF caps the cache
+        ensureBodyThrough(entry.imageOffset + 124L) // EOF caps the cache (the
+        // dispatch bound: the IHDR's 24 bytes, a DIB header's fields, the
+        // palette size's own fields — the DIB header block below may grow it)
         val available = bodyFilled + bodyStart - entry.imageOffset
         if (available <= 0L) return declared
         val off = (entry.imageOffset - bodyStart).toInt()
@@ -220,9 +252,41 @@ internal class IcoEngine private constructor(
             }
             return declared // a malformed IHDR: the decode settles the truthful verdict
         }
+        // The DIB header block's extent (the values the cache holds; a field
+        // the short prefix cannot reach falls back to the palette-cap default).
+        fun u16At(i: Int): Long =
+            (bodyCache[off + i].toLong() and 0xFF) or ((bodyCache[off + i + 1].toLong() and 0xFF) shl 8)
+        fun u32At(i: Int): Long =
+            u16At(i).toLong() or ((bodyCache[off + i + 2].toLong() and 0xFF) shl 16) or
+                ((bodyCache[off + i + 3].toLong() and 0xFF) shl 24)
+        val headerSize = if (available >= 4L) u32At(0) else 0L
+        val headerBlock = when (headerSize) {
+            12L -> { // CORE: width u16@4, height u16@6, bpp u16@10; the palette has no clrUsed
+                val bpp = if (available >= 12L) u16At(10).toInt() else 8
+                12L + 3L * (1L shl bpp.coerceIn(0, 8))
+            }
+            40L, 108L, 124L -> {
+                // The bare DIB's payload-relative field offsets (the ICO
+                // entry's payload has NO file header): biBitCount @14,
+                // biCompression @16, biClrUsed @32 — the standalone-BMP file
+                // offsets (30/46) sit 14 bytes higher and read the wrong
+                // fields (the trap-palette trap).
+                val bpp = if (available >= 16L) u16At(14).toInt() else 8
+                val clrUsed = if (available >= 36L) u32At(32) else 0L
+                val compression = if (available >= 20L) u32At(16) else 0L
+                val masks = if (compression == 3L && headerSize == 40L) 12L else 0L
+                val entries = if (bpp > 8) 0L else {
+                    val maxEntries = 1L shl bpp.coerceIn(0, 8)
+                    if (clrUsed > 0) clrUsed.coerceAtMost(maxEntries) else maxEntries
+                }
+                headerSize + masks + entries * 4L
+            }
+            else -> 124L // an unparseable header: the decode refuses, `declared` stays the fallback
+        }
+        ensureBodyThrough(entry.imageOffset + headerBlock) // EOF caps the cache
         val bounded = WindowSource(
             (entry.imageOffset - bodyStart),
-            minOf(entry.bytesInRes, available),
+            minOf(entry.bytesInRes, bodyFilled + bodyStart - entry.imageOffset),
         )
         return when (val opened = BmpEngine.openEmbeddedDib(bounded, Buffer())) {
             is EngineOpen.Ready -> {
@@ -410,9 +474,11 @@ internal class IcoEngine private constructor(
             return decodePngEntry(index, entry, off, available, decoder)
         }
         // RR1: a window cut by EOF decodes the CACHED PREFIX — the inner engine
-        // settles IncompleteInput with the truthful decoded-row count.
+        // settles IncompleteInput with the truthful decoded-row count. The
+        // sampled intent rides along: the inner engine samples at its own
+        // divisor (the design §4.1 propagation).
         val bounded = WindowSource(off.toLong(), minOf(entry.bytesInRes, available))
-        val inner = when (val opened = BmpEngine.openEmbeddedDib(bounded, Buffer())) {
+        val inner = when (val opened = BmpEngine.openEmbeddedDib(bounded, Buffer(), target)) {
             is EngineOpen.Ready -> opened.engine as BmpEngine // openEmbeddedDib only builds BmpEngines
             is EngineOpen.Refused -> {
                 entryVerdicts[index] = opened.status
@@ -421,10 +487,15 @@ internal class IcoEngine private constructor(
                 return EntryOutcome.Failed(opened.status, 0, 0)
             }
         }
-        val width = inner.width
-        val height = inner.height
-        // M1: the declared DIB geometry can be absurd (the envelope only bounds each
-        // axis) — check the Long product BEFORE allocating (no Int overflow crash).
+        // The PRODUCED geometry (the sampled per-entry size — the inner engine
+        // stages the kept rows only): the plane and the delivery follow it.
+        val produced = inner.producedSize(0)
+        val width = produced.width
+        val height = produced.height
+        // M1: the produced geometry can still be large (the encoded envelope
+        // bounds each axis) — check the Long product BEFORE allocating (no
+        // Int overflow crash). The budget guards the ALLOCATION: the sampled
+        // plane, not the encoded canvas the grid never materializes.
         val planeBytes = width.toLong() * 4L * height
         if (frameBudgetExceeded(width, height)) {
             inner.close()
@@ -495,7 +566,11 @@ internal class IcoEngine private constructor(
             return EntryOutcome.Failed(EngineStatus.Limit, 0, 0)
         }
         val png = bodyCache.copyOfRange(off, (off + windowBytes).toInt())
-        val inner = when (val opened = decoder.open(png)) {
+        // The sampled intent rides the hook (the row-skip plan): the hook
+        // computes the divisor from the embedded PNG's own IHDR truth and
+        // transmits it as the native `sample_size` — the same row-skip route
+        // a top-level sampled PNG streams through.
+        val inner = when (val opened = decoder.open(png, target)) {
             is EngineOpen.Ready -> opened.engine
             is EngineOpen.Refused -> {
                 // A transient allocation refusal is NOT a verdict: roll the pass
@@ -507,10 +582,12 @@ internal class IcoEngine private constructor(
                 return EntryOutcome.Failed(opened.status, 0, 0)
             }
         }
-        val width = inner.width
-        val height = inner.height
-        // M1: the embedded geometry can be absurd (the IHDR's own declaration is
-        // the produced truth) — check the Long product BEFORE allocating.
+        // The PRODUCED geometry (the sampled IHDR truth) sizes the plane and
+        // the delivery; the M1 budget guards the allocation (the sampled
+        // plane), checked in Long BEFORE it happens.
+        val produced = inner.producedSize(0)
+        val width = produced.width
+        val height = produced.height
         val planeBytes = width.toLong() * 4L * height
         if (frameBudgetExceeded(width, height)) {
             inner.close()
@@ -619,8 +696,18 @@ internal class IcoEngine private constructor(
             return EngineRead(verdict, 0) // refusals write nothing (kodec.h)
         }
         val decoded = frames[frame]
-        val height = decoded?.height ?: entries[frame].height
-        val width = decoded?.width ?: entries[frame].width
+        // The lift geometry: the decoded frame's own (the sampled per-entry
+        // size when the intent is on); the never-decoded fallback is the
+        // buffer's own geometry — the produced canvas the session sized, zero
+        // filled (the sampled intent lifts the produced canvas; without the
+        // intent the v1 declared fallback stands).
+        val fallback = if (target == null) {
+            ImageSize(entries[frame].width, entries[frame].height)
+        } else {
+            producedSize(frame)
+        }
+        val height = decoded?.height ?: fallback.height
+        val width = decoded?.width ?: fallback.width
         var placed = 0
         for (idx in cursors[frame] until height) {
             val start = offset + placed * stride
@@ -649,6 +736,19 @@ internal class IcoEngine private constructor(
     override fun close() {
         scratch.clear()
     }
+
+    /**
+     * The staged footprint in bytes (the row-skip plan's memory-budget probe):
+     * the decoded entries' PRODUCED planes — sampled per entry when the intent
+     * is on (`~n²` down from `4·width·height` per entry; the body cache is the
+     * container's own D6 cost, not staging).
+     */
+    internal val stagedBytes: Long
+        get() {
+            var total = 0L
+            for (frame in frames) frame?.let { total += it.pixels.size.toLong() }
+            return total
+        }
 
     /**
      * A random-access sub-view over the cached body region: serves at most [limit]
@@ -688,6 +788,7 @@ internal class IcoEngine private constructor(
             source: RawSource,
             scratch: Buffer,
             pngDecoder: EmbeddedPngDecoder? = null,
+            target: ImageSize? = null,
         ): EngineOpen {
             val reader = PullReader(source, scratch)
 
@@ -733,7 +834,7 @@ internal class IcoEngine private constructor(
             // stable). The per-entry decode is untouched: only the frame indexing
             // changes.
             entries.sortByDescending { it.width.toLong() * it.height }
-            return EngineOpen.Ready(IcoEngine(source, scratch, entries, pngDecoder))
+            return EngineOpen.Ready(IcoEngine(source, scratch, entries, pngDecoder, target))
         }
     }
 }

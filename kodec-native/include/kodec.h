@@ -124,6 +124,73 @@ typedef struct kdc_output {
     int32_t crop_y;
     int32_t crop_width;
     int32_t crop_height;
+    int32_t sample_size;    /* 0 or 1: no sampling (the exact current behavior);
+                             * n >= 2: the sampled row-skip decode — the output
+                             * is the phase grid phaseCoord(i, n, dim) over the
+                             * rounded size round(dim/n) (the shared integer
+                             * walk of DecodeOptions.targetSize: no scaling to
+                             * the exact target, no float). output_size reports
+                             * the rounded size — for an animated PNG the
+                             * SAMPLED CANVAS for every frame (outputSize(frame)
+                             * keeps its contract; the factor always derives
+                             * from the canvas IHDR, never from a frame rect).
+                             * Support: PNG — static images (non-interlaced
+                             * and Adam7 interlaced alike; the interlaced
+                             * decode stages outH full-width kept rows, the
+                             * partial passes combine into them and the kept
+                             * columns extract at the delivery) and animated
+                             * PNG (the fdAT frames' rects map onto the
+                             * canvas's global grid, the kept pixels landing
+                             * at (dx, dy); the inter-frame composition stays
+                             * the consumer's — the frames' rects in
+                             * kdc_frame stay canvas coordinates). The
+                             * sampled ANIMATION is the fcTL-before-IDAT
+                             * layout (the default image is frame 0): the
+                             * factor is transmitted at configure, which the
+                             * session serves once the headers are READY —
+                             * before end of stream. The fdAT-only layout
+                             * (the default image belongs to no frame) cannot
+                             * transmit: the frame-0 identity stays
+                             * undetermined while the streaming session waits
+                             * (the info and the configure hold
+                             * KDC_NEED_INPUT), the identity open at end of
+                             * stream arms with no factor, and the sampled
+                             * intent then refuses with
+                             * KDC_INVALID_ARGUMENT (a changed factor at end
+                             * of stream cannot re-decode) — the truthful
+                             * contract; serving that layout sampled is the
+                             * kodec carried ticket. Refused
+                             * KDC_UNSUPPORTED: JPEG (the native scale is the
+                             * max_width/max_height N/8 route) and WebP (the
+                             * format never samples, animated mux included);
+                             * an animation over an interlaced base is
+                             * outside the managed decode scope before any
+                             * of this (its own sticky KDC_UNSUPPORTED).
+                             * Mutually exclusive with
+                             * max_width/max_height and with crop_*: any of
+                             * them non-zero alongside n >= 2 is
+                             * KDC_INVALID_ARGUMENT (a negative value too).
+                             * Transmission happens at configure, BEFORE the
+                             * deferred staging canvas arms (the first pre-EOF
+                             * read or the end-of-stream open) — a sampled
+                             * session never materializes the full w×4×h
+                             * staging. A configure that CHANGES the factor
+                             * after the decode armed restarts the decode over
+                             * the retained input (PngStream::restart, the
+                             * jpeg->decode_reset mirror) before end of stream;
+                             * at end of stream the streaming regime's retained
+                             * input is released (the open), so a changed
+                             * factor cannot re-decode and is refused with
+                             * KDC_INVALID_ARGUMENT (the same factor
+                             * re-configures freely). The settle truth stays
+                             * the SOURCE rows: the rows past the last kept
+                             * one are skipped-but-verified — the decoder
+                             * still inflates every source row and a stream
+                             * truncated in that tail settles
+                             * KDC_TRUNCATED, never a false completion. *rows
+                             * counts DELIVERY rows (the kept rows whose
+                             * source row the decoder completed), never the
+                             * skipped source rows. */
 } kdc_output;
 
 typedef struct kdc_planes { /* 8-bit Y, U, V planes of a JPEG */

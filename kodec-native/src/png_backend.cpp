@@ -293,22 +293,46 @@ Status apng_settled(const ApngScan& scan) {
 /* One frame's datastream as a synthetic single-image PNG through the same
  * libpng progressive policy as the base frame (read_pixels below): the
  * corpus-pinned conversion set converts every pixel format identically,
- * and the truncated-data discipline (rows decide, not IEND) comes free. */
+ * and the truncated-data discipline (rows decide, not IEND) comes free.
+ * The destination is the caller's (see png_stream.h): the tight frame
+ * buffer (map == nullptr), or the sampled canvas of the whole animation —
+ * the fdAT rect mapped onto the canvas's global phase grid, only the
+ * rect's kept pixels materializing, one rect row of scratch at a time. */
 Status apng_decode_frame(const uint8_t* zdata, size_t size, int frame_width, int frame_height,
                          int depth, int color_type, bool opaque, const std::vector<uint8_t>* plte,
-                         const std::vector<uint8_t>* trns, std::vector<uint8_t>& dst,
-                         int* decoded_rows) {
+                         const std::vector<uint8_t>* trns, uint8_t* dst, size_t dst_stride,
+                         int* decoded_rows, const ApngSampledMap* map) {
     // The frame geometry is the IHDR truth of the synthetic image; the
     // pixel format is the base image's. An interlaced base never reaches
     // here (apng_at_idat refuses it up front); the guard keeps the
     // synthetic IHDR honest regardless.
     const int stride = frame_width * 4;
-    dst.assign(size_t(stride) * size_t(frame_height), 0);
-    if (opaque)
-        for (int y = 0; y < frame_height; ++y)
-            for (int x = 0; x < frame_width; ++x) dst[size_t(y) * stride + size_t(x) * 4 + 3] = 255;
     *decoded_rows = 0;
     if (frame_width <= 0 || frame_height <= 0 || size == 0) return Status::IncompleteInput;
+    const bool sampled = map != nullptr && map->sampled();
+    const size_t row_bytes = sampled ? dst_stride : size_t(stride);
+    if (sampled) {
+        /* The kept grid pixels of the rect prefill opaque alpha exactly
+         * like the tight buffer's rows would (the same per-pixel state
+         * the full decode carries at this point); the zeros stand — the
+         * caller's fill — for everything the rect never touches. The
+         * decode below overwrites the prefilled pixels row by row. */
+        if (opaque)
+            for (int r = 0; r < frame_height; ++r) {
+                const int dy = phase_inverse(map->rect_y + r, map->sample_size, map->canvas_height);
+                if (dy < 0) continue;  // the row lands off the canvas grid
+                uint8_t* dstrow = dst + size_t(dy) * dst_stride;
+                for (int x = 0; x < frame_width; ++x) {
+                    const int dx = phase_inverse(map->rect_x + x, map->sample_size, map->canvas_width);
+                    if (dx >= 0) dstrow[size_t(dx) * 4 + 3] = 255;
+                }
+            }
+    } else {
+        std::memset(dst, 0, row_bytes * size_t(frame_height));
+        if (opaque)
+            for (int y = 0; y < frame_height; ++y)
+                for (int x = 0; x < frame_width; ++x) dst[size_t(y) * row_bytes + size_t(x) * 4 + 3] = 255;
+    }
     std::vector<uint8_t> stream;
     stream.reserve(8 + 25 + 12 + size + size / 65536 * 12 + 12);
     stream.insert(stream.end(), "\x89PNG\r\n\x1a\n", "\x89PNG\r\n\x1a\n" + 8);
@@ -353,11 +377,18 @@ Status apng_decode_frame(const uint8_t* zdata, size_t size, int frame_width, int
     struct FrameState {
         uint8_t* pixels;
         size_t stride;
-        int rows_complete;  // final-pass rows combined so far
+        int rows_complete;  // final-pass SOURCE rows combined so far (the verdict)
+        int kept_rows;      // OUTPUT rows materialized (the report — sampled only)
+        int canvas_width, frame_width;  // the sampled mapping's spans
         int height, final_pass;
+        const ApngSampledMap* map;
+        std::vector<uint8_t> scratch;  // one rect row (the sampled combine target)
         Status status;
         bool oom;
-    } state{dst.data(), size_t(stride), 0, frame_height, 0, Status::ErrorInInput, false};
+    } state{dst, sampled ? dst_stride : size_t(stride), 0, 0,
+            sampled ? map->canvas_width : frame_width, frame_width,
+            frame_height, 0, map, {}, Status::ErrorInInput, false};
+    if (sampled) state.scratch.assign(size_t(frame_width) * 4, 0);
     png_structp png = png_create_read_struct_2(PNG_LIBPNG_VER_STRING, &state.status,
                                                png_policy::error_fn, png_policy::warning_fn,
                                                &state.oom, png_policy::png_malloc_latch,
@@ -377,7 +408,32 @@ Status apng_decode_frame(const uint8_t* zdata, size_t size, int frame_width, int
     };
     const auto row_fn = [](png_structp p, png_bytep row, png_uint_32 y, int pass) {
         auto* s = static_cast<FrameState*>(png_get_progressive_ptr(p));
-        png_progressive_combine_row(p, s->pixels + size_t(y) * s->stride, row);
+        if (s->map == nullptr) {
+            // The tight shape: the row combines at its place, all of it.
+            png_progressive_combine_row(p, s->pixels + size_t(y) * s->stride, row);
+        } else {
+            // The sampled shape: the rect row materializes ONLY at the
+            // canvas grid — the kept columns of the kept rows (the
+            // design §4.5); every other byte of the canvas stays the
+            // caller's fill. The synthetic image is non-interlaced (an
+            // interlaced base is refused at apng_at_idat), so rows arrive
+            // once, in order. phase_inverse is O(1) per row/column —
+            // no mapping table is ever allocated.
+            const int dy = phase_inverse(s->map->rect_y + int(y), s->map->sample_size,
+                                         s->map->canvas_height);
+            if (dy >= 0) {
+                png_progressive_combine_row(p, s->scratch.data(), row);
+                uint8_t* dstrow = s->pixels + size_t(dy) * s->stride;
+                const uint8_t* src = s->scratch.data();
+                for (int x = 0; x < s->frame_width; ++x) {
+                    const int dx = phase_inverse(s->map->rect_x + x, s->map->sample_size,
+                                                 s->map->canvas_width);
+                    if (dx >= 0)
+                        std::memcpy(dstrow + size_t(dx) * 4, src + size_t(x) * 4, 4);
+                }
+                ++s->kept_rows;  // one grid row per completing rect row (the injective mapping)
+            }
+        }
         if (pass == s->final_pass) ++s->rows_complete;
     };
     const auto end_fn = [](png_structp, png_infop) {};
@@ -393,10 +449,10 @@ Status apng_decode_frame(const uint8_t* zdata, size_t size, int frame_width, int
         png_process_data(png, info, reinterpret_cast<png_bytep>(stream.data()),
                          static_cast<png_size_t>(stream.size()));
         // The rows decide, not IEND (the base frame's read_pixels rule):
-        // a truncated datastream settles over the rows it produced.
+        // a truncated datastream settles over the rect rows it produced.
         verdict = state.rows_complete >= state.height ? Status::Success : Status::IncompleteInput;
     }
-    *decoded_rows = state.rows_complete;
+    *decoded_rows = sampled ? state.kept_rows : state.rows_complete;
     png_destroy_read_struct(&png, &info, nullptr);
     return verdict;
 }
@@ -473,12 +529,13 @@ public:
         if (!dst || stride < row || size < row || size_t(m_.height - 1) > (size - row) / stride)
             return Status::InvalidParameters;
         const ApngFrame& span = anim_.frame_data[index];
-        std::vector<uint8_t> tight;
+        std::vector<uint8_t> tight(size_t(meta.w) * 4 * size_t(meta.h), 0);
         int decoded = 0;
         const Status status = apng_decode_frame(anim_.data.data() + span.data_begin,
                                                 span.data_end - span.data_begin,
                                                 meta.w, meta.h, depth_, color_type_, m_.opaque != 0,
-                                                &anim_.plte, &anim_.trns, tight, &decoded);
+                                                &anim_.plte, &anim_.trns,
+                                                tight.data(), size_t(meta.w) * 4, &decoded);
         if (status == Status::OutOfMemory) return Status::OutOfMemory;  // transient, retried
         const size_t cell = size_t(meta.w) * 4;
         for (int r = 0; r < meta.h; ++r)
