@@ -249,6 +249,13 @@ internal fun maybeSampled(engine: ImageEngine, target: ImageSize?): ImageEngine 
  * bit-pour-bit against the machines (the sampled engines, the native
  * `sample_size` route): 0 bytes of difference, the statuses and the decoded
  * counts identical, over the corpus extended with the per-format truncations.
+ * One documented delta on the BOTTOM-UP truncation states (design §4.3): the
+ * wrapper's settled count is the inner's SOURCE-space decoded count (the T2
+ * convention it inherited — rows wherever they are), while the sampled
+ * engines report the sampled space (the kept rows actually decoded — the
+ * §4.3 machine contract, what the §5.3 matrix pins). The pixels agree
+ * bit-pour-bit; the count is the wrapper's source-space value, deliberately
+ * different from the machine's sampled-space value on those states only.
  *
  * The staging protocol mirrors [ResampledEngine] exactly (B3: the inner
  * engine is re-armed per stage; B1: the SPI read protocol asks until a

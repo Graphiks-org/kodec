@@ -266,9 +266,14 @@ internal class IcoEngine private constructor(
                 12L + 3L * (1L shl bpp.coerceIn(0, 8))
             }
             40L, 108L, 124L -> {
+                // The bare DIB's payload-relative field offsets (the ICO
+                // entry's payload has NO file header): biBitCount @14,
+                // biCompression @16, biClrUsed @32 — the standalone-BMP file
+                // offsets (30/46) sit 14 bytes higher and read the wrong
+                // fields (the trap-palette trap).
                 val bpp = if (available >= 16L) u16At(14).toInt() else 8
-                val clrUsed = if (available >= 50L) u32At(46) else 0L
-                val compression = if (available >= 34L) u32At(30) else 0L
+                val clrUsed = if (available >= 36L) u32At(32) else 0L
+                val compression = if (available >= 20L) u32At(16) else 0L
                 val masks = if (compression == 3L && headerSize == 40L) 12L else 0L
                 val entries = if (bpp > 8) 0L else {
                     val maxEntries = 1L shl bpp.coerceIn(0, 8)

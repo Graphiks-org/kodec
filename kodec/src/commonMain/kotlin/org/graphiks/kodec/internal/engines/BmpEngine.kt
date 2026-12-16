@@ -221,7 +221,11 @@ internal class BmpEngine private constructor(
                 // pixel-plane tail behind the last kept row must exist on the
                 // stream (the v1 full decode always staged it — the parity rule;
                 // a file cut in its bottom margin settles truncated, never a
-                // false Done).
+                // false Done). The cursor advances FIRST (the rows this call
+                // delivered count toward it): a settled tail truncation
+                // zero-fills only beyond the delivered rows, and the verdict
+                // reports the kept rows actually decoded.
+                row = next
                 if (!tailVerified) {
                     tailVerified = true
                     when (verifyTail()) {
@@ -296,9 +300,14 @@ internal class BmpEngine private constructor(
         if (frame != 0) return // single-frame engine: the driver guards the range
         // Re-arm (design §6.2): the cursor returns to row 0 and a latched verdict is
         // cleared; the staging is retained so the re-armed read re-delivers the decoded
-        // rows byte-identically.
+        // rows byte-identically. The TAIL state re-arms with it (the row-skip plan): a
+        // tail-truncated frame re-verifies on the re-read and settles truncated again —
+        // never a false Done (T4-B5: the re-read re-settles truthfully). The
+        // verification itself is idempotent on a completed plane (nothing left to
+        // skip/walk) and truthful on a cut one (the skip/walk fails again).
         row = 0
         latched = null
+        tailVerified = false
     }
 
     override fun close() {

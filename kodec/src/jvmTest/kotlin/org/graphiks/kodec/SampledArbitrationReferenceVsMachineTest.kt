@@ -19,6 +19,7 @@ import org.graphiks.kodec.internal.engines.Resampler
 import org.graphiks.kodec.internal.engines.WbmpEngine
 import org.graphiks.kodec.internal.engines.deliverableGatheredRows
 import org.graphiks.kodec.internal.engines.gatherRgba
+import org.graphiks.kodec.internal.engines.phaseCoord
 
 /**
  * The double-implementation arbitration of the row-skip plan (design §5.4):
@@ -222,17 +223,6 @@ class SampledArbitrationReferenceVsMachineTest {
         return out.toByteArray()
     }
 
-    private fun putLe32(out: ByteArray, at: Int, v: Int) {
-        out[at] = v.toByte(); out[at + 1] = (v shr 8).toByte(); out[at + 2] = (v shr 16).toByte(); out[at + 3] = (v shr 24).toByte()
-    }
-
-    private fun putLe16(out: ByteArray, at: Int, v: Int) {
-        out[at] = v.toByte(); out[at + 1] = (v shr 8).toByte()
-    }
-
-    /** The divisor the truncation sweeps walk (dense boundaries, real skips). */
-    private val divisor = 2
-
     // ── the reference (the v1 executable definition, the in-test port) ──────
 
     /**
@@ -397,35 +387,37 @@ class SampledArbitrationReferenceVsMachineTest {
         val nearest = format == ImageFormat.GIF
         val n = Resampler.computeSampleSize(inner.width, inner.height, target.width, target.height)
         val (outW, outH) = Resampler.sampledSize(inner.width, inner.height, n)
+        // The §5.3 settle matrix is the specification, and the MACHINE pins its
+        // truth: a settled decode lifts the WHOLE produced canvas (the decoded
+        // rows at their positions, the never-decoded ones in the engine's own
+        // tail fill — transparent zeros, or the native's opaque prefill for an
+        // opaque PNG). The reference composes the whole canvas from the inner's
+        // lifted buffer — never an empty tail — so the bytes compare over the
+        // full frame, exactly what the machine delivers.
         val pixels = ByteArray(outW * outH * 4)
-        // A complete decode delivers the WHOLE produced canvas (the tail row
-        // clamps to the edge); a failed TOP PREFIX delivers the rows FULLY
-        // derived from it (the closed form — no clamp enters mid-decode); a
-        // bottom suffix lifts the whole canvas at its positions (the T2
-        // convention).
-        val rows = when {
-            inner.complete -> outH
-            inner.topRows > 0 -> deliverableGatheredRows(inner.topRows, inner.height, n, outH, nearest)
-            else -> outH
-        }
-        gatherRgba(inner.pixels, inner.width, inner.height, n, outW, outH, rows, nearest, pixels)
+        gatherRgba(inner.pixels, inner.width, inner.height, n, outW, outH, outH, nearest, pixels)
+        // The decoded COUNT (design §4.3): a top prefix counts the output rows
+        // FULLY derived from the decoded source rows (the closed form — a
+        // 0-row prefix counts 0); a bottom suffix keeps the T2 convention —
+        // rows wherever they are — counting the kept rows of the decoded
+        // suffix through the CLAMPED phase member (the tail row the rounded
+        // size indexes past the source resolves at the edge — the machine's
+        // own mapping; the unclamped form counted a tail row the machine
+        // correctly never decodes).
         val decoded = when {
             inner.complete -> outH
-            inner.topRows > 0 -> rows
+            inner.topRows > 0 -> deliverableGatheredRows(inner.topRows, inner.height, n, outH, nearest)
             else -> {
-            // The T2 convention in the sampled space: the kept rows of the
-            // decoded suffix (the design §4.3 — the sampled rows actually
-            // decoded). The suffix holds the source rows [height − decoded,
-            // height); its kept rows are the phase grid members inside.
+                // The T2 convention in the sampled space: the kept rows of the
+                // decoded suffix (the design §4.3 — the sampled rows actually
+                // decoded). The suffix holds the source rows [height − decoded,
+                // height); its kept rows are the phase grid members inside.
                 val suffixStart = inner.height - inner.decodedRows
-                (0 until outH).count { phaseCoordMember(it, n, inner.height) >= suffixStart }
+                (0 until outH).count { phaseCoord(it, n, inner.height) >= suffixStart }
             }
         }
         return ReferenceOutcome(inner.complete, inner.truncated, outW, outH, decoded, pixels)
     }
-
-    /** The source row the output [index] gathers at (the phase grid, no clamp during a prefix decode). */
-    private fun phaseCoordMember(index: Int, n: Int, sourceExtent: Int): Int = index * n + n / 2
 
     // ── the machine vs the reference ────────────────────────────────────────
 
@@ -542,29 +534,45 @@ class SampledArbitrationReferenceVsMachineTest {
     }
 
     /**
-     * The truncation sweep: every fixture cut at every kept-row boundary
-     * (plus mid-row cuts) must arbitrate identically on both sides.
+     * The truncation sweep at the REAL divisors (2/3/4 — the targets are the
+     * exact `(W/n, H/n)` cuts, so the walk lands on the divisor and the row
+     * skip actually engages; a `W/n + 1` target walks to the identity and the
+     * sweep degenerates to the full decode): every fixture cut at every
+     * kept-row boundary of THAT divisor (plus mid-row cuts) must arbitrate
+     * identically on both sides.
      */
     @Test
     fun theTruncationsSettleIdenticallyOnBothSides() {
         var states = 0
+        val coverage = LinkedHashMap<String, StringBuilder>()
+
+        fun record(format: String, divisor: Int, count: Int) {
+            coverage.getOrPut(format) { StringBuilder() }
+                .append("n=$divisor:$count  ")
+        }
 
         // BMP bottom-up (the orientation split): the cuts walk the FILE rows.
-        states += sweepBmpBoundaries("capture-2026-11/inputs/rgb24prof.bmp", bottomUp = true)
+        states += sweepBmpBoundaries("capture-2026-11/inputs/rgb24prof.bmp", bottomUp = true, ::record)
         // BMP top-down.
-        states += sweepBmpBoundaries("capture-2026-11/inputs/32bpp-topdown-320x240.bmp", bottomUp = false)
+        states += sweepBmpBoundaries("capture-2026-11/inputs/32bpp-topdown-320x240.bmp", bottomUp = false, ::record)
+        // BMP RLE8 (bottom-up, the data-dependent stream: the machine walks
+        // every op; the reference resolves the rows the same walk resolved).
+        states += sweepRleBoundaries(::record)
         // WBMP (a synthesized 9×7 — exact row cuts: the header is 4 bytes,
         // every row `ceil(9/8)` = 2 bytes).
-        states += sweepWbmpBoundaries()
+        states += sweepWbmpBoundaries(::record)
         // The compressed streams (PNG/APNG/ICO/GIF): the cut walks the file
         // in steps — the settle matrix holds at EVERY prefix, subsuming the
         // row boundaries.
         for (file in truncationCorpus) {
-            states += sweepStreamCuts(file)
+            states += sweepStreamCuts(file, ::record)
         }
 
-        assertTrue(states >= 200, "the truncation sweep must stay whole, got $states")
+        assertTrue(states >= 900, "the truncation sweep must stay whole, got $states")
         println("ARBITRATION TRUNCATIONS: $states states — 0 differing bytes, statuses and decoded counts identical")
+        for ((format, cells) in coverage) {
+            println("  $format: $cells")
+        }
     }
 
     /** The kept-row boundaries of [height] at [divisor]: the phase grid members. */
@@ -573,16 +581,19 @@ class SampledArbitrationReferenceVsMachineTest {
             .map { (it * divisor + divisor / 2).coerceAtMost(height - 1) }
             .distinct()
 
+    /** The sampled intent target that walks exactly to divisor [n] over [w]×[h]. */
+    private fun targetFor(w: Int, h: Int, n: Int): ImageSize = ImageSize(maxOf(1, w / n), maxOf(1, h / n))
+
     /**
-     * The BMP boundary sweep: for every kept image row, cut the file exactly
-     * at that row's pixel-data end (plus a mid-row cut) and arbitrate.
+     * The BMP boundary sweep: for every kept image row of EACH real divisor
+     * (2/3/4), cut the file exactly at that row's pixel-data end (plus a
+     * mid-row cut) and arbitrate.
      */
-    private fun sweepBmpBoundaries(file: String, bottomUp: Boolean): Int {
+    private fun sweepBmpBoundaries(file: String, bottomUp: Boolean, record: (String, Int, Int) -> Unit): Int {
         val bytes = fixtureBytes(file)
         val info = ImageDecoder.probe(bufferOf(bytes))
         val width = info.size.width
         val height = info.size.height
-        val target = ImageSize(maxOf(1, width / divisor + 1), maxOf(1, height / divisor + 1))
         // The file header: "BM" + size + 2 reserved + dataOffset (LE u32 at 10).
         val dataOffset = (bytes[10].toInt() and 0xFF) or
             ((bytes[11].toInt() and 0xFF) shl 8) or
@@ -590,36 +601,86 @@ class SampledArbitrationReferenceVsMachineTest {
             ((bytes[13].toInt() and 0xFF) shl 24)
         val stride = ((width * 24 + 31) / 32) * 4 // the sweep's fixtures are 24-bpp
         var states = 0
-        for (keptImageRow in keptRows(height, divisor)) {
-            // The FILE row the cut lands on: top-down, imageRow == fileRow;
-            // bottom-up, file row f holds imageRow height−1−f, so the cut
-            // keeps file rows 0..f (the bottom suffix, design §4.3).
-            val fileRow = if (bottomUp) height - 1 - keptImageRow else keptImageRow
-            states += arbitrate(
-                bytes.copyOfRange(0, minOf(dataOffset + (fileRow + 1) * stride, bytes.size)),
-                target, "$file row$keptImageRow",
-            )
-            states += arbitrate(
-                bytes.copyOfRange(0, minOf(dataOffset + fileRow * stride + stride / 2, bytes.size)),
-                target, "$file midrow$keptImageRow",
-            )
+        for (n in listOf(2, 3, 4)) {
+            val before = states
+            val target = targetFor(width, height, n)
+            for (keptImageRow in keptRows(height, n)) {
+                // The FILE row the cut lands on: top-down, imageRow == fileRow;
+                // bottom-up, file row f holds imageRow height−1−f, so the cut
+                // keeps file rows 0..f (the bottom suffix, design §4.3).
+                val fileRow = if (bottomUp) height - 1 - keptImageRow else keptImageRow
+                states += arbitrate(
+                    bytes.copyOfRange(0, minOf(dataOffset + (fileRow + 1) * stride, bytes.size)),
+                    target, "$file n$n row$keptImageRow",
+                )
+                states += arbitrate(
+                    bytes.copyOfRange(0, minOf(dataOffset + fileRow * stride + stride / 2, bytes.size)),
+                    target, "$file n$n midrow$keptImageRow",
+                )
+            }
+            record("BMP ${if (bottomUp) "bottom-up" else "top-down"}", n, states - before)
         }
         return states
     }
 
-    /** The WBMP boundary sweep (exact row cuts over the flat row layout). */
-    private fun sweepWbmpBoundaries(): Int {
+    /**
+     * The RLE8 boundary sweep (bottom-up, the data-dependent stream): the
+     * fixture paints 3 runs of 8 per row with an explicit EOL (8 bytes per
+     * row) and a final EOB; the cuts walk the RLE ops — the complete file and
+     * every cut arbitrate (the machine walks every op; the tail ops behind
+     * the last kept row must resolve, §5.3).
+     */
+    private fun sweepRleBoundaries(record: (String, Int, Int) -> Unit): Int {
+        val width = 24
+        val height = 20
+        val bytes = rle8Bmp(width, height)
+        val rowBytes = (width / 8) * 2 + 2 // the runs + the EOL
+        val dataOffset = 14 + 40 + 256 * 4
+        var states = 0
+        for (n in listOf(2, 3, 4)) {
+            val before = states
+            val target = targetFor(width, height, n)
+            // The complete file first (the whole-frame parity on the RLE path).
+            states += arbitrate(bytes, target, "rle8 n$n complete")
+            // The cuts: after each row's ops, and mid-row (inside the second
+            // run). The bottom-up mapping: file rows 0..k are the image's
+            // bottom rows.
+            for (k in 0 until height) {
+                states += arbitrate(
+                    bytes.copyOfRange(0, minOf(dataOffset + (k + 1) * rowBytes, bytes.size)),
+                    target, "rle8 n$n row$k",
+                )
+                states += arbitrate(
+                    bytes.copyOfRange(0, minOf(dataOffset + k * rowBytes + 3, bytes.size)),
+                    target, "rle8 n$n midrow$k",
+                )
+            }
+            // The EOB margin: the whole plane minus half the EOB — the machine
+            // resolves every row at its EOL and concludes Done without the EOB
+            // (the v1 shape); the reference must agree.
+            states += arbitrate(bytes.copyOfRange(0, bytes.size - 1), target, "rle8 n$n eob-margin")
+            record("BMP RLE8 bottom-up", n, states - before)
+        }
+        return states
+    }
+
+    /** The WBMP boundary sweep (exact row cuts over the flat row layout, each real divisor). */
+    private fun sweepWbmpBoundaries(record: (String, Int, Int) -> Unit): Int {
         val width = 9
         val height = 7
         val data = ByteArray(((width + 7) / 8) * height) { (it * 37 + 11).toByte() }
         val bytes = wbmpBytes(width, height, data)
-        val target = ImageSize(3, 3)
         val rowBytes = (width + 7) / 8
         val header = 2 + multibyte(width).size + multibyte(height).size
         var states = 0
-        for (keptRow in keptRows(height, divisor)) {
-            states += arbitrate(bytes.copyOfRange(0, header + (keptRow + 1) * rowBytes), target, "wbmp row$keptRow")
-            states += arbitrate(bytes.copyOfRange(0, header + keptRow * rowBytes + 1), target, "wbmp midrow$keptRow")
+        for (n in listOf(2, 3, 4)) {
+            val before = states
+            val target = targetFor(width, height, n)
+            for (keptRow in keptRows(height, n)) {
+                states += arbitrate(bytes.copyOfRange(0, header + (keptRow + 1) * rowBytes), target, "wbmp n$n row$keptRow")
+                states += arbitrate(bytes.copyOfRange(0, header + keptRow * rowBytes + 1), target, "wbmp n$n midrow$keptRow")
+            }
+            record("WBMP", n, states - before)
         }
         return states
     }
@@ -629,19 +690,235 @@ class SampledArbitrationReferenceVsMachineTest {
      * not byte-addressable, so the cut walks the file in steps and every cut
      * must arbitrate identically (the settle matrix holds at EVERY prefix).
      */
-    private fun sweepStreamCuts(file: String): Int {
+    private fun sweepStreamCuts(file: String, record: (String, Int, Int) -> Unit): Int {
         val bytes = fixtureBytes(file)
         val info = ImageDecoder.probe(bufferOf(bytes))
-        val target = ImageSize(maxOf(1, info.size.width / divisor + 1), maxOf(1, info.size.height / divisor + 1))
         var states = 0
-        val step = maxOf(1, bytes.size / 48)
-        var cut = 8
-        while (cut < bytes.size) {
-            arbitrate(bytes.copyOfRange(0, cut), target, "$file cut$cut")
-            states++
-            cut += step
+        val step = maxOf(1, bytes.size / 24)
+        for (n in listOf(2, 3, 4)) {
+            val before = states
+            val target = targetFor(info.size.width, info.size.height, n)
+            var cut = 8
+            while (cut < bytes.size) {
+                states += arbitrate(bytes.copyOfRange(0, cut), target, "$file n$n cut$cut")
+                cut += step
+            }
+            record(info.format.name, n, states - before)
         }
         return states
+    }
+
+    // ── the §5.3 tail truth: the JVM pins (the mutation anchors) ────────────
+
+    /**
+     * The tail verification's truth, pinned per engine (the settle matrix
+     * §5.3): a file cut in its TAIL margin — after the last kept row, before
+     * the plane's end — settles TRUNCATED with the truthful kept count and
+     * delivers the kept rows it decoded (never zeroed, never a false Done);
+     * the RE-READ of the same session re-verifies and settles truncated
+     * again. Deleting either engine's tail verification turns these pins red
+     * (the mutation evidence lives in the task-3 report, fix round 1).
+     */
+    @Test
+    fun theTailTruthPinsHold() {
+        // WBMP (a synthesized 9×7 at n = 3 → 3×2): the kept source rows are
+        // {1, 4} — the tail margin (rows 0, 2, 3, 5, 6) is real. The cut at
+        // 14 bytes keeps file rows 0..4: every kept row decoded, the margin
+        // cut — the frame settles truncated with the truthful kept count and
+        // delivers the FULL sampled grid (the pre-fix settle zero-filled from
+        // the pre-call cursor: the whole buffer wiped — red).
+        val wbmp = wbmpBytes(9, 7, ByteArray(((9 + 7) / 8) * 7) { (it * 37 + 11).toByte() })
+        val wbmpSession = ImageDecoder.open(
+            bufferOf(wbmp.copyOf(14)),
+            DecodeOptions(targetSize = ImageSize(3, 2), incomplete = IncompletePolicy.ACCEPT_PARTIAL),
+        )
+        wbmpSession.use { session ->
+            assertEquals(ImageSize(3, 2), session.outputSize(0), "the sampled size")
+            val buffer = ImageBuffer(ImageSize(3, 2))
+            try {
+                var incomplete: ReadResult.Incomplete? = null
+                while (true) {
+                    when (val read = session.read(buffer, 0)) {
+                        is ReadResult.Rows -> continue
+                        is ReadResult.Complete -> fail("the tail-cut WBMP must not conclude Done")
+                        is ReadResult.Incomplete -> {
+                            incomplete = read
+                            break
+                        }
+                    }
+                }
+                assertEquals(2, requireNotNull(incomplete).decodedRows, "the kept rows decoded (the truthful count)")
+                assertEquals(DecodeError.TRUNCATED, incomplete!!.reason, "the tail truncation is the stream truth")
+                // The kept rows it decoded are IN THE BUFFER (never zeroed by
+                // the settle): every pixel equals the full decode's gather.
+                val full = ImageDecoder.decode(bufferOf(wbmp), DecodeOptions(targetSize = ImageSize(3, 2)))
+                assertContentEquals(full.pixels, buffer.pixels, "the kept rows are delivered, never zeroed")
+                // The RE-READ: re-armed (the tail state re-arms with it), the
+                // tail re-verifies — truncated again, byte-identical. (The
+                // pre-fix restart kept the tail state: the re-read concluded
+                // Done — a false Complete — red.)
+                val again = session.readFrame(0)
+                assertTrue(!again.isComplete, "the re-read settles truncated again, never a false Done")
+                assertContentEquals(full.pixels, again.pixels, "the re-read replays the kept rows byte-identically")
+            } finally {
+                buffer.close()
+            }
+        }
+
+        // BMP bottom-up (rgb24prof, 127×64 at n = 3 → 42×21): the kept image
+        // rows are {1, 4, …, 61}; the cut keeps file rows 0..2 (the image's
+        // bottom rows 63..61) plus 2 bytes of the margin — exactly one kept
+        // row decodes (dy = 20), the tail verification fails at the first
+        // margin row, and the settle lifts the decoded row at its position
+        // with the zero fill beyond.
+        val bmp = fixtureBytes("capture-2026-11/inputs/rgb24prof.bmp")
+        val dataOffset = (bmp[10].toInt() and 0xFF) or ((bmp[11].toInt() and 0xFF) shl 8) or
+            ((bmp[12].toInt() and 0xFF) shl 16) or ((bmp[13].toInt() and 0xFF) shl 24)
+        val stride = ((127 * 24 + 31) / 32) * 4
+        val lastKeptImageRow = 20 * 3 + 1 // 61 — the sampled bottom row
+        val lastKeptFileRow = 64 - 1 - lastKeptImageRow // 2 (the bottom-up mapping)
+        val bmpSession = ImageDecoder.open(
+            bufferOf(bmp.copyOfRange(0, dataOffset + (lastKeptFileRow + 1) * stride + 2)),
+            DecodeOptions(targetSize = ImageSize(42, 21), incomplete = IncompletePolicy.ACCEPT_PARTIAL),
+        )
+        bmpSession.use { session ->
+            assertEquals(ImageSize(42, 21), session.outputSize(0), "the sampled size (the walk's rounded 42×21)")
+            val buffer = ImageBuffer(ImageSize(42, 21))
+            try {
+                var incomplete: ReadResult.Incomplete? = null
+                while (true) {
+                    when (val read = session.read(buffer, 0)) {
+                        is ReadResult.Rows -> continue
+                        is ReadResult.Complete -> fail("the tail-cut BMP must not conclude Done")
+                        is ReadResult.Incomplete -> {
+                            incomplete = read
+                            break
+                        }
+                    }
+                }
+                assertEquals(DecodeError.TRUNCATED, incomplete!!.reason, "the tail truncation is the stream truth")
+                assertEquals(1, incomplete.decodedRows, "the truthful kept count (dy = 20 only)")
+                // The decoded row at its position (the settled lift), the
+                // never-decoded rows zero-filled — against the full decode.
+                val full = ImageDecoder.decode(bufferOf(bmp), DecodeOptions(targetSize = ImageSize(42, 21)))
+                val rowBytes = 42 * 4
+                assertContentEquals(
+                    full.pixels.copyOfRange(20 * rowBytes, 21 * rowBytes),
+                    buffer.pixels.copyOfRange(20 * rowBytes, 21 * rowBytes),
+                    "the decoded kept row is delivered at its position",
+                )
+                for (r in 0 until 20) {
+                    for (i in 0 until rowBytes) {
+                        assertEquals(0, buffer.pixels[r * rowBytes + i].toInt(), "row $r: the never-decoded lift stays zero")
+                    }
+                }
+                // The RE-READ: truncated again, byte-identical (the pre-fix
+                // restart kept the tail state — a false Complete).
+                val again = session.readFrame(0)
+                assertTrue(!again.isComplete, "the re-read settles truncated again, never a false Done")
+                assertContentEquals(buffer.pixels, again.pixels, "the re-read replays the partial truth byte-identically")
+            } finally {
+                buffer.close()
+            }
+        }
+    }
+
+    /**
+     * The G2 header-block parse pins the trap palette: an 8-bpp DIB entry
+     * whose biClrUsed (the payload offset 32) declares 4 entries, with a TRAP
+     * at the standalone-BMP FILE offset (46) — the file-offset read saw a huge
+     * count, bounded the plan-time cache at it, and the parse over-pulled the
+     * palette past the entry window: refused, and the frame size fell back to
+     * the directory declaration (256×256). The DIB-offset read parses the
+     * truth (8×8).
+     */
+    @Test
+    fun theTrapPaletteEntryParsesTheHeaderBlock() {
+        val size = 8
+        val xorStride = size // 8 bpp
+        val maskStride = ((size + 31) / 32) * 4
+        val paletteEntries = 4
+        val dibSize = 40 + paletteEntries * 4 + xorStride * size + maskStride * size
+        val dataOffset = 6 + 16
+        val out = ByteArray(dataOffset + dibSize)
+        putLe16(out, 0, 0); putLe16(out, 2, 1); putLe16(out, 4, 1)
+        out[6] = 0; out[7] = 0; out[8] = 0; out[9] = 0 // the declared 0 → 256: a lie the truth overrides
+        putLe16(out, 10, 1); putLe16(out, 12, 8) // 8 bpp
+        putLe32(out, 14, dibSize); putLe32(out, 18, dataOffset)
+        val dib = dataOffset
+        putLe32(out, dib, 40)
+        putLe32(out, dib + 4, size)
+        putLe32(out, dib + 8, size * 2) // the XOR rows + the AND rows
+        putLe16(out, dib + 12, 1)
+        putLe16(out, dib + 14, 8) // 8 bpp
+        putLe32(out, dib + 16, 0) // BI_RGB (the payload offset 16)
+        putLe32(out, dib + 32, paletteEntries) // biClrUsed (the payload offset 32)
+        putLe32(out, dib + 46, -1) // the TRAP at the file-offset read's position
+        for (i in 0 until paletteEntries) {
+            val o = dib + 40 + i * 4
+            out[o] = (i * 60).toByte(); out[o + 1] = (i * 60).toByte(); out[o + 2] = (i * 60).toByte(); out[o + 3] = 0xFF.toByte()
+        }
+        val xor = dib + 40 + paletteEntries * 4
+        for (row in 0 until size) {
+            for (x in 0 until size) out[xor + row * xorStride + x] = ((row + x) and 0xFF).toByte()
+        }
+        when (val opened = IcoEngine.open(bufferOf(out), Buffer(), null, null)) {
+            is EngineOpen.Ready -> (opened.engine as IcoEngine).use { engine ->
+                assertEquals(
+                    ImageSize(size, size), engine.frameSize(0),
+                    "the DIB truth (the palette parsed through its own offsets — the file-offset read over-pulled " +
+                        "the palette past the entry window and fell back to the declared 256×256)",
+                )
+            }
+            is EngineOpen.Refused -> fail("the trap fixture must open: ${opened.detail}")
+        }
+    }
+
+    // ── the fixture builders ────────────────────────────────────────────────
+
+    private fun putLe32(out: ByteArray, at: Int, v: Int) {
+        out[at] = v.toByte(); out[at + 1] = (v shr 8).toByte(); out[at + 2] = (v shr 16).toByte(); out[at + 3] = (v shr 24).toByte()
+    }
+
+    private fun putLe16(out: ByteArray, at: Int, v: Int) {
+        out[at] = v.toByte(); out[at + 1] = (v shr 8).toByte()
+    }
+
+    /**
+     * An 8-bpp BI_RLE8 bottom-up BMP: [width]/8 encoded runs per row (distinct
+     * indices per row/column), an explicit EOL after each row, a final EOB —
+     * the RLE machine's row resolutions are byte-addressable for the sweep.
+     */
+    private fun rle8Bmp(width: Int, height: Int): ByteArray {
+        val dataOffset = 14 + 40 + 256 * 4
+        val runsPerRow = width / 8
+        val rowBytes = runsPerRow * 2 + 2 // the runs + the EOL
+        val rleSize = rowBytes * height + 2 // + the EOB
+        val out = ByteArray(dataOffset + rleSize)
+        out[0] = 'B'.code.toByte(); out[1] = 'M'.code.toByte()
+        putLe32(out, 2, out.size)
+        putLe32(out, 10, dataOffset)
+        putLe32(out, 14, 40)
+        putLe32(out, 18, width)
+        putLe32(out, 22, height) // positive: bottom-up
+        putLe16(out, 26, 1)
+        putLe16(out, 28, 8)
+        putLe32(out, 30, 1) // BI_RLE8
+        putLe32(out, 34, rleSize)
+        for (i in 0 until 256) {
+            val o = 54 + i * 4
+            out[o] = i.toByte(); out[o + 1] = i.toByte(); out[o + 2] = i.toByte(); out[o + 3] = 0xFF.toByte()
+        }
+        var at = dataOffset
+        for (row in 0 until height) {
+            for (r in 0 until runsPerRow) {
+                out[at++] = 8
+                out[at++] = ((row * 11 + r * 8) and 0xFF).toByte()
+            }
+            out[at++] = 0; out[at++] = 0 // the EOL
+        }
+        out[at++] = 0; out[at++] = 1 // the EOB
+        return out
     }
 
     // ── the WBMP byte builder (the spec layout, SkWbmpCodec) ────────────────

@@ -136,7 +136,18 @@ public class DecodeOptions public constructor(
      *    `ceil((2x+1)·w / (2·outw)) − 1` — the integer form of the nearest
      *    pick the downstream linear stretch expects). The pixels are
      *    bit-pour-bit the v1 gather's (the executable reference the
-     *    arbitration suite sweeps against).
+     *    arbitration suite sweeps against). Two documented public deltas
+     *    vs the v1 gather route:
+     *    ‑ the tail rows of a TRUNCATED decode are the engines'/native's
+     *      own §5.3 lift (the decoded rows at their positions, the
+     *      never-decoded ones zero-filled — an OPAQUE image's PNG prefill
+     *      keeps its opaque alpha), where the v1 gather left the caller's
+     *      tail untouched;
+     *    ‑ an ICO PNG entry whose payload settles only at end of stream
+     *      (the factor cannot transmit over the armed identity) refuses
+     *      [ImageDecodingException] with
+     *      [DecodeError.UNSUPPORTED_FEATURE], where the v1 identity
+     *      configure served the truncated rows.
      *  - WebP never samples: the intent is accepted and answered with the
      *    full decode (the identity), at every target.
      *
